@@ -336,6 +336,15 @@ impl City {
         access::TripCosts::new(&self.choice, vot)
     }
 
+    /// Cars per household, citywide.
+    pub fn cars_per_household(&self) -> f32 {
+        let cars = &self.population.hh_cars;
+        if cars.is_empty() {
+            return access::DEFAULT_CARS_PER_HOUSEHOLD;
+        }
+        cars.iter().map(|&c| c as f32).sum::<f32>() / cars.len() as f32
+    }
+
     /// Share of adults who have a household car to drive: a household
     /// with one car and two adults leaves one of them travelling without.
     pub fn car_share(&self) -> f32 {
@@ -373,6 +382,7 @@ impl City {
             walk_retail: scale(walk_retail, access::REF_RETAIL_M2),
             car_share: self.car_share(),
             margin: [0.0; 5],
+            cars_per_household: self.cars_per_household(),
         }
         .with_margin(self.land.parcels.iter().map(|p| p.node as usize))
     }
