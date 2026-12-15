@@ -74,7 +74,62 @@ pub fn all() -> Vec<Scenario> {
         fare_rise(),
         traffic_learning(),
         bridge_closure(),
+        footbridge_access(),
     ]
+}
+
+fn footbridge_access() -> Scenario {
+    Scenario {
+        name: "footbridge_raises_walk_access",
+        description: "A river crossable only at x = 20: adding a footbridge at x = 6 raises walking access to northern jobs from homes near it, and barely changes it far away.",
+        seed: 51,
+        days: 0,
+        build: |seed| grid_town(seed, 0),
+        measure: |city| {
+            use lc_land::{accessibility, AccessParams};
+            // Jobs: 50 per node north of the river.
+            let jobs: Vec<f32> = (0..GRID * GRID).map(|n| if n / GRID >= 20 { 50.0 } else { 0.0 }).collect();
+            let crossing = |a: u32, b: u32| {
+                let (ya, yb) = (a / GRID, b / GRID);
+                (ya == 19 && yb == 20) || (ya == 20 && yb == 19)
+            };
+            let mut before = grid_town(city.seed, 0);
+            set_modes(&mut before, |a, b, m| if crossing(a, b) && a % GRID != 20 { Modes::empty() } else { m });
+            let mut after = grid_town(city.seed, 0);
+            set_modes(&mut after, |a, b, m| {
+                if crossing(a, b) && a % GRID == 6 {
+                    Modes::WALK | Modes::BIKE
+                } else if crossing(a, b) && a % GRID != 20 {
+                    Modes::empty()
+                } else {
+                    m
+                }
+            });
+            let a0 = accessibility(&before.network, &jobs, AccessParams::walk());
+            let a1 = accessibility(&after.network, &jobs, AccessParams::walk());
+            let gain = |x: u32| {
+                let ids: Vec<usize> = (12..19).map(|y| (y * GRID + x) as usize).collect();
+                let b: f32 = ids.iter().map(|&i| a0[i]).sum();
+                let a: f32 = ids.iter().map(|&i| a1[i]).sum();
+                (a / b.max(1e-6)) as f64
+            };
+            let mut m = Metrics::default();
+            m.set("access_ratio_near_footbridge", gain(6));
+            m.set("access_ratio_by_road_bridge", gain(20));
+            m
+        },
+        check: |m| {
+            let near = m.get("access_ratio_near_footbridge").unwrap();
+            let far = m.get("access_ratio_by_road_bridge").unwrap();
+            if near < 1.5 {
+                return Err(format!("footbridge only raised nearby walking access {near:.2}x"));
+            }
+            if !(0.99..1.05).contains(&far) {
+                return Err(format!("access by the road bridge changed {far:.2}x"));
+            }
+            Ok(())
+        },
+    }
 }
 
 /// Runs `days` traffic days and records each day's congestion index and car
@@ -364,16 +419,23 @@ fn grid_town(seed: u64, households: u32) -> City {
 /// Removes car access from every edge `from -> to` where `closed` is true,
 /// keeping walking and cycling. Learned driving times are reset.
 fn close_to_cars(city: &mut City, closed: impl Fn(u32, u32) -> bool) {
+    set_modes(city, |a, b, m| {
+        if closed(a, b) {
+            Modes::from_bits(m.bits() & !Modes::CAR.bits())
+        } else {
+            m
+        }
+    });
+}
+
+/// Rewrites every edge's allowed modes. Learned driving times are reset.
+fn set_modes(city: &mut City, modes_of: impl Fn(u32, u32, Modes) -> Modes) {
     let g = &city.network;
     let mut specs = Vec::with_capacity(g.edge_count());
     for u in 0..g.node_count() as u32 {
         for i in g.edge_range(u) {
             let e = g.edge(i);
-            let modes = if closed(u, e.to) {
-                Modes::from_bits(e.modes.bits() & !Modes::CAR.bits())
-            } else {
-                e.modes
-            };
+            let modes = modes_of(u, e.to, e.modes);
             specs.push(EdgeSpec {
                 from: u,
                 to: e.to,
