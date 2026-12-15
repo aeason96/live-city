@@ -337,6 +337,19 @@ impl City {
         for (j, l) in jobs.iter_mut().zip(land_jobs) {
             *j = j.max(l);
         }
+        // Jobs the economy will bring that have no building yet could go
+        // on any lot, so they count spread evenly over the lots: where
+        // more of the town is in reach, more of them are. This is what
+        // makes the middle of a new town worth more than its edge before
+        // anything is built.
+        let placed: f32 = jobs.iter().sum();
+        let unplaced = (self.job_demand().iter().sum::<f32>() - placed).max(0.0);
+        if unplaced > 0.0 && !self.land.parcels.is_empty() {
+            let each = unplaced / self.land.parcels.len() as f32;
+            for p in &self.land.parcels {
+                jobs[p.node as usize] += each;
+            }
+        }
         let retail = self.land.floor_by_node(Use::Retail, n);
         (jobs, people, retail)
     }
@@ -474,7 +487,11 @@ impl City {
         let have = self.population.household_count() as f32;
         let target = have.max(total_jobs / 1.15);
         let households = target.min(have + self.arrivals_per_day() * LEASE_UP_DAYS);
-        let share = if target > 0.0 { households / target } else { 1.0 };
+        let share = if target > 0.0 {
+            households / target
+        } else {
+            1.0
+        };
         let jobs = self.jobs_with_base(self.base_jobs as f32 * share);
         let mut m2 = [0.0; 5];
         m2[Use::Housing.index()] = households * 1.05 * Use::Housing.m2_per_unit();
@@ -556,7 +573,12 @@ impl City {
         // Empty office space hires nobody: openings are the jobs firms
         // need (see [`City::job_demand`]) that are not yet filled, as far
         // as there is room for them.
-        let workers = self.population.p_work.iter().filter(|w| w.is_some()).count() as f32;
+        let workers = self
+            .population
+            .p_work
+            .iter()
+            .filter(|w| w.is_some())
+            .count() as f32;
         let openings = self.job_demand().iter().sum::<f32>() - workers;
         let free_jobs: f32 = jobs
             .iter()

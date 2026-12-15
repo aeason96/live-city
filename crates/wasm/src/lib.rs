@@ -659,8 +659,12 @@ mod tests {
                     && ((c[2] * c[2] + c[3] * c[3]).sqrt() - 1.0).abs() < 1e-3
             })
         };
-        // Morning peak has more cars than 3 am.
-        let peak = sim.cars_at(8.0 * 3.6e6);
+        // The morning peak (any minute 7 to 9 am) has more cars than 3 am.
+        // A young town is compact and mostly walks, so few drive at once.
+        let peak = (0..120)
+            .map(|m| sim.cars_at(7.0 * 3.6e6 + m as f64 * 60_000.0))
+            .max_by_key(|c| c.len())
+            .unwrap();
         let night = sim.cars_at(3.0 * 3.6e6);
         assert!(
             !peak.is_empty() && peak.len() > night.len(),

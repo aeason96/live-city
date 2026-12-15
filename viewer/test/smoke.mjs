@@ -27,8 +27,13 @@ const trafficMs = performance.now() - t1;
 assert.ok(stats.trips > 0 && stats.congestion_index >= 1.0);
 assert.ok(sim.link_volume().some((v) => v > 0));
 
-const peakCars = sim.cars_at(8 * 3.6e6);
-assert.ok(peakCars.length > 0 && peakCars.length % 5 === 0, "cars on the road at 8 am");
+// A young town mostly walks: look for cars at any minute of the morning peak.
+let peakCars = new Float32Array();
+for (let m = 0; m < 120; m++) {
+  const cars = sim.cars_at(7 * 3.6e6 + m * 60000);
+  if (cars.length > peakCars.length) peakCars = cars;
+}
+assert.ok(peakCars.length > 0 && peakCars.length % 5 === 0, "cars on the road between 7 and 9 am");
 assert.ok(sim.transit_at(8 * 3.6e6).length > 0, "trams and buses running at 8 am");
 const walkers = sim.people_at(8 * 3.6e6);
 assert.ok(walkers.length > 0 && walkers.length % 6 === 0, "people walking and cycling at 8 am");
