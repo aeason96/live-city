@@ -225,6 +225,39 @@ impl Timetable {
     }
 }
 
+/// Typical service on one route over a time window, for frequency-based
+/// models such as accessibility: how often it runs and how long each hop
+/// takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Service {
+    /// Mean time between departures from the first stop, ms.
+    pub headway_ms: Time,
+    /// `hop_ms[i]`: departure from `stops[i]` to departure from
+    /// `stops[i + 1]` (riding plus dwelling), on the first trip in the window.
+    pub hop_ms: Vec<Time>,
+}
+
+impl Timetable {
+    /// The service `route` runs with first-stop departures in `from..to`.
+    /// `None` if fewer than two trips leave in the window.
+    pub fn service(&self, route: RouteId, from: Time, to: Time) -> Option<Service> {
+        let route = &self.routes[route as usize];
+        let trips: Vec<&Vec<(Time, Time)>> = route
+            .trips
+            .iter()
+            .filter(|t| (from..to).contains(&t[0].1))
+            .collect();
+        if trips.len() < 2 || route.stops.len() < 2 {
+            return None;
+        }
+        let first = trips[0];
+        let span = trips[trips.len() - 1][0].1 - first[0].1;
+        let headway_ms = span / (trips.len() as Time - 1);
+        let hop_ms = first.windows(2).map(|w| w[1].1 - w[0].1).collect();
+        Some(Service { headway_ms, hop_ms })
+    }
+}
+
 /// A transit vehicle's scheduled position, from [`Timetable::vehicles_at`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VehicleAt {
@@ -500,6 +533,28 @@ mod tests {
     use lc_network::rng::Rng;
 
     const MIN: Time = 60_000;
+
+    #[test]
+    fn service_summarises_a_frequency_line() {
+        let mut tt = Timetable::default();
+        let stops: Vec<StopId> = (0..3).map(|i| tt.add_stop(&format!("S{i}"), i)).collect();
+        // Every 6 min from 06:00 to 10:00, 4 min per hop, 1 min dwell.
+        let (fwd, _) = tt.add_frequency_line(
+            "L",
+            Vehicle::Tram,
+            &stops,
+            &[4 * MIN, 4 * MIN],
+            MIN,
+            6 * MIN,
+            360 * MIN,
+            600 * MIN,
+        );
+        let s = tt.service(fwd, 420 * MIN, 540 * MIN).unwrap();
+        assert_eq!(s.headway_ms, 6 * MIN);
+        assert_eq!(s.hop_ms, vec![5 * MIN, 5 * MIN]);
+        // Nothing runs before 06:00.
+        assert_eq!(tt.service(fwd, 0, 300 * MIN), None);
+    }
 
     #[test]
     fn vehicles_follow_their_schedule() {

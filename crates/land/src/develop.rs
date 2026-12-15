@@ -82,33 +82,89 @@ impl Default for Market {
     }
 }
 
-/// Location quality inputs per parcel, each normalised to 0..1.
+/// Location quality inputs per node, each an absolute score: 0 is nothing
+/// within reach, 1 is a fixed reference amount (see `lc_sim::access`), and
+/// each doubling of what is reachable adds roughly the same.
 #[derive(Clone, Debug, Default)]
 pub struct Location {
-    /// Jobs reachable on foot.
-    pub walk_jobs: Vec<f32>,
-    /// Jobs reachable by car.
+    /// Jobs reachable without a car: on foot and by transit.
+    pub transit_jobs: Vec<f32>,
+    /// Jobs reachable by car, door to door.
     pub car_jobs: Vec<f32>,
     /// People reachable on foot: customers for shops.
     pub walk_people: Vec<f32>,
     /// Shops and services reachable on foot: amenity for residents.
     pub walk_retail: Vec<f32>,
+    /// Share of adults with a car to drive, 0..1.
+    pub car_share: f32,
+    /// Premium the least accessible land already has, by use: rents count
+    /// only access above it. See [`Location::with_margin`].
+    pub margin: [f32; 5],
+}
+
+impl Location {
+    /// Jobs within reach of a typical adult at `node`: those with a car
+    /// use whichever is better, the rest walk and ride transit.
+    pub fn household_jobs(&self, node: usize) -> f32 {
+        let (t, c) = (self.transit_jobs[node], self.car_jobs[node]);
+        (1.0 - self.car_share) * t + self.car_share * t.max(c)
+    }
+}
+
+/// Rent every location earns whatever its access: what the use is worth
+/// on the least accessible land the city would still build on.
+pub const BASE_RENT: [f32; 5] = [100.0, 60.0, 100.0, 90.0, 0.0];
+
+/// What access at `node` adds to yearly rent per m², by use, before the
+/// city's margin is subtracted.
+pub fn location_premium(loc: &Location, node: usize) -> [f32; 5] {
+    let wj = loc.transit_jobs[node];
+    let cj = loc.car_jobs[node];
+    let wp = loc.walk_people[node];
+    let wr = loc.walk_retail[node];
+    let housing = 80.0 * loc.household_jobs(node) + 60.0 * wr;
+    // Shops live on foot traffic.
+    let retail = 300.0 * wp;
+    // Offices want access to a large labour pool and to each other.
+    let office = 150.0 * wj + 80.0 * cj;
+    // Workshops want road access.
+    let workshop = 60.0 * cj;
+    [housing, retail, office, workshop, 0.0]
+}
+
+impl Location {
+    /// Sets the margin to the 10th percentile of each use's premium over
+    /// `nodes` (the city's lots): the access the worst land already has.
+    pub fn with_margin(mut self, nodes: impl Iterator<Item = usize>) -> Location {
+        self.margin = [0.0; 5];
+        let premiums: Vec<[f32; 5]> = nodes.map(|n| location_premium(&self, n)).collect();
+        if premiums.is_empty() {
+            return self;
+        }
+        for u in 0..5 {
+            let mut v: Vec<f32> = premiums.iter().map(|p| p[u]).collect();
+            v.sort_by(|a, b| a.total_cmp(b));
+            self.margin[u] = v[v.len() / 10];
+        }
+        self
+    }
 }
 
 /// Base yearly rent per m² for each use at a location before scarcity.
-pub fn location_rent(loc: &Location, parcel: usize) -> [f32; 5] {
-    let wj = loc.walk_jobs[parcel];
-    let cj = loc.car_jobs[parcel];
-    let wp = loc.walk_people[parcel];
-    let wr = loc.walk_retail[parcel];
-    let housing = 70.0 + 80.0 * wj.max(cj * 0.8) + 60.0 * wr;
-    // Shops live on foot traffic.
-    let retail = 30.0 + 300.0 * wp;
-    // Offices want access to a large labour pool and to each other.
-    let office = 40.0 + 150.0 * wj + 80.0 * cj;
-    // Workshops want road access and cheap land.
-    let workshop = 50.0 + 60.0 * cj;
-    [housing, retail, office, workshop, 0.0]
+///
+/// Differential rent, as in the bid-rent model: a site earns the base
+/// rent plus how much better its access is than the margin. Access is
+/// absolute, so a network that makes everywhere about equally reachable
+/// (fast roads on a small town) leaves little premium for the centre,
+/// while one where reach falls off quickly (walking, trams) makes the
+/// best-connected streets worth far more than the rest.
+pub fn location_rent(loc: &Location, node: usize) -> [f32; 5] {
+    let p = location_premium(loc, node);
+    let mut rent = BASE_RENT;
+    for u in 0..5 {
+        rent[u] += (p[u] - loc.margin[u]).max(0.0);
+    }
+    rent
 }
 
 /// A project type: which use goes on the ground floor and which above.
@@ -192,6 +248,11 @@ impl Proposal {
 pub fn scarcity(market: &Market, supply_m2: &[f32; 5]) -> [f32; 5] {
     let mut out = [1.0; 5];
     for u in 0..5 {
+        // Nobody to rent to: space earns nothing.
+        if market.demand_m2[u] <= 0.0 {
+            out[u] = 0.0;
+            continue;
+        }
         let d = market.demand_m2[u].max(1.0);
         let s = supply_m2[u].max(1.0);
         let rent = (d / s).powf(market.scarcity_elasticity).clamp(0.2, 3.0);
@@ -444,10 +505,12 @@ mod tests {
 
     fn flat_location(n: usize, v: f32) -> Location {
         Location {
-            walk_jobs: vec![v; n],
+            transit_jobs: vec![v; n],
             car_jobs: vec![v; n],
             walk_people: vec![v; n],
             walk_retail: vec![v; n],
+            car_share: 0.7,
+            margin: [0.0; 5],
         }
     }
 
