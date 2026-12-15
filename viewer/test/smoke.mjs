@@ -54,7 +54,7 @@ assert.ok(blank.households() > 0, "people move into the drawn town");
 assert.ok(blank.undo() && blank.can_undo());
 
 console.log(
-  `ok: ${sim.households()} households, ${buildings.length / 9} buildings, ` +
+  `ok: ${sim.households()} households, ${buildings.length / 12} buildings, ` +
     `10 growth days in ${growMs.toFixed(0)} ms, traffic day in ${trafficMs.toFixed(0)} ms ` +
     `(${stats.trips} trips, congestion ${stats.congestion_index})`,
 );

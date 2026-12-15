@@ -1,5 +1,6 @@
 //! Parcels and the buildings on them.
 
+use crate::lots::Lot;
 use lc_network::NodeId;
 
 pub type ParcelId = u32;
@@ -50,6 +51,14 @@ pub struct Parcel {
     /// Network node its front door opens onto.
     pub node: NodeId,
     pub area_m2: f32,
+    /// Where it lies, if laid out along a street (see [`Lot`]): the front
+    /// edge along the sidewalk, and how deep it reaches behind it. Zero for
+    /// parcels without a shape.
+    pub front: [[f32; 2]; 2],
+    pub depth_m: f32,
+    /// The street it faces, by its end nodes; both are `node` for parcels
+    /// without a street layout.
+    pub street: [NodeId; 2],
 }
 
 /// A building: a footprint, a height and floor space per use.
@@ -90,13 +99,94 @@ pub struct Land {
     pub buildings: Vec<Building>,
     /// Building standing on each parcel, if any.
     pub occupant: Vec<Option<BuildingId>>,
+    /// The lots on either side of each lot along its street (sharing its
+    /// front start and front end), if any: who would share a party wall.
+    pub neighbours: Vec<[Option<ParcelId>; 2]>,
 }
 
 impl Land {
     pub fn add_parcel(&mut self, node: NodeId, area_m2: f32) -> ParcelId {
-        self.parcels.push(Parcel { node, area_m2 });
+        self.parcels.push(Parcel {
+            node,
+            area_m2,
+            front: [[0.0; 2]; 2],
+            depth_m: 0.0,
+            street: [node, node],
+        });
         self.occupant.push(None);
+        self.neighbours.push([None, None]);
         (self.parcels.len() - 1) as ParcelId
+    }
+
+    /// Adds a parcel for a lot along a street.
+    pub fn add_lot(&mut self, lot: &Lot) -> ParcelId {
+        let id = self.add_parcel(lot.node, lot.area_m2());
+        let p = &mut self.parcels[id as usize];
+        p.front = lot.front;
+        p.depth_m = lot.depth_m;
+        p.street = lot.street;
+        id
+    }
+
+    /// Land laid out as `lots`, one parcel each, with no buildings yet.
+    pub fn from_lots(lots: &[Lot]) -> Land {
+        let mut land = Land::default();
+        for lot in lots {
+            land.add_lot(lot);
+        }
+        // Lots touch where one's front ends and the next one's begins.
+        let key = |p: [f32; 2]| ((p[0] * 4.0).round() as i64, (p[1] * 4.0).round() as i64);
+        let mut starts = std::collections::BTreeMap::new();
+        for (i, lot) in lots.iter().enumerate() {
+            starts.insert(key(lot.front[0]), i as ParcelId);
+        }
+        for (i, lot) in lots.iter().enumerate() {
+            if let Some(&j) = starts.get(&key(lot.front[1])) {
+                if j as usize != i {
+                    land.neighbours[i][1] = Some(j);
+                    land.neighbours[j as usize][0] = Some(i as ParcelId);
+                }
+            }
+        }
+        land
+    }
+
+    /// Replaces the parcels with a new layout after the streets changed.
+    /// A building whose lot is still there (same front and depth, to 0.25 m)
+    /// stays, on the new parcel; a building whose lot was cut up by the new
+    /// streets is gone. Returns how many buildings were demolished.
+    pub fn relayout(&mut self, lots: &[Lot]) -> usize {
+        // Lots keyed by their front edge, rounded to a 0.25 m grid.
+        let key = |front: &[[f32; 2]; 2], depth: f32| {
+            let q = |v: f32| (v * 4.0).round() as i64;
+            (
+                q(front[0][0]),
+                q(front[0][1]),
+                q(front[1][0]),
+                q(front[1][1]),
+                q(depth),
+            )
+        };
+        let mut new_by_key = std::collections::BTreeMap::new();
+        for (i, lot) in lots.iter().enumerate() {
+            new_by_key.insert(key(&lot.front, lot.depth_m), i);
+        }
+        let mut land = Land::from_lots(lots);
+        let mut demolished = 0;
+        for b in &self.buildings {
+            let old = &self.parcels[b.parcel as usize];
+            match new_by_key.get(&key(&old.front, old.depth_m)) {
+                Some(&i) if land.occupant[i].is_none() => {
+                    land.build(Building {
+                        parcel: i as ParcelId,
+                        ..*b
+                    });
+                }
+                _ => demolished += 1,
+            }
+        }
+        *self = land;
+        demolished
     }
 
     /// One parcel per node of a grid of square blocks (a block of side
@@ -185,5 +275,48 @@ mod tests {
         assert_eq!(land.buildings.len(), 1);
         assert!(land.buildings[0].is_mixed_use());
         assert_eq!(land.mixed_use_share(), 1.0);
+    }
+
+    #[test]
+    fn relayout_keeps_buildings_on_unchanged_lots() {
+        let lot = |x: f32| Lot {
+            node: 0,
+            street: [0, 1],
+            front: [[x, 0.0], [x + 14.0, 0.0]],
+            depth_m: 28.0,
+        };
+        let mut land = Land::from_lots(&[lot(0.0), lot(14.0), lot(28.0)]);
+        assert_eq!(land.parcels[1].area_m2, 14.0 * 28.0);
+        assert_eq!(
+            land.neighbours,
+            vec![[None, Some(1)], [Some(0), Some(2)], [Some(1), None]]
+        );
+        let b = Building {
+            parcel: 0,
+            footprint_m2: 200.0,
+            floors: 3,
+            floor_m2: [600.0, 0.0, 0.0, 0.0, 0.0],
+            parking: 0,
+            built_day: 4,
+        };
+        land.build(Building { parcel: 2, ..b });
+        land.build(Building { parcel: 1, ..b });
+        // A new street cuts the middle lot: it and its building go.
+        let gone = land.relayout(&[
+            lot(28.0),
+            lot(0.0),
+            Lot {
+                depth_m: 20.0,
+                ..lot(14.0)
+            },
+        ]);
+        assert_eq!(gone, 1);
+        assert_eq!(land.buildings.len(), 1);
+        assert_eq!(land.parcels.len(), 3);
+        let kept = land.buildings[0];
+        assert_eq!(kept.parcel, 0);
+        assert_eq!(land.parcels[0].front[0], [28.0, 0.0]);
+        assert_eq!(land.occupant[0], Some(0));
+        assert_eq!(kept.built_day, 4);
     }
 }

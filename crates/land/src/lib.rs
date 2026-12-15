@@ -7,8 +7,10 @@
 
 pub mod accessibility;
 pub mod develop;
+pub mod lots;
 pub mod parcels;
 
 pub use accessibility::{accessibility, AccessParams};
 pub use develop::{develop, BuildRules, Location, Market, RoundReport};
+pub use lots::{frontage_lots, Lot, LotParams, StreetSide};
 pub use parcels::{Building, BuildingId, Land, Parcel, ParcelId, Use, USES};

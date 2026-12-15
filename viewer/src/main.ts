@@ -1,3 +1,4 @@
+import { STRIDE as BUILDING_STRIDE } from "./buildings";
 import { CityScene } from "./scene";
 import { Editor } from "./editor";
 import type { FromWorker, ToWorker } from "./protocol";
@@ -69,7 +70,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   $("households").textContent = fmt.format(m.households);
   $("mini").textContent = `Day ${m.day} · ${fmt.format(m.households)} households`;
   $("people").textContent = fmt.format(m.people);
-  $("buildings").textContent = fmt.format(m.buildings.length / 9);
+  $("buildings").textContent = fmt.format(m.buildings.length / BUILDING_STRIDE);
   const bal = m.budget.balance;
   $("budget").textContent = `${bal < 0 ? "−" : "+"}${fmt.format(Math.abs(bal))}`;
   view.setBuildings(m.buildings);
