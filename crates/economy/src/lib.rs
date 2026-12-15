@@ -1,3 +1,161 @@
-//! City budget, taxes, fares and policy parameters.
+//! City budget and policy levers.
 //!
-//! Milestone 3. See `docs/design.md`, section "Economy, budget and policies".
+//! Policies are plain numbers. The simulation copies them into the inputs
+//! the models already read (fares into mode choice, height limits into
+//! developers, and so on), so every effect a policy has emerges from
+//! behaviour rather than from a scripted bonus.
+
+/// Every lever the player can pull, in one place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Policies {
+    // Transport pricing.
+    /// Money per transit trip.
+    pub transit_fare: f64,
+    /// Money charged per car trip for public parking at the destination.
+    pub parking_price: f64,
+    /// Added cost per hour of driving (fuel tax).
+    pub fuel_tax_per_hour: f64,
+
+    // Building rules.
+    pub max_floors: u8,
+    pub max_far: f32,
+    pub max_lot_coverage: f32,
+    pub parking_per_home: f32,
+    pub parking_per_100m2_commercial: f32,
+
+    // Taxes.
+    /// Yearly tax on the value of buildings, as a share of value.
+    pub building_tax_rate: f32,
+    /// Yearly tax on the value of land, as a share of value.
+    pub land_tax_rate: f32,
+}
+
+impl Default for Policies {
+    fn default() -> Self {
+        Policies {
+            transit_fare: 2.0,
+            parking_price: 1.0,
+            fuel_tax_per_hour: 0.0,
+            max_floors: 8,
+            max_far: 6.0,
+            max_lot_coverage: 0.7,
+            parking_per_home: 0.0,
+            parking_per_100m2_commercial: 0.0,
+            building_tax_rate: 0.01,
+            land_tax_rate: 0.0,
+        }
+    }
+}
+
+/// Unit costs of running the city.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Costs {
+    /// Maintenance per lane-km of road per year.
+    pub road_lane_km_year: f64,
+    /// Transit operating cost per vehicle-hour.
+    pub transit_vehicle_hour: f64,
+    /// Services (schools, police, parks) per resident per year.
+    pub services_per_resident_year: f64,
+    /// Share of parking charges that go to the city (on-street and public
+    /// garages); the rest is private.
+    pub public_parking_share: f64,
+}
+
+impl Default for Costs {
+    fn default() -> Self {
+        Costs {
+            road_lane_km_year: 25_000.0,
+            transit_vehicle_hour: 120.0,
+            services_per_resident_year: 1_500.0,
+            public_parking_share: 0.5,
+        }
+    }
+}
+
+/// What the city earns and spends, per day.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DailyBudget {
+    pub building_tax: f64,
+    pub land_tax: f64,
+    pub fares: f64,
+    pub parking: f64,
+    pub fuel_tax: f64,
+    pub roads: f64,
+    pub transit: f64,
+    pub services: f64,
+}
+
+impl DailyBudget {
+    pub fn income(&self) -> f64 {
+        self.building_tax + self.land_tax + self.fares + self.parking + self.fuel_tax
+    }
+
+    pub fn spending(&self) -> f64 {
+        self.roads + self.transit + self.services
+    }
+
+    pub fn balance(&self) -> f64 {
+        self.income() - self.spending()
+    }
+}
+
+/// Everything the budget is computed from, gathered by the simulation.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BudgetInputs {
+    pub building_value: f64,
+    pub land_value: f64,
+    pub transit_trips: u64,
+    pub car_trips: u64,
+    pub car_hours: f64,
+    pub road_lane_km: f64,
+    pub transit_vehicle_hours: f64,
+    pub residents: u64,
+}
+
+/// Computes one day's budget.
+pub fn daily_budget(p: &Policies, c: &Costs, i: &BudgetInputs) -> DailyBudget {
+    let per_day = 1.0 / 365.0;
+    DailyBudget {
+        building_tax: i.building_value * p.building_tax_rate as f64 * per_day,
+        land_tax: i.land_value * p.land_tax_rate as f64 * per_day,
+        fares: i.transit_trips as f64 * p.transit_fare,
+        parking: i.car_trips as f64 * p.parking_price * c.public_parking_share,
+        fuel_tax: i.car_hours * p.fuel_tax_per_hour,
+        roads: i.road_lane_km * c.road_lane_km_year * per_day,
+        transit: i.transit_vehicle_hours * c.transit_vehicle_hour,
+        services: i.residents as f64 * c.services_per_resident_year * per_day,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fares_and_taxes_add_up() {
+        let p = Policies {
+            land_tax_rate: 0.02,
+            ..Policies::default()
+        };
+        let i = BudgetInputs {
+            building_value: 365e6,
+            land_value: 365e6,
+            transit_trips: 1_000,
+            car_trips: 2_000,
+            car_hours: 500.0,
+            road_lane_km: 365.0,
+            transit_vehicle_hours: 100.0,
+            residents: 3_650,
+        };
+        let b = daily_budget(&p, &Costs::default(), &i);
+        let close = |x: f64, y: f64| assert!((x - y).abs() < 0.01, "{x} vs {y}");
+        close(b.building_tax, 10_000.0);
+        close(b.land_tax, 20_000.0);
+        close(b.fares, 2_000.0);
+        close(b.parking, 1_000.0);
+        close(b.roads, 25_000.0);
+        close(b.transit, 12_000.0);
+        close(b.services, 15_000.0);
+        close(b.balance(), 33_000.0 - 52_000.0);
+    }
+}

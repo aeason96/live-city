@@ -4,6 +4,7 @@
 pub mod scenario;
 
 use lc_agents::{ChoiceParams, Network, Opportunities, Population, StopAccess, Trip};
+use lc_economy::{BudgetInputs, Costs, DailyBudget, Policies};
 use lc_land::{AccessParams, BuildRules, Land, Location, Market, RoundReport, Use};
 use lc_movement::{CarJourney, Links};
 use lc_network::ChQuery;
@@ -34,6 +35,10 @@ pub struct City {
     pub build_rules: BuildRules,
     /// Construction costs and investor expectations.
     pub market: Market,
+    /// The player's policy levers. Applied to the models each day.
+    pub policies: Policies,
+    /// Unit costs of running the city.
+    pub costs: Costs,
     /// Export-sector jobs (the city's economic base): firms that sell
     /// outside the city. Shops and services then grow with population.
     pub base_jobs: u32,
@@ -107,6 +112,8 @@ impl City {
             land: Land::default(),
             build_rules: BuildRules::default(),
             market: Market::default(),
+            policies: Policies::default(),
+            costs: Costs::default(),
             base_jobs: 0,
             opportunities: Opportunities::default(),
             choice: ChoiceParams::default(),
@@ -116,6 +123,102 @@ impl City {
             last_day: None,
             static_routers: None,
         }
+    }
+
+    /// Copies policy levers into the model inputs that read them.
+    pub fn apply_policies(&mut self) {
+        let p = &self.policies;
+        self.choice.transit_fare = p.transit_fare;
+        self.choice.parking_price = p.parking_price;
+        self.choice.car_cost_per_hour =
+            lc_agents::ChoiceParams::default().car_cost_per_hour + p.fuel_tax_per_hour;
+        self.build_rules = BuildRules {
+            max_floors: p.max_floors,
+            max_far: p.max_far,
+            max_lot_coverage: p.max_lot_coverage,
+            parking_per_home: p.parking_per_home,
+            parking_per_100m2_commercial: p.parking_per_100m2_commercial,
+        };
+        self.market.building_tax_rate = p.building_tax_rate;
+    }
+
+    /// Today's budget from the current buildings, land, trips and service.
+    pub fn budget(&self) -> DailyBudget {
+        let n = self.network.node_count();
+        let built: Vec<bool> = {
+            let mut v = vec![false; n];
+            for b in &self.land.buildings {
+                v[self.land.parcels[b.parcel as usize].node as usize] = true;
+            }
+            v
+        };
+        let building_value: f64 = self
+            .land
+            .buildings
+            .iter()
+            .map(|b| b.total_floor_m2() as f64 * self.market.build_cost_m2 as f64)
+            .sum();
+        // Land value: what housing on it would earn, capitalised, times a
+        // residual share (land is typically 30% of property value).
+        let land_value: f64 = if self.policies.land_tax_rate > 0.0 {
+            let loc = self.location();
+            self.land
+                .parcels
+                .iter()
+                .map(|p| {
+                    let rent = lc_land::develop::location_rent(&loc, p.node as usize)
+                        [Use::Housing.index()] as f64;
+                    p.area_m2 as f64 * rent * 0.7 / self.market.cap_rate as f64 * 0.3
+                })
+                .sum()
+        } else {
+            0.0
+        };
+        // Roads the city must maintain: those serving built-up blocks.
+        let mut lane_km = 0.0;
+        for u in 0..n as u32 {
+            for e in self.network.out_edges(u) {
+                if !e.modes.contains(lc_network::Modes::CAR)
+                    || !(built[u as usize] || built[e.to as usize])
+                {
+                    continue;
+                }
+                let kmh = e.length_m as f64 / (e.car_ms.max(1) as f64 / 1000.0) * 3.6;
+                let lanes = if kmh < 40.0 {
+                    1.0
+                } else if kmh <= 70.0 {
+                    2.0
+                } else {
+                    3.0
+                };
+                lane_km += e.length_m as f64 / 1000.0 * lanes;
+            }
+        }
+        let transit_vehicle_hours: f64 = self
+            .timetable
+            .routes
+            .iter()
+            .flat_map(|r| r.trips.iter())
+            .map(|t| (t.last().unwrap().0 - t.first().unwrap().1) as f64 / 3_600_000.0)
+            .sum();
+        let count = |m| self.trips.iter().filter(|t| t.mode == m).count() as u64;
+        let car_hours: f64 = self
+            .trips
+            .iter()
+            .filter(|t| t.mode == lc_agents::TravelMode::Car)
+            .map(|t| t.expected_ms as f64 / 3_600_000.0)
+            .sum();
+        let inputs = BudgetInputs {
+            building_value,
+            land_value,
+            transit_trips: count(lc_agents::TravelMode::Transit),
+            car_trips: count(lc_agents::TravelMode::Car),
+            car_hours,
+            road_lane_km: lane_km,
+            transit_vehicle_hours,
+            residents: self.population.person_count() as u64,
+        };
+        lc_economy::daily_budget(&self.policies, &self.costs, &inputs)
     }
 
     /// Location quality of every node, normalised to 0..1, from where
@@ -276,8 +379,9 @@ impl City {
         self.refresh_opportunities();
         let homes = self.vacant_homes();
         let jobs = self.vacant_jobs();
-        let free_homes: f32 = homes.iter().map(|h| h.max(0.0)).sum();
-        let free_jobs: f32 = jobs.iter().map(|j| j.max(0.0)).sum();
+        // Only whole vacant units can take a household or a worker.
+        let free_homes: f32 = homes.iter().map(|h| h.max(0.0).floor()).sum();
+        let free_jobs: f32 = jobs.iter().map(|j| j.max(0.0).floor()).sum();
         let cap = 0.02 * self.population.household_count() as f32 + 40.0;
         let arrivals = free_homes.min(free_jobs / 1.15).min(cap).floor() as u32;
         if arrivals == 0 {
@@ -333,6 +437,7 @@ impl City {
     /// One development round: developers consider `share` of all parcels
     /// and build where the location, demand and rules make it pay.
     pub fn develop(&mut self, share: f64) -> RoundReport {
+        self.apply_policies();
         let loc = self.location();
         self.market.demand_m2 = self.floor_demand();
         let seed = self.seed ^ 0xDE5E_1095 ^ self.day().wrapping_mul(0x2545_F491_4F6C_DD1D);
@@ -385,6 +490,7 @@ impl City {
     /// Plans trips and returns each car trip's route as edge indices,
     /// paired with the trip's index in `self.trips`.
     pub fn plan_and_route(&mut self) -> Vec<(usize, CarJourney)> {
+        self.apply_policies();
         if self.car_weights.len() != self.network.edge_count() {
             self.car_weights = self.free_flow_weights();
             self.days_learned = 0;

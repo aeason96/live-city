@@ -56,6 +56,10 @@ pub struct Market {
     pub cap_rate: f32,
     /// Profit over cost a developer requires before building.
     pub required_margin: f32,
+    /// Yearly tax on building value (policy). Land tax is deliberately not
+    /// here: it is owed whether or not anything is built, so it does not
+    /// change which project pays best.
+    pub building_tax_rate: f32,
 }
 
 impl Default for Market {
@@ -68,6 +72,7 @@ impl Default for Market {
             structured_parking_cost: 30_000.0,
             cap_rate: 0.05,
             required_margin: 0.15,
+            building_tax_rate: 0.0,
         }
     }
 }
@@ -241,7 +246,9 @@ pub fn price(
         let cost_factor = [1.0f32, 1.0, 1.1, 0.55, 1.0];
         let weighted: f32 = floor.iter().zip(cost_factor).map(|(a, f)| a * f).sum();
         let income: f32 = floor.iter().zip(rent).map(|(a, r)| a * r).sum::<f32>() * 0.7;
-        let value = income / market.cap_rate;
+        // A building tax is a yearly charge proportional to value, so it
+        // works like a higher capitalisation rate.
+        let value = income / (market.cap_rate + market.building_tax_rate);
         let cost_m2 = market.build_cost_m2 + market.build_cost_per_floor_m2 * floors as f32;
         let parking_cost = if structured {
             spaces * market.structured_parking_cost
@@ -335,7 +342,9 @@ pub fn develop(
                 .map(|(a, r)| a * r)
                 .sum::<f32>()
                 * 0.7;
-            if prop.value - prop.cost < 1.5 * old_income / market.cap_rate {
+            if prop.value - prop.cost
+                < 1.5 * old_income / (market.cap_rate + market.building_tax_rate)
+            {
                 continue;
             }
             for (s, a) in supply.iter_mut().zip(old.floor_m2) {

@@ -79,7 +79,88 @@ pub fn all() -> Vec<Scenario> {
         parking_minimums(),
         height_limit(),
         city_grows(),
+        sprawl_costs_more(),
+        land_value_tax(),
     ]
+}
+
+fn grown_town(seed: u64, max_floors: u8, days: u32) -> City {
+    let mut city = grid_town(seed, 0);
+    city.land = lc_land::Land::one_parcel_per_node(city.network.node_count(), 100.0);
+    city.base_jobs = 3_000;
+    city.policies.max_floors = max_floors;
+    for _ in 0..days {
+        city.grow_day(0.1);
+    }
+    city
+}
+
+fn sprawl_costs_more() -> Scenario {
+    Scenario {
+        name: "sprawl_costs_more_per_resident",
+        description: "The same economy grown under a 3-storey limit needs over 20% more road maintenance per resident than under an 8-storey limit.",
+        seed: 81,
+        days: 0,
+        build: |seed| grid_town(seed, 0),
+        measure: |city| {
+            let mut m = Metrics::default();
+            for (label, floors) in [("compact", 8u8), ("sprawl", 3u8)] {
+                let c = grown_town(city.seed, floors, 80);
+                let b = c.budget();
+                let residents = c.population.person_count().max(1) as f64;
+                m.set(&format!("{label}_residents"), residents);
+                m.set(&format!("{label}_road_cost_per_resident_year"), b.roads * 365.0 / residents);
+                m.set(&format!("{label}_balance_per_resident_year"), b.balance() * 365.0 / residents);
+            }
+            m
+        },
+        check: |m| {
+            let (rc, rs) = (
+                m.get("compact_road_cost_per_resident_year").unwrap(),
+                m.get("sprawl_road_cost_per_resident_year").unwrap(),
+            );
+            if rs <= 1.2 * rc {
+                return Err(format!("sprawl road cost per resident {rs:.0} vs compact {rc:.0}"));
+            }
+            // The overall balance is reported but not checked: transit
+            // service is a fixed cost here, so it is diluted by whichever
+            // town happens to house more people.
+            Ok(())
+        },
+    }
+}
+
+fn land_value_tax() -> Scenario {
+    Scenario {
+        name: "land_value_tax_speeds_building",
+        description: "Moving a 2% property tax off buildings and onto land value gets more homes built from the same demand, and still raises revenue.",
+        seed: 91,
+        days: 0,
+        build: |seed| grid_town(seed, 3_000),
+        measure: |city| {
+            let mut m = Metrics::default();
+            for (label, building, land) in [("building_tax", 0.02f32, 0.0f32), ("land_tax", 0.0, 0.02)] {
+                let mut c = grid_town(city.seed, 3_000);
+                c.policies.building_tax_rate = building;
+                c.policies.land_tax_rate = land;
+                let g = grow(&mut c, 12);
+                let b = c.budget();
+                m.set(&format!("{label}_homes"), g.get("homes").unwrap());
+                m.set(&format!("{label}_tax_revenue_year"), (b.building_tax + b.land_tax) * 365.0);
+            }
+            m
+        },
+        check: |m| {
+            let (hb, hl) = (m.get("building_tax_homes").unwrap(), m.get("land_tax_homes").unwrap());
+            if hl <= 1.05 * hb {
+                return Err(format!("land value tax built {hl:.0} homes vs {hb:.0} under a building tax"));
+            }
+            if m.get("land_tax_tax_revenue_year").unwrap() <= 0.0 {
+                return Err("land value tax raised nothing".into());
+            }
+            Ok(())
+        },
+    }
 }
 
 fn city_grows() -> Scenario {
@@ -234,8 +315,8 @@ fn parking_minimums() -> Scenario {
         measure: |city| {
             let free = grow(&mut grid_town(city.seed, 3_000), 12);
             let mut strict_city = grid_town(city.seed, 3_000);
-            strict_city.build_rules.parking_per_home = 2.0;
-            strict_city.build_rules.parking_per_100m2_commercial = 3.0;
+            strict_city.policies.parking_per_home = 2.0;
+            strict_city.policies.parking_per_100m2_commercial = 3.0;
             let strict = grow(&mut strict_city, 12);
             let mut m = Metrics::default();
             let per_parcel = |x: &Metrics| x.get("homes").unwrap() / x.get("buildings").unwrap().max(1.0);
@@ -274,7 +355,7 @@ fn height_limit() -> Scenario {
         measure: |city| {
             let tall = grow(&mut grid_town(city.seed, 3_000), 12);
             let mut low_city = grid_town(city.seed, 3_000);
-            low_city.build_rules.max_floors = 3;
+            low_city.policies.max_floors = 3;
             let low = grow(&mut low_city, 12);
             let mut m = Metrics::default();
             m.set("built_up_share_8_floors", tall.get("built_up_parcels_share").unwrap());
@@ -788,7 +869,7 @@ fn fare_rise() -> Scenario {
         days: 0,
         build: |seed| {
             let mut city = grid_town(seed, 3_000);
-            city.choice.transit_fare = 8.0;
+            city.policies.transit_fare = 8.0;
             city.plan_trips();
             city
         },
