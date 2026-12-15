@@ -81,6 +81,10 @@ pub fn all() -> Vec<Scenario> {
         city_grows(),
         sprawl_costs_more(),
         land_value_tax(),
+        parking_price_rise(),
+        fuel_tax(),
+        far_limit(),
+        lot_coverage_limit(),
     ]
 }
 
@@ -302,6 +306,167 @@ fn mixed_use_emerges() -> Scenario {
             }
             Ok(())
         },
+    }
+}
+
+/// Car and transit shares in the grid town with and without a policy change.
+fn pricing_shares(seed: u64, change: fn(&mut lc_economy::Policies)) -> Metrics {
+    let mut baseline = grid_town(seed, 3_000);
+    baseline.plan_trips();
+    let before = mode_shares(&baseline);
+    let mut changed = grid_town(seed, 3_000);
+    change(&mut changed.policies);
+    changed.plan_trips();
+    let after = mode_shares(&changed);
+    let mut m = Metrics::default();
+    for key in ["share_car", "share_walk", "share_bike", "share_transit"] {
+        m.set(&format!("{key}_before"), before.get(key).unwrap_or(0.0));
+        m.set(&format!("{key}_after"), after.get(key).unwrap_or(0.0));
+    }
+    m
+}
+
+/// Fails unless car share fell by at least `min_cut` (a share of itself) and
+/// every other mode gained riders.
+fn check_driving_cut(m: &Metrics, min_cut: f64) -> Result<(), String> {
+    let (cb, ca) = (
+        m.get("share_car_before").unwrap(),
+        m.get("share_car_after").unwrap(),
+    );
+    if ca > cb * (1.0 - min_cut) {
+        return Err(format!("car share barely moved: {cb:.3} -> {ca:.3}"));
+    }
+    for key in ["share_walk", "share_bike", "share_transit"] {
+        let (b, a) = (
+            m.get(&format!("{key}_before")).unwrap(),
+            m.get(&format!("{key}_after")).unwrap(),
+        );
+        if a < b {
+            return Err(format!(
+                "{key} fell when driving got dearer: {b:.3} -> {a:.3}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parking_price_rise() -> Scenario {
+    Scenario {
+        name: "parking_price_cuts_driving",
+        description: "Raising the parking charge from 1.00 to 3.00 per car trip cuts car share and moves those trips to walking, cycling and transit.",
+        seed: 21,
+        days: 0,
+        build: |seed| grid_town(seed, 0),
+        measure: |city| {
+            pricing_shares(city.seed, |p| p.parking_price = 3.0)
+        },
+        // Parking pricing studies (e.g. Shoup; SFpark) find car trips fall
+        // noticeably once parking is no longer nearly free.
+        check: |m| check_driving_cut(m, 0.15),
+    }
+}
+
+fn fuel_tax() -> Scenario {
+    Scenario {
+        name: "fuel_tax_cuts_driving",
+        description: "A fuel tax of 10.00 per hour of driving trims car share a little and moves those trips to other modes (fuel price elasticities are small).",
+        seed: 21,
+        days: 0,
+        build: |seed| grid_town(seed, 0),
+        measure: |city| {
+            pricing_shares(city.seed, |p| p.fuel_tax_per_hour = 10.0)
+        },
+        check: |m| check_driving_cut(m, 0.04),
+    }
+}
+
+/// Grows the grid town with default policies and with one change.
+fn growth_with(seed: u64, change: fn(&mut lc_economy::Policies)) -> (Metrics, Metrics) {
+    let base = grow(&mut grid_town(seed, 3_000), 12);
+    let mut city = grid_town(seed, 3_000);
+    change(&mut city.policies);
+    let changed = grow(&mut city, 12);
+    (base, changed)
+}
+
+fn density_metrics(base: &Metrics, changed: &Metrics, label: &str) -> Metrics {
+    let per_building = |x: &Metrics| x.get("homes").unwrap() / x.get("buildings").unwrap().max(1.0);
+    let mut m = Metrics::default();
+    m.set(
+        "built_up_share_default",
+        base.get("built_up_parcels_share").unwrap(),
+    );
+    m.set(
+        &format!("built_up_share_{label}"),
+        changed.get("built_up_parcels_share").unwrap(),
+    );
+    m.set("homes_per_building_default", per_building(base));
+    m.set(
+        &format!("homes_per_building_{label}"),
+        per_building(changed),
+    );
+    m.set(
+        "centre_floors_default",
+        base.get("mean_floors_centre").unwrap(),
+    );
+    m.set(
+        &format!("centre_floors_{label}"),
+        changed.get("mean_floors_centre").unwrap(),
+    );
+    m
+}
+
+/// Fails unless the cap lowered homes per building and spread building over
+/// more parcels.
+fn check_spread(m: &Metrics, label: &str) -> Result<(), String> {
+    let (a, b) = (
+        m.get("homes_per_building_default").unwrap(),
+        m.get(&format!("homes_per_building_{label}")).unwrap(),
+    );
+    if b > 0.8 * a {
+        return Err(format!(
+            "{label} barely cut density: {a:.1} -> {b:.1} homes per building"
+        ));
+    }
+    let (t, l) = (
+        m.get("built_up_share_default").unwrap(),
+        m.get(&format!("built_up_share_{label}")).unwrap(),
+    );
+    if l <= 1.1 * t {
+        return Err(format!(
+            "{label} did not spread growth: {t:.2} -> {l:.2} of parcels"
+        ));
+    }
+    Ok(())
+}
+
+fn far_limit() -> Scenario {
+    Scenario {
+        name: "far_limit_spreads_growth",
+        description: "Capping floor area ratio at 1.5 (from 6) keeps buildings small, so the same demand covers more parcels.",
+        seed: 61,
+        days: 0,
+        build: |seed| grid_town(seed, 0),
+        measure: |city| {
+            let (base, low) = growth_with(city.seed, |p| p.max_far = 1.5);
+            density_metrics(&base, &low, "far_1_5")
+        },
+        check: |m| check_spread(m, "far_1_5"),
+    }
+}
+
+fn lot_coverage_limit() -> Scenario {
+    Scenario {
+        name: "lot_coverage_limit_spreads_growth",
+        description: "Capping lot coverage at 30% (from 70%) shrinks each building's footprint, so growth spreads over more parcels.",
+        seed: 61,
+        days: 0,
+        build: |seed| grid_town(seed, 0),
+        measure: |city| {
+            let (base, low) = growth_with(city.seed, |p| p.max_lot_coverage = 0.3);
+            density_metrics(&base, &low, "coverage_30")
+        },
+        check: |m| check_spread(m, "coverage_30"),
     }
 }
 
