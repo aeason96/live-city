@@ -103,13 +103,21 @@ impl RecordedFoot {
 
     /// Everyone walking or cycling at `t` (ms since midnight).
     pub fn at(&self, t: Time) -> Vec<OnFoot> {
+        self.slowed(t, 1.0)
+    }
+
+    /// Everyone as a viewer shows them in slow motion: each sets off at
+    /// their departure time but moves `slow` times slower (see
+    /// `RecordedDrive::cars_slowed`).
+    pub fn slowed(&self, t: Time, slow: f64) -> Vec<OnFoot> {
+        let slow = slow.max(1.0);
         let mut out = Vec::new();
         for i in 0..self.len() {
             let depart = self.depart[i];
             if t < depart {
                 continue;
             }
-            let into = t - depart;
+            let into = ((t - depart) as f64 / slow) as Time;
             let (a, b) = (self.start[i] as usize, self.start[i + 1] as usize);
             let times = &self.at_ms[a..b];
             if into >= *times.last().expect("a route has nodes") as Time {
@@ -189,6 +197,17 @@ mod tests {
             assert_eq!(last.to, t.to);
             assert!(on(t.depart + rec.duration_ms(i) as Time).is_none());
             assert!(t.depart == 0 || on(t.depart - 1).is_none());
+            // In slow motion the same trip takes `slow` times as long.
+            let slow = |at: Time| {
+                rec.slowed(at, 4.0)
+                    .into_iter()
+                    .find(|p| p.trip == rec.trip[i])
+            };
+            let d = rec.duration_ms(i) as Time;
+            assert!(slow(t.depart + 4 * d - 8).is_some() && slow(t.depart + 4 * d).is_none());
+            let half = slow(t.depart + 2 * d).expect("halfway");
+            let real = on(t.depart + d / 2).expect("halfway");
+            assert_eq!((half.from, half.to), (real.from, real.to));
         }
     }
 }
