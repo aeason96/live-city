@@ -255,25 +255,39 @@ const LAND_HINTS = [
   " Highlands: steep slopes stay open, so build in the valleys.",
   " A coast: the sea lies along one side.",
 ];
-function newCity(blank: boolean) {
+type CityKind = "blank" | "demo" | "classic";
+let kind: CityKind = "blank";
+const LAND_NAMES = ["flat land", "rolling hills", "a river valley", "lakes", "highlands", "a coast"];
+function newCity(k: CityKind) {
+  kind = k;
   playing = false;
   showPlaying();
   setBusy(true);
   editor.reset();
   const landform = Number(landSelect.value);
-  status.textContent = blank
-    ? "A blank map. Draw some streets, then press Grow and watch people move in." + LAND_HINTS[landform]
-    : "The demo town. Press Grow to watch it fill up.";
-  send({ type: "init", seed, blank, landform });
+  status.textContent =
+    k === "blank"
+      ? "A blank map. Draw some streets, then press Grow and watch people move in." + LAND_HINTS[landform]
+      : k === "demo"
+        ? `A town laid out on ${LAND_NAMES[landform]}. Press Grow to watch it fill up, or keep drawing streets.`
+        : "The classic flat demo grid. Press Grow to watch it fill up.";
+  send({ type: "init", seed, kind: k, landform });
 }
-$("new-blank").onclick = () => newCity(true);
-$("new-demo").onclick = () => newCity(false);
-landSelect.onchange = () => newCity(true);
-$("reroll").onclick = () => {
-  seed = (seed * 1103515245 + 12345) % 2147483647;
-  newCity(true);
+const reroll = () => (seed = (seed * 1103515245 + 12345) % 2147483647);
+$("new-blank").onclick = () => newCity("blank");
+// Every press lays out a different town.
+$("new-demo").onclick = () => {
+  reroll();
+  newCity("demo");
 };
-newCity(params.get("demo") === null);
+landSelect.onchange = () => newCity(kind === "classic" ? "demo" : kind);
+$("reroll").onclick = () => {
+  reroll();
+  newCity(kind === "classic" ? "demo" : kind);
+};
+// ?demo opens a generated town; ?demo=classic the old flat grid (for tests).
+const demoParam = params.get("demo");
+newCity(demoParam === null ? "blank" : demoParam === "classic" ? "classic" : "demo");
 // Debug hook for automated screenshots: window.liveCity.grow(n).
 (window as unknown as { liveCity: object }).liveCity = {
   grow: (days: number) => {

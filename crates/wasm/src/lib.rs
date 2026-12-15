@@ -72,6 +72,24 @@ impl Sim {
         Sim::wrap(City::blank_on(seed as u64, 3_000, terrain))
     }
 
+    /// A ready-made town laid out to fit generated land of `landform`
+    /// (numbered as in [`Sim::blank_land`]): streets where the slope
+    /// allows, bridges on avenues over short stretches of water, trams and
+    /// buses on the avenues. Each seed gives a different town; the streets
+    /// can be edited like any drawn map.
+    pub fn demo_land(seed: u32, landform: u32) -> Sim {
+        let form = Landform::ALL
+            .get(landform as usize)
+            .copied()
+            .unwrap_or(Landform::Flat);
+        Sim::wrap(lc_sim::demo::demo_town(
+            seed as u64,
+            form,
+            BLANK_WORLD_M,
+            TERRAIN_MARGIN_M,
+        ))
+    }
+
     /// The terrain grid, or empty on flat land: `[origin_x, origin_y,
     /// cell_m, nx, ny]`. Heights in [`Sim::terrain_ground`] and depths in
     /// [`Sim::terrain_water`] are listed row by row, `i + j * nx`, for the
