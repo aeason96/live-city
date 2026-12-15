@@ -13,6 +13,7 @@ use crate::City;
 #[allow(unused_imports)]
 use crate::DayStats;
 use lc_agents::{ActivityKind, Opportunities, PopulationSpec, TravelMode};
+use lc_land::{Location, Use};
 use lc_network::synthetic::grid_city;
 use lc_network::{EdgeSpec, Graph, Modes};
 use lc_transit::Vehicle;
@@ -87,6 +88,7 @@ pub fn all() -> Vec<Scenario> {
         lot_coverage_limit(),
         drawn_tram_frequency(),
         buildings_line_the_streets(),
+        tram_raises_nearby_rents(),
     ]
 }
 
@@ -746,6 +748,73 @@ fn footbridge_access() -> Scenario {
 
 /// Runs `days` traffic days and records each day's congestion index and car
 /// share under `day{N}_...` keys.
+fn tram_raises_nearby_rents() -> Scenario {
+    Scenario {
+        name: "tram_raises_rents_near_its_stops",
+        description: "In the grid town with 3,000 households, running the east-west tram raises job access without a car and housing rents at its stops, and leaves places 1.6 km or more from it almost unchanged.",
+        seed: 61,
+        days: 0,
+        build: |seed| grid_town(seed, 0),
+        measure: |city| {
+            let mut with = grid_town(city.seed, 3_000);
+            with.lay_out_lots();
+            let mut without = grid_town(city.seed, 3_000);
+            without.lay_out_lots();
+            for r in &mut without.timetable.routes {
+                if r.name == "Tram 1" {
+                    r.trips.clear();
+                }
+            }
+            let (lw, lo) = (with.location(), without.location());
+            // On the tram avenue (row 20) at its stops, away from the
+            // north-south tram and the ring bus (x = 8 and 32); and rows
+            // at least 16 blocks from it.
+            let near: Vec<usize> = (0..GRID)
+                .step_by(4)
+                .filter(|x| x.abs_diff(20) >= 8 && *x != 8 && *x != 32)
+                .map(|x| (20 * GRID + x) as usize)
+                .collect();
+            let far: Vec<usize> = (0..GRID * GRID)
+                .filter(|n| (n / GRID).abs_diff(20) >= 16)
+                .map(|n| n as usize)
+                .collect();
+            let ratio = |nodes: &[usize], f: &dyn Fn(&Location, usize) -> f32| {
+                let a: f32 = nodes.iter().map(|&n| f(&lw, n)).sum();
+                let b: f32 = nodes.iter().map(|&n| f(&lo, n)).sum();
+                (a / b.max(1e-6)) as f64
+            };
+            let access = |l: &Location, n: usize| l.transit_jobs[n];
+            let rent = |l: &Location, n: usize| lc_land::develop::location_rent(l, n)[Use::Housing.index()];
+            let mut m = Metrics::default();
+            m.set("access_ratio_at_stops", ratio(&near, &access));
+            m.set("access_ratio_far", ratio(&far, &access));
+            m.set("housing_rent_ratio_at_stops", ratio(&near, &rent));
+            m.set("housing_rent_ratio_far", ratio(&far, &rent));
+            m
+        },
+        check: |m| {
+            let access = m.get("access_ratio_at_stops").unwrap();
+            let rent = m.get("housing_rent_ratio_at_stops").unwrap();
+            let far_access = m.get("access_ratio_far").unwrap();
+            let far_rent = m.get("housing_rent_ratio_far").unwrap();
+            if access < 1.05 {
+                return Err(format!("the tram raised job access at its stops only {access:.2}x"));
+            }
+            // Studies of rail stations find home values near stops a few
+            // percent higher on average, and less where most people drive:
+            // here about 60% of adults have a car, so the premium is small
+            // but must be there.
+            if rent < 1.005 {
+                return Err(format!("the tram raised rents at its stops only {rent:.3}x"));
+            }
+            if !(0.99..1.01).contains(&far_access) || !(0.995..1.005).contains(&far_rent) {
+                return Err(format!("far from the tram, access moved {far_access:.3}x and rents {far_rent:.3}x"));
+            }
+            Ok(())
+        },
+    }
+}
+
 fn traffic_days(city: &mut City, days: u32, m: &mut Metrics) {
     for d in 1..=days {
         let stats = city.run_traffic_day().clone();

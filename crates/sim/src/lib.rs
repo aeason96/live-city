@@ -1,6 +1,7 @@
 //! The simulation facade: owns the whole city state, advances time, and
 //! exposes the scenario harness used by tests, the CLI runner and CI.
 
+pub mod access;
 pub mod editor;
 pub mod scenario;
 
@@ -9,7 +10,7 @@ pub use lc_network::streetmap::{StreetKind, StreetMap};
 
 use lc_agents::{ChoiceParams, Network, Opportunities, Population, StopAccess, Trip};
 use lc_economy::{BudgetInputs, Costs, DailyBudget, Policies};
-use lc_land::{AccessParams, BuildRules, Land, Location, Market, RoundReport, Use};
+use lc_land::{BuildRules, Land, Location, Market, RoundReport, Use};
 use lc_movement::{CarJourney, Links};
 use lc_network::ChQuery;
 use lc_network::{ContractionHierarchy, EdgeSpec, Graph, Modes, Profile};
@@ -273,9 +274,9 @@ impl City {
         lc_economy::daily_budget(&self.policies, &self.costs, &inputs)
     }
 
-    /// Location quality of every node, normalised to 0..1, from where
-    /// people live and work and where shops are.
-    pub fn location(&self) -> Location {
+    /// Jobs, people and shop floor space per node: what accessibility
+    /// counts.
+    pub fn opportunity_counts(&self) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
         let n = self.network.node_count();
         let pop = &self.population;
         let mut people = vec![0f32; n];
@@ -296,36 +297,84 @@ impl City {
             *j = j.max(l);
         }
         let retail = self.land.floor_by_node(Use::Retail, n);
-        let norm = |v: Vec<f32>| {
-            let max = v.iter().copied().fold(0.0f32, f32::max).max(1e-6);
-            v.into_iter().map(|x| x / max).collect::<Vec<f32>>()
-        };
-        let (walk_jobs, (car_jobs, (walk_people, walk_retail))) = rayon::join(
-            || lc_land::accessibility(&self.network, &jobs, AccessParams::walk()),
+        (jobs, people, retail)
+    }
+
+    /// Raw accessibility per node: jobs without a car, jobs by car,
+    /// people on foot, shop floor space on foot. See [`access`].
+    pub fn access_raw(&self) -> [Vec<f32>; 4] {
+        let (jobs, people, retail) = self.opportunity_counts();
+        let costs = self.trip_costs();
+        let transit = access::transit_graph(&self.network, &self.timetable, &costs);
+        let (transit_jobs, (car_jobs, (walk_people, walk_retail))) = rayon::join(
+            || access::without_car(&transit, &jobs),
             || {
                 rayon::join(
-                    || lc_land::accessibility(&self.network, &jobs, AccessParams::car()),
+                    || access::by_car(&self.network, &self.car_weights, &costs, &jobs),
                     || {
                         rayon::join(
-                            || lc_land::accessibility(&self.network, &people, AccessParams::walk()),
-                            || lc_land::accessibility(&self.network, &retail, AccessParams::walk()),
+                            || access::on_foot(&self.network, &costs, &people),
+                            || access::on_foot(&self.network, &costs, &retail),
                         )
                     },
                 )
             },
         );
-        // A town with no shops yet: every place is equally (un)served.
-        let walk_retail = if retail.iter().all(|&r| r == 0.0) {
-            vec![0.0; n]
-        } else {
-            norm(walk_retail)
+        [transit_jobs, car_jobs, walk_people, walk_retail]
+    }
+
+    /// How the median household weighs time and money on a trip, from
+    /// today's fares, prices and the mode-choice weights.
+    pub fn trip_costs(&self) -> access::TripCosts {
+        let mut incomes = self.population.hh_income.clone();
+        incomes.sort_by(|a, b| a.total_cmp(b));
+        let income = incomes
+            .get(incomes.len() / 2)
+            .map_or(access::DEFAULT_INCOME, |&i| i as f64);
+        // As in mode choice: value of time is a share of the hourly wage.
+        let vot = self.choice.value_of_time_share * income / 2000.0 / 60.0;
+        access::TripCosts::new(&self.choice, vot)
+    }
+
+    /// Share of adults who have a household car to drive: a household
+    /// with one car and two adults leaves one of them travelling without.
+    pub fn car_share(&self) -> f32 {
+        let pop = &self.population;
+        let mut adults = vec![0u32; pop.household_count()];
+        for (p, &h) in pop.p_household.iter().enumerate() {
+            if pop.p_age[p] >= 18 {
+                adults[h as usize] += 1;
+            }
+        }
+        let total: u32 = adults.iter().sum();
+        if total == 0 {
+            return access::DEFAULT_CAR_SHARE;
+        }
+        let drivers: u32 = adults
+            .iter()
+            .zip(&pop.hh_cars)
+            .map(|(&a, &c)| a.min(c as u32))
+            .sum();
+        drivers as f32 / total as f32
+    }
+
+    /// Location quality of every node on absolute scales: the same score
+    /// means the same reach in any city, so a faster network raises every
+    /// place rather than only reshuffling them.
+    pub fn location(&self) -> Location {
+        let [transit_jobs, car_jobs, walk_people, walk_retail] = self.access_raw();
+        let scale = |v: Vec<f32>, reference: f32| -> Vec<f32> {
+            v.into_iter().map(|a| access::score(a, reference)).collect()
         };
         Location {
-            walk_jobs: norm(walk_jobs),
-            car_jobs: norm(car_jobs),
-            walk_people: norm(walk_people),
-            walk_retail,
+            transit_jobs: scale(transit_jobs, access::REF_JOBS),
+            car_jobs: scale(car_jobs, access::REF_JOBS),
+            walk_people: scale(walk_people, access::REF_PEOPLE),
+            walk_retail: scale(walk_retail, access::REF_RETAIL_M2),
+            car_share: self.car_share(),
+            margin: [0.0; 5],
         }
+        .with_margin(self.land.parcels.iter().map(|p| p.node as usize))
     }
 
     /// Jobs the city's economy supports: the export base plus local
@@ -427,7 +476,11 @@ impl City {
     /// and vacant jobs. Arrivals are capped at 2% of the population + 40
     /// households per day. Returns households that arrived.
     pub fn grow_day(&mut self, develop_share: f64) -> u32 {
-        self.develop(develop_share);
+        // Measured once a day: developers and newcomers both read the
+        // morning's accessibility.
+        self.apply_policies();
+        let loc = self.location();
+        self.develop_at(&loc, develop_share);
         self.refresh_opportunities();
         let homes = self.vacant_homes();
         let jobs = self.vacant_jobs();
@@ -440,14 +493,13 @@ impl City {
             return 0;
         }
         // Newcomers prefer homes with good access to jobs.
-        let loc = self.location();
         let spec = lc_agents::PopulationSpec {
             households: arrivals,
             homes: homes
                 .iter()
                 .enumerate()
                 .filter(|(_, h)| **h >= 1.0)
-                .map(|(i, h)| (i as u32, h * (0.5 + loc.walk_jobs[i].max(loc.car_jobs[i]))))
+                .map(|(i, h)| (i as u32, h * (0.5 + loc.household_jobs(i))))
                 .collect(),
             jobs: jobs
                 .iter()
@@ -505,12 +557,17 @@ impl City {
     pub fn develop(&mut self, share: f64) -> RoundReport {
         self.apply_policies();
         let loc = self.location();
+        self.develop_at(&loc, share)
+    }
+
+    /// One development round with location quality already measured.
+    fn develop_at(&mut self, loc: &Location, share: f64) -> RoundReport {
         self.market.demand_m2 = self.floor_demand();
         let seed = self.seed ^ 0xDE5E_1095 ^ self.day().wrapping_mul(0x2545_F491_4F6C_DD1D);
         let day = self.day() as u32;
         let report = lc_land::develop(
             &mut self.land,
-            &loc,
+            loc,
             &self.build_rules,
             &self.market,
             share,
