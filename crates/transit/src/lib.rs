@@ -198,11 +198,25 @@ impl Timetable {
     /// the index `i` of the stop it last served, and how far it is towards
     /// stop `i + 1` (0 while dwelling at stop `i`).
     pub fn vehicles_at(&self, t: Time) -> Vec<VehicleAt> {
+        self.vehicles_slowed(t, 1)
+    }
+
+    /// Vehicles as a viewer shows them in slow motion: every `slow`-th trip
+    /// of each route, each leaving on time but running `slow` times slower,
+    /// so at `t` it is where it really was at `start + (t - start) / slow`.
+    /// Showing one trip in `slow` keeps the true number of vehicles on a
+    /// line at any moment; each just moves slower.
+    pub fn vehicles_slowed(&self, t: Time, slow: u32) -> Vec<VehicleAt> {
+        let slow = slow.max(1) as Time;
         let mut out = Vec::new();
         for (r, route) in self.routes.iter().enumerate() {
-            for trip in &route.trips {
+            for trip in route.trips.iter().step_by(slow as usize) {
                 let (start, end) = (trip[0].0, trip[trip.len() - 1].0);
-                if t < start || t >= end {
+                if t < start {
+                    continue;
+                }
+                let t = start + (t - start) / slow;
+                if t >= end {
                     continue;
                 }
                 // Last stop the vehicle has arrived at.
@@ -586,6 +600,19 @@ mod tests {
         assert!(tt.vehicles_at(369 * MIN).is_empty());
         // 06:25: the 06:20 trips are under way; the 06:10 ones have finished.
         assert_eq!(tt.vehicles_at(385 * MIN).len(), 2);
+
+        // Slow motion, twice as slow: every other trip, at half speed. At
+        // 06:04 the 06:00 trips are where they really were at 06:02.
+        let v = tt.vehicles_slowed(364 * MIN, 2);
+        assert_eq!(v.len(), 2);
+        assert!(v
+            .iter()
+            .all(|x| x.stop_index == 0 && (x.fraction - 0.5).abs() < 1e-6));
+        // The 06:00 trips now finish at 06:18; the 06:10 trips are not shown.
+        assert_eq!(tt.vehicles_slowed(377 * MIN, 2).len(), 2);
+        assert!(tt.vehicles_slowed(379 * MIN, 2).is_empty());
+        // As many vehicles on the line as really run: two at 06:25.
+        assert_eq!(tt.vehicles_slowed(385 * MIN, 2).len(), 2);
     }
 
     /// Two crossing lines plus a transfer walk.

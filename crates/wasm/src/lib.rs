@@ -436,11 +436,14 @@ impl Sim {
 
     /// Transit vehicles in service at `t_ms` by their timetable,
     /// [`MOVER_STRIDE`] + 1 floats each: `[x, y, dir_x, dir_y, kind]` with
-    /// kind 0 bus, 1 tram, 2 metro, 3 rail.
-    pub fn transit_at(&self, t_ms: f64) -> Vec<f32> {
+    /// kind 0 bus, 1 tram, 2 metro, 3 rail. With `slow` above 1, every
+    /// `slow`-th trip is shown running that many times slower, so lines
+    /// keep their true number of vehicles but stay easy to follow.
+    pub fn transit_at(&self, t_ms: f64, slow: f64) -> Vec<f32> {
         let tt = &self.city.timetable;
         let mut out = Vec::new();
-        for v in tt.vehicles_at(t_ms.max(0.0) as u64) {
+        let slow = slow.round().max(1.0) as u32;
+        for v in tt.vehicles_slowed(t_ms.max(0.0) as u64, slow) {
             let route = &tt.routes[v.route as usize];
             let i = v.stop_index as usize;
             let a = tt.stops[route.stops[i] as usize].node;
@@ -682,9 +685,20 @@ mod tests {
         // Slow motion: trips last longer, so more are under way at once.
         assert!(sim.people_at(8.0 * 3.6e6, 30.0).len() > walkers.len());
         assert!(sim.cars_at(8.0 * 3.6e6, 30.0).len() > sim.cars_at(8.0 * 3.6e6, 1.0).len());
-        let transit = sim.transit_at(8.0 * 3.6e6);
+        let transit = sim.transit_at(8.0 * 3.6e6, 1.0);
         assert!(!transit.is_empty() && on_map(&transit, MOVER_STRIDE + 1));
-        assert!(sim.transit_at(2.0 * 3.6e6).is_empty(), "no service at 2 am");
+        assert!(
+            sim.transit_at(2.0 * 3.6e6, 1.0).is_empty(),
+            "no service at 2 am"
+        );
+        // Slowed, lines keep about as many vehicles as really run (once the
+        // first slowed trips of the morning are all under way).
+        let slowed = sim.transit_at(18.0 * 3.6e6, 30.0).len() as f32;
+        let real = sim.transit_at(18.0 * 3.6e6, 1.0).len() as f32;
+        assert!(
+            slowed > 0.5 * real && slowed < 1.5 * real,
+            "{slowed} vs {real}"
+        );
     }
 
     #[test]

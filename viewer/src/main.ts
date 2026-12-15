@@ -194,7 +194,9 @@ function showClock() {
  * At a fast clock, real speeds would flash people and cars across town in
  * a blink. Each trip is shown leaving on time but moving this many times
  * slower, so on screen things move at about 10 times real speed. Trips
- * are then under way for longer, so more of them are seen at once.
+ * are then under way for longer, so more of them are seen at once. Buses
+ * and trams show one trip in this many, so lines keep their real number of
+ * vehicles.
  */
 const MOTION_SPEED = 10;
 const MAX_SLOW = 60;
@@ -217,7 +219,7 @@ function requestMovers() {
 function showMotionNote() {
   const slow = slowMotion();
   $("motion-note").textContent =
-    fast() || slow <= 1 ? "" : `People and cars move ${Math.round(slow)}× slower than the clock so you can follow them.`;
+    fast() || slow <= 1 ? "" : `Everything on the streets moves ${Math.round(slow)}× slower than the clock so you can follow it.`;
 }
 showMotionNote();
 

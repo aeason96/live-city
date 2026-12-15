@@ -34,7 +34,7 @@ for (let m = 0; m < 120; m++) {
   if (cars.length > peakCars.length) peakCars = cars;
 }
 assert.ok(peakCars.length > 0 && peakCars.length % 5 === 0, "cars on the road between 7 and 9 am");
-assert.ok(sim.transit_at(8 * 3.6e6).length > 0, "trams and buses running at 8 am");
+assert.ok(sim.transit_at(8 * 3.6e6, 1).length > 0, "trams and buses running at 8 am");
 const walkers = sim.people_at(8 * 3.6e6, 1);
 assert.ok(walkers.length > 0 && walkers.length % 6 === 0, "people walking and cycling at 8 am");
 
