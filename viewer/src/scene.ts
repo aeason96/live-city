@@ -1,0 +1,241 @@
+// Three.js scene: ground, streets, transit lines and buildings. Draws state
+// it is given; contains no simulation rules.
+import * as THREE from "three";
+import { MapControls } from "three/examples/jsm/controls/MapControls.js";
+import type { Line } from "./protocol";
+
+const STRIDE = 9; // floats per building record
+const STOREY_M = 3.2;
+
+// Street kinds from crates/wasm: car-free, local, avenue, expressway.
+const STREET_WIDTH = [4, 8, 14, 20];
+const STREET_COLOR = [0xd9cfb8, 0x8a8f94, 0x6c7176, 0x4f5459].map((c) => new THREE.Color(c));
+
+// Housing, retail, office, workshop, civic.
+const USE_COLOR = [0xe8d2a6, 0xe07a4f, 0x6f8fc9, 0x9a8f80, 0x7fb07a].map((c) => new THREE.Color(c));
+const LINE_COLOR: Record<string, number> = { tram: 0xc0392b, bus: 0x2e86c1, metro: 0x8e44ad, rail: 0x2c3e50 };
+
+/** Converts simulation metres (x east, y north) to scene coordinates. */
+function toScene(x: number, y: number, centre: THREE.Vector2): [number, number] {
+  return [x - centre.x, -(y - centre.y)];
+}
+
+export class CityScene {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene = new THREE.Scene();
+  readonly camera: THREE.PerspectiveCamera;
+  readonly controls: MapControls;
+  private centre = new THREE.Vector2();
+  private streets?: THREE.Mesh;
+  private streetRecords?: Uint32Array;
+  private buildings?: THREE.InstancedMesh;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+    this.renderer.setPixelRatio(window.devicePixelRatio);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.scene.background = new THREE.Color(0xcfd8dc);
+    this.scene.fog = new THREE.Fog(0xcfd8dc, 6000, 14000);
+
+    this.camera = new THREE.PerspectiveCamera(45, 1, 10, 30000);
+    this.camera.position.set(700, 1100, 1500);
+    this.controls = new MapControls(this.camera, canvas);
+    this.controls.maxPolarAngle = Math.PI * 0.45;
+    this.controls.minDistance = 100;
+    this.controls.maxDistance = 12000;
+    this.controls.enableDamping = true;
+
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8d8a7a, 1.6));
+    const sun = new THREE.DirectionalLight(0xfff4e0, 2.2);
+    sun.position.set(-1500, 3000, 1200);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(4096, 4096);
+    const s = sun.shadow.camera;
+    s.left = s.bottom = -2600;
+    s.right = s.top = 2600;
+    s.far = 8000;
+    this.scene.add(sun);
+
+    window.addEventListener("resize", () => this.resize());
+    this.resize();
+    this.renderer.setAnimationLoop(() => {
+      this.controls.update();
+      this.renderer.render(this.scene, this.camera);
+    });
+  }
+
+  resize() {
+    const { innerWidth: w, innerHeight: h } = window;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** Builds the parts that do not change as the city grows. */
+  setStatic(positions: Float32Array, streets: Uint32Array, lines: Line[]) {
+    let maxX = 0;
+    let maxY = 0;
+    for (let i = 0; i < positions.length; i += 2) {
+      maxX = Math.max(maxX, positions[i]);
+      maxY = Math.max(maxY, positions[i + 1]);
+    }
+    this.centre.set(maxX / 2, maxY / 2);
+    const pos = (n: number) => toScene(positions[2 * n], positions[2 * n + 1], this.centre);
+
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(maxX + 2000, maxY + 2000),
+      new THREE.MeshLambertMaterial({ color: 0xa9bf8f }),
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    this.scene.add(ground);
+
+    this.streetRecords = streets;
+    this.streets = new THREE.Mesh(
+      ribbons(streets.length / 4, (i) => {
+        const [ax, az] = pos(streets[4 * i]);
+        const [bx, bz] = pos(streets[4 * i + 1]);
+        return { ax, az, bx, bz, width: STREET_WIDTH[streets[4 * i + 2]], y: 0.2 };
+      }),
+      new THREE.MeshLambertMaterial({ vertexColors: true }),
+    );
+    this.streets.receiveShadow = true;
+    this.scene.add(this.streets);
+    this.colorStreets();
+
+    // Each frequency line is one route per direction: draw each name once.
+    const seen = new Set<string>();
+    for (const line of lines) {
+      if (seen.has(line.name)) continue;
+      seen.add(line.name);
+      const n = line.nodes.length;
+      const geo = ribbons(n - 1, (i) => {
+        const [ax, az] = pos(line.nodes[i]);
+        const [bx, bz] = pos(line.nodes[(i + 1) % n]);
+        return { ax, az, bx, bz, width: 5, y: 0.6 };
+      });
+      const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: LINE_COLOR[line.vehicle] }));
+      this.scene.add(mesh);
+      const stopGeo = new THREE.CylinderGeometry(9, 9, 2, 16);
+      const stopMat = new THREE.MeshLambertMaterial({ color: LINE_COLOR[line.vehicle] });
+      for (const node of line.nodes) {
+        const stop = new THREE.Mesh(stopGeo, stopMat);
+        const [x, z] = pos(node);
+        stop.position.set(x, 1, z);
+        this.scene.add(stop);
+      }
+    }
+  }
+
+  /** Colours streets by kind, or by daily car volume when given. */
+  colorStreets(volume?: Uint32Array) {
+    const recs = this.streetRecords;
+    if (!this.streets || !recs) return;
+    const colors = this.streets.geometry.getAttribute("color") as THREE.BufferAttribute;
+    const count = recs.length / 4;
+    let max = 1;
+    if (volume) for (let i = 0; i < count; i++) max = Math.max(max, volume[recs[4 * i + 3]] ?? 0);
+    const c = new THREE.Color();
+    for (let i = 0; i < count; i++) {
+      if (volume) {
+        // Green (empty) through yellow to red (busiest street of the day).
+        // Streets no car used stay grey.
+        const v = volume[recs[4 * i + 3]] ?? 0;
+        if (recs[4 * i + 2] === 0) c.copy(STREET_COLOR[0]);
+        else if (v === 0) c.set(0xb0b4b8);
+        else c.setHSL((1 - Math.sqrt(v / max)) * 0.33, 0.85, 0.45);
+      } else {
+        c.copy(STREET_COLOR[recs[4 * i + 2]]);
+      }
+      for (let v = 0; v < 4; v++) colors.setXYZ(4 * i + v, c.r, c.g, c.b);
+    }
+    colors.needsUpdate = true;
+  }
+
+  /** Replaces all buildings with the given records. */
+  setBuildings(records: Float32Array) {
+    const count = records.length / STRIDE;
+    if (!this.buildings || this.buildings.instanceMatrix.count < count) {
+      if (this.buildings) {
+        this.scene.remove(this.buildings);
+        this.buildings.dispose();
+      }
+      const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+      const capacity = Math.max(256, count * 2);
+      this.buildings = new THREE.InstancedMesh(box, new THREE.MeshLambertMaterial(), capacity);
+      this.buildings.castShadow = true;
+      this.buildings.receiveShadow = true;
+      this.scene.add(this.buildings);
+    }
+    const mesh = this.buildings;
+    const m = new THREE.Matrix4();
+    const color = new THREE.Color();
+    for (let i = 0; i < count; i++) {
+      const r = i * STRIDE;
+      const [x, z] = toScene(records[r], records[r + 1], this.centre);
+      const side = Math.sqrt(records[r + 2]);
+      const height = records[r + 3] * STOREY_M;
+      // Sit the building on the block corner opposite the street node, so
+      // it does not cover the intersection.
+      m.makeScale(side, height, side).setPosition(x + 50, 0, z - 50);
+      mesh.setMatrixAt(i, m);
+      mesh.setColorAt(i, dominantUseColor(records, r + 4, color));
+    }
+    mesh.count = count;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  }
+}
+
+/** Colour of the use with the most floor space; mixed buildings blend toward it. */
+function dominantUseColor(rec: Float32Array, offset: number, out: THREE.Color): THREE.Color {
+  let best = 0;
+  let total = 0;
+  for (let u = 0; u < 5; u++) {
+    total += rec[offset + u];
+    if (rec[offset + u] > rec[offset + best]) best = u;
+  }
+  out.set(0, 0, 0);
+  for (let u = 0; u < 5; u++) out.add(USE_COLOR[u].clone().multiplyScalar(rec[offset + u] / Math.max(total, 1)));
+  return out.lerp(USE_COLOR[best], 0.5);
+}
+
+interface Segment {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  width: number;
+  y: number;
+}
+
+/** One flat quad per segment, with a colour attribute for recolouring. */
+function ribbons(count: number, segment: (i: number) => Segment): THREE.BufferGeometry {
+  const pos = new Float32Array(count * 12);
+  const index: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const { ax, az, bx, bz, width, y } = segment(i);
+    const len = Math.hypot(bx - ax, bz - az) || 1;
+    // Perpendicular, half width; extend ends so joints overlap.
+    const nx = (-(bz - az) / len) * (width / 2);
+    const nz = ((bx - ax) / len) * (width / 2);
+    const ex = ((bx - ax) / len) * (width / 2);
+    const ez = ((bz - az) / len) * (width / 2);
+    const quad = [
+      ax - ex + nx, y, az - ez + nz,
+      ax - ex - nx, y, az - ez - nz,
+      bx + ex - nx, y, bz + ez - nz,
+      bx + ex + nx, y, bz + ez + nz,
+    ];
+    pos.set(quad, i * 12);
+    const v = i * 4;
+    index.push(v, v + 2, v + 1, v, v + 3, v + 2);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(count * 12).fill(1), 3));
+  geo.setIndex(index);
+  geo.computeVertexNormals();
+  return geo;
+}
