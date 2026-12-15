@@ -74,10 +74,10 @@ function lotScene(v: number): (x: number, y: number) => [number, number] {
   return (x, y) => toScene(x - 1000 * v, y);
 }
 
-function building(w: number, d: number, floors: number, mix: Mix, opts: { fill?: number; ground?: Ground } = {}) {
+function building(w: number, d: number, floors: number, mix: Mix, opts: { fill?: number; ground?: Ground; style?: string } = {}) {
   return (v: number): Built => {
     const ground: Ground | undefined = opts.ground && ((x, y) => opts.ground!(x - 1000 * v, y));
-    const object = buildBuildings(record(w, d, floors, mix, v, opts.fill), lotScene(v), ground);
+    const object = buildBuildings(record(w, d, floors, mix, v, opts.fill), lotScene(v), ground, opts.style);
     return { object, ground: opts.ground, pad: Math.max(w, d) / 2 + 6, dispose: () => disposeMeshes(object) };
   };
 }
@@ -133,57 +133,88 @@ const slope: Ground = (_x, y) => -0.18 * y;
 
 const CATEGORIES: Category[] = [
   {
-    key: "homes",
-    title: "Homes",
-    blurb: "A home is 75 m² of floor space, as the simulation counts them. One or two homes make a detached house; a few make a row of houses with a door each; more make a block of flats.",
+    key: "houses",
+    title: "Houses",
+    blurb: "A home is 75 m² of floor space, as the simulation counts them. One or two homes make a detached house, set back behind a yard with a driveway.",
     models: [
-      { id: "H1", name: "Detached house, one storey", note: "One home on a 16 m lot: front yard, driveway, porch. Half have a garage, most a wing with its gable to the street.", make: building(16, 28, 1, H, { fill: 110 / (16 * 28) }), variants: 8 },
-      { id: "H2", name: "Detached house, two storeys", note: "Two homes' worth of floor space. The drive is on the left or the right.", make: building(16, 28, 2, H, { fill: 80 / (16 * 28) }), variants: 8 },
-      { id: "H3", name: "Row of houses", note: "Four homes side by side on a 20 m lot, each with its own door and colours.", make: building(20, 28, 2, H, { fill: 150 / (20 * 28) }), variants: 6 },
-      { id: "H4", name: "Small apartment house", note: "Seven homes on a typical 14 m lot, two storeys: what the city builds most. A shared entrance and a hipped roof.", make: building(14, 28, 2, H, { fill: 0.7 }), variants: 6 },
-      { id: "H5", name: "Flats, four storeys", note: "Balconied windows, a shared entrance, a cornice and roof plant.", make: building(20, 14, 4, H), variants: 6 },
-      { id: "H6", name: "Flats, eight storeys", note: "The same block, taller.", make: building(24, 16, 8, H), variants: 6 },
-      { id: "H7", name: "Flats over shops", note: "When a fifth of the ground floor is retail, it gets a shop front and awning.", make: building(20, 14, 5, [0.75, 0.25, 0, 0, 0]), variants: 6 },
-      { id: "H8", name: "House on a slope", note: "The ground falls away behind; a stone plinth carries the house.", make: building(16, 28, 1, H, { fill: 110 / (16 * 28), ground: slope }), variants: 4 },
+      { id: "H1", name: "Cottage", note: "Pitched roof, usually a wing with its gable to the street, porch, garage on half.", make: building(16, 28, 1, H, { fill: 110 / 448, style: "cottage" }), variants: 8 },
+      { id: "H2", name: "Cottage, two storeys", note: "The drive is on the left or the right.", make: building(16, 28, 2, H, { fill: 80 / 448, style: "cottage" }), variants: 8 },
+      { id: "H3", name: "Craftsman bungalow", note: "After the American Arts and Crafts house: low wide gable, deep eaves, a porch on tapered posts over stone piers, a dormer.", make: building(16, 28, 2, H, { fill: 85 / 448, style: "craftsman" }), variants: 6 },
+      { id: "H4", name: "Modern house", note: "Flat-roofed boxes, the upper one cantilevered over a glass ground floor, and a carport.", make: building(16, 28, 2, H, { fill: 80 / 448, style: "modern-house" }), variants: 6 },
+      { id: "H5", name: "Modern house, one storey", note: "A single glass-and-render box under a floating roof.", make: building(16, 28, 1, H, { fill: 120 / 448, style: "modern-house" }), variants: 6 },
+      { id: "H6", name: "House on a slope", note: "The ground falls away behind; a stone plinth carries the house.", make: building(16, 28, 1, H, { fill: 110 / 448, ground: slope, style: "cottage" }), variants: 4 },
+    ],
+  },
+  {
+    key: "rows",
+    title: "Rows of houses",
+    blurb: "A few homes side by side, each its own house with its own front door.",
+    models: [
+      { id: "R1", name: "Terraced houses", note: "English terrace: pitched roofs, some gables to the street, doors alternating.", make: building(20, 28, 2, H, { fill: 150 / 560, style: "terrace" }), variants: 6 },
+      { id: "R2", name: "Brownstones", note: "New York rowhouses: brown stone, heavy cornices, a stoop up to a raised door, bay windows on some.", make: building(20, 28, 2, H, { fill: 150 / 560, style: "brownstone" }), variants: 6 },
+      { id: "R3", name: "Canal houses", note: "Amsterdam: tall narrow brick, stepped or neck gables to the street, a hoist beam at the top.", make: building(18, 28, 3, H, { fill: 100 / 504, style: "canal-house" }), variants: 6 },
+    ],
+  },
+  {
+    key: "flats",
+    title: "Flats",
+    blurb: "Many homes under one roof with a shared entrance. Most housing in the city is this.",
+    models: [
+      { id: "F1", name: "Small apartment house", note: "Seven homes on a typical 14 m lot, two storeys, hipped roof.", make: building(14, 28, 2, H, { fill: 0.7, style: "block" }), variants: 6 },
+      { id: "F2", name: "Balcony block, four storeys", note: "Balconied windows, a cornice and roof plant.", make: building(20, 14, 4, H, { style: "block" }), variants: 6 },
+      { id: "F3", name: "Balcony block over shops", note: "When a fifth of the ground floor is retail, it gets a shop front and awning.", make: building(20, 14, 5, [0.75, 0.25, 0, 0, 0], { style: "block" }), variants: 6 },
+      { id: "F4", name: "Haussmann block", note: "Paris: cream stone, iron balconies on the second and top floors, a zinc mansard with dormers, chimney stacks.", make: building(24, 16, 7, H, { style: "haussmann" }), variants: 4 },
+      { id: "F5", name: "Haussmann block over shops", note: "The same, with shops on the boulevard.", make: building(30, 16, 6, [0.8, 0.2, 0, 0, 0], { style: "haussmann" }), variants: 4 },
+      { id: "F6", name: "Modernist slab", note: "After Le Corbusier: raised on pilotis, ribbon windows, a roof terrace, bays in primary colours.", make: building(36, 14, 9, H, { style: "modernist" }), variants: 4 },
+      { id: "F7", name: "Residential tower", note: "A podium, a slimmer tower with balconies wrapping its corners, an open frame on top.", make: building(30, 30, 22, H, { style: "res-tower" }), variants: 4 },
     ],
   },
   {
     key: "shops",
     title: "Shops",
-    blurb: "A tall glass ground floor with a door and a striped awning over the pavement.",
+    blurb: "Shop windows at street level, so they read as shops from any distance.",
     models: [
-      { id: "S1", name: "Corner shop", note: "One storey, 10 m front.", make: building(10, 14, 1, R), variants: 6 },
-      { id: "S2", name: "Shop with rooms above", note: "Retail on two storeys, balcony windows upstairs.", make: building(14, 16, 2, R), variants: 6 },
-      { id: "S3", name: "Shopping hall", note: "A big single-storey hall on a 40 m lot.", make: building(40, 30, 1, R), variants: 6 },
+      { id: "S1", name: "Corner shop", note: "Tall glass front, door and striped awning.", make: building(10, 14, 1, R, { style: "high-street" }), variants: 6 },
+      { id: "S2", name: "Shop with rooms above", note: "Retail on two storeys.", make: building(14, 16, 2, R, { style: "high-street" }), variants: 6 },
+      { id: "S3", name: "Shopping hall", note: "A big single-storey hall on a 40 m lot.", make: building(40, 30, 1, R, { style: "high-street" }), variants: 6 },
+      { id: "S4", name: "Main-street false front", note: "Old American main street: a square parapet rising above the roof, cornice and a painted sign band.", make: building(10, 18, 1, R, { style: "false-front" }), variants: 6 },
+      { id: "S5", name: "Brick main-street shop", note: "Two storeys of brick behind the false front.", make: building(12, 18, 2, R, { style: "false-front" }), variants: 6 },
+      { id: "S6", name: "Glass pavilion", note: "Mid-century modern: glass walls under a thin roof that floats out past them.", make: building(20, 16, 1, R, { style: "pavilion" }), variants: 4 },
     ],
   },
   {
     key: "offices",
     title: "Offices",
-    blurb: "Glass curtain walls with light spandrels, a flat roof and plant boxes.",
+    blurb: "From curtain-wall boxes to Art Deco setbacks, Brutalist concrete and crowned towers.",
     models: [
-      { id: "O1", name: "Office, four storeys", note: "", make: building(20, 16, 4, O), variants: 4 },
-      { id: "O2", name: "Office, ten storeys", note: "", make: building(24, 20, 10, O), variants: 4 },
-      { id: "O3", name: "Office over shops", note: "Shop front on the ground floor.", make: building(24, 18, 6, [0, 0.25, 0.75, 0, 0]), variants: 4 },
-      { id: "O4", name: "Office tower, twenty storeys", note: "", make: building(30, 30, 20, O), variants: 4 },
+      { id: "O1", name: "Glass office, four storeys", note: "", make: building(20, 16, 4, O, { style: "glass-box" }), variants: 4 },
+      { id: "O2", name: "Glass office over shops", note: "Shop front on the ground floor.", make: building(24, 18, 6, [0, 0.25, 0.75, 0, 0], { style: "glass-box" }), variants: 4 },
+      { id: "O3", name: "Art Deco tower", note: "1920s New York: limestone set back in tiers, strong vertical piers, a grand entrance.", make: building(24, 24, 10, O, { style: "art-deco" }), variants: 4 },
+      { id: "O4", name: "Art Deco skyscraper", note: "Three setbacks, a stepped crown and a steel spire.", make: building(32, 32, 26, O, { style: "art-deco" }), variants: 4 },
+      { id: "O5", name: "Brutalist block", note: "1960s concrete: deep-set windows, upper floors cantilevered over a recessed glass base, fins.", make: building(30, 20, 6, O, { style: "brutalist" }), variants: 3 },
+      { id: "O6", name: "Crowned glass tower", note: "1980s postmodern: glass tower on a podium with a pyramid crown and a mast.", make: building(32, 32, 24, O, { style: "crown-tower" }), variants: 4 },
     ],
   },
   {
     key: "workshops",
     title: "Workshops",
-    blurb: "Tall sheds with corrugated walls and a sawtooth roof whose glazing faces the street.",
+    blurb: "Sheds, hangars and mills for light industry.",
     models: [
-      { id: "W1", name: "Workshop", note: "16 m square, one tooth per 8 m of depth.", make: building(16, 16, 1, W), variants: 5 },
-      { id: "W2", name: "Warehouse", note: "40 m square, two storeys high; three in ten get a chimney.", make: building(40, 40, 2, W), variants: 5 },
+      { id: "W1", name: "Sawtooth workshop", note: "Corrugated walls, a sawtooth roof glazed toward the street.", make: building(16, 16, 1, W, { style: "sawtooth" }), variants: 5 },
+      { id: "W2", name: "Sawtooth warehouse", note: "40 m square; three in ten get a chimney.", make: building(40, 40, 2, W, { style: "sawtooth" }), variants: 5 },
+      { id: "W3", name: "Barrel-vault hangar", note: "A curved corrugated roof on low walls, its arched end to the street with big doors.", make: building(24, 36, 1, W, { style: "hangar" }), variants: 4 },
+      { id: "W4", name: "Brick mill", note: "Victorian mill: tall brick storeys, a glazed monitor along the ridge and a tall chimney.", make: building(36, 16, 2, W, { style: "mill" }), variants: 3 },
     ],
   },
   {
     key: "civic",
     title: "Civic",
-    blurb: "Pale stone with tall storeys and a green copper hipped roof.",
+    blurb: "Halls, libraries and town halls, meant to stand out from everything around them.",
     models: [
-      { id: "C1", name: "Civic hall", note: "Two tall storeys.", make: building(30, 24, 2, C), variants: 1 },
-      { id: "C2", name: "Town hall", note: "Three tall storeys on a deep lot.", make: building(36, 30, 3, C), variants: 1 },
+      { id: "C1", name: "Copper-roofed hall", note: "Pale stone, tall storeys, a green copper hipped roof.", make: building(30, 24, 2, C, { style: "copper-roof" }), variants: 1 },
+      { id: "C2", name: "Classical temple front", note: "Greek Revival: columns and a pediment on a flight of steps before a stone hall.", make: building(30, 30, 2, C, { style: "temple-front" }), variants: 3 },
+      { id: "C3", name: "Domed hall", note: "Capitol style: a stone block with a drum, dome and lantern.", make: building(36, 30, 2, C, { style: "domed-hall" }), variants: 3 },
+      { id: "C4", name: "Contemporary civic", note: "A glass hall under a solid volume that cantilevers over the entrance.", make: building(36, 24, 2, C, { style: "contemporary-civic" }), variants: 4 },
     ],
   },
   {

@@ -47,7 +47,8 @@ different town. The simulation runs in a Web Worker.
 
 ## Model gallery
 
-`gallery.html` shows every model the viewer draws (each building type,
+`gallery.html` shows every model the viewer draws (each building form and
+architectural style from `styles.ts`,
 construction stages, vehicles, people) and every colour list they pick from,
 built by the same code as the city view, so a change to `buildings.ts` or
 `vehicles.ts` shows in both. Each model has a short id (H3, O2, V1...) to
