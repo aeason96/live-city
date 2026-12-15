@@ -36,6 +36,14 @@ impl Modes {
         Modes(0)
     }
 
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub const fn from_bits(bits: u8) -> Modes {
+        Modes(bits)
+    }
+
     pub const fn union(self, other: Modes) -> Modes {
         Modes(self.0 | other.0)
     }
@@ -183,6 +191,42 @@ impl Graph {
 
     pub fn edge_count(&self) -> usize {
         self.edges.len()
+    }
+
+    /// Global indices of the edges leaving `node`. Edge index `i` is stable
+    /// for the life of the graph and is used as a link id by `movement`.
+    pub fn edge_range(&self, node: NodeId) -> std::ops::Range<usize> {
+        let n = node as usize;
+        self.offsets[n] as usize..self.offsets[n + 1] as usize
+    }
+
+    /// Edge by global index.
+    pub fn edge(&self, index: usize) -> &Edge {
+        &self.edges[index]
+    }
+
+    /// All edges, indexed by global edge index.
+    pub fn edges(&self) -> &[Edge] {
+        &self.edges
+    }
+
+    /// Index of the cheapest edge `from -> to` usable by `profile`, judged by
+    /// `weights` (per global edge index) when given, else free-flow times.
+    pub fn find_edge(
+        &self,
+        from: NodeId,
+        to: NodeId,
+        profile: Profile,
+        weights: Option<&[u32]>,
+    ) -> Option<usize> {
+        self.edge_range(from)
+            .filter(|&i| self.edges[i].to == to)
+            .filter_map(|i| {
+                let free = self.edges[i].travel_ms(profile)?;
+                Some((weights.map_or(free, |w| w[i]), i))
+            })
+            .min()
+            .map(|(_, i)| i)
     }
 
     /// Edges leaving `node`.

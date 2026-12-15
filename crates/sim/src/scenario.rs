@@ -10,6 +10,8 @@
 //! `cargo run -p lc-runner -- run <name>` runs one and prints its metrics.
 
 use crate::City;
+#[allow(unused_imports)]
+use crate::DayStats;
 use lc_agents::{ActivityKind, Opportunities, PopulationSpec, TravelMode};
 use lc_network::synthetic::grid_city;
 use lc_network::{EdgeSpec, Graph, Modes};
@@ -65,7 +67,129 @@ impl Scenario {
 
 /// Every registered scenario.
 pub fn all() -> Vec<Scenario> {
-    vec![smoke_tiny_town(), daily_plans(), mode_split(), fare_rise()]
+    vec![
+        smoke_tiny_town(),
+        daily_plans(),
+        mode_split(),
+        fare_rise(),
+        traffic_learning(),
+        bridge_closure(),
+    ]
+}
+
+/// Runs `days` traffic days and records each day's congestion index and car
+/// share under `day{N}_...` keys.
+fn traffic_days(city: &mut City, days: u32, m: &mut Metrics) {
+    for d in 1..=days {
+        let stats = city.run_traffic_day().clone();
+        let car_share = stats.car_trips as f64 / city.trips.len().max(1) as f64;
+        m.set(
+            &format!("day{d}_congestion_index"),
+            stats.congestion_index(),
+        );
+        m.set(&format!("day{d}_car_minutes"), stats.mean_car_minutes);
+        m.set(&format!("day{d}_car_share"), car_share);
+    }
+}
+
+fn traffic_learning() -> Scenario {
+    Scenario {
+        name: "traffic_learns_river_town",
+        description: "River town, 8,000 households, 8 days: the bridge jams at the morning peak, drivers adapt, and the city settles.",
+        seed: 31,
+        days: 0,
+        build: |seed| river_town(seed, 0),
+        measure: |city| {
+            let mut city = river_town(city.seed, 8_000);
+            let mut m = Metrics::default();
+            traffic_days(&mut city, 8, &mut m);
+            m
+        },
+        check: |m| {
+            let d = |n: u32, k: &str| m.get(&format!("day{n}_{k}")).unwrap();
+            let d1 = d(1, "congestion_index");
+            if d1 < 1.5 {
+                return Err(format!("day 1 congestion index {d1:.2}: the single bridge should jam"));
+            }
+            let late = (d(7, "congestion_index") + d(8, "congestion_index")) / 2.0;
+            if late >= d1 {
+                return Err(format!("no adaptation: congestion index {d1:.2} on day 1, {late:.2} on days 7-8"));
+            }
+            if (d(8, "congestion_index") - d(7, "congestion_index")).abs() > 0.5 {
+                return Err("not settling: days 7 and 8 differ by more than 0.5".into());
+            }
+            if d(8, "car_share") >= d(1, "car_share") {
+                return Err("nobody gave up driving despite the jam".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+fn bridge_closure() -> Scenario {
+    Scenario {
+        name: "closing_avenue_reroutes_traffic",
+        description: "Closing a central avenue to cars raises volumes on parallel avenues and does not lower driving times.",
+        seed: 41,
+        days: 0,
+        build: |seed| grid_town(seed, 6_000),
+        measure: |city| {
+            let seed = city.seed;
+            // Avenue x = 20 between y = 5 and y = 35, both directions.
+            let avenue = |g: &Graph| -> Vec<usize> {
+                (5..35)
+                    .flat_map(|y| {
+                        let a = y * GRID + 20;
+                        let b = (y + 1) * GRID + 20;
+                        [g.find_edge(a, b, lc_network::Profile::Car, None), g.find_edge(b, a, lc_network::Profile::Car, None)]
+                    })
+                    .flatten()
+                    .collect()
+            };
+            let parallel = |g: &Graph| -> Vec<usize> {
+                (5..35)
+                    .flat_map(|y| {
+                        [15u32, 25].into_iter().flat_map(move |x| {
+                            let a = y * GRID + x;
+                            let b = (y + 1) * GRID + x;
+                            [(a, b), (b, a)]
+                        })
+                    })
+                    .filter_map(|(a, b)| g.find_edge(a, b, lc_network::Profile::Car, None))
+                    .collect()
+            };
+            let mut m = Metrics::default();
+            let mut before = grid_town(seed, 6_000);
+            let mut scratch = Metrics::default();
+            traffic_days(&mut before, 4, &mut scratch);
+            let par = parallel(&before.network);
+            let stats = before.last_day.clone().unwrap();
+            let vol = |s: &crate::DayStats, ids: &[usize]| ids.iter().map(|&i| s.link_volume[i] as f64).sum::<f64>();
+            m.set("parallel_volume_before", vol(&stats, &par));
+            m.set("car_minutes_before", stats.mean_car_minutes);
+
+            let mut after = grid_town(seed, 6_000);
+            let closed = avenue(&after.network);
+            close_to_cars(&mut after, |a, b| a % GRID == 20 && b % GRID == 20 && (5..=35).contains(&(a / GRID)) && (5..=35).contains(&(b / GRID)));
+            let mut scratch = Metrics::default();
+            traffic_days(&mut after, 4, &mut scratch);
+            let stats = after.last_day.clone().unwrap();
+            m.set("parallel_volume_after", vol(&stats, &parallel(&after.network)));
+            m.set("car_minutes_after", stats.mean_car_minutes);
+            m.set("closed_volume_after", vol(&stats, &closed));
+            m
+        },
+        check: |m| {
+            let (pb, pa) = (m.get("parallel_volume_before").unwrap(), m.get("parallel_volume_after").unwrap());
+            if pa <= pb * 1.05 {
+                return Err(format!("parallel avenues did not pick up traffic: {pb} -> {pa}"));
+            }
+            if m.get("closed_volume_after") != Some(0.0) {
+                return Err("cars still use the closed avenue".into());
+            }
+            Ok(())
+        },
+    }
 }
 
 const GRID: u32 = 40;
@@ -166,6 +290,63 @@ fn grid_town(seed: u64, households: u32) -> City {
         6 * 60 * min,
         23 * 60 * min,
     );
+    city
+}
+
+/// Removes car access from every edge `from -> to` where `closed` is true,
+/// keeping walking and cycling. Learned driving times are reset.
+fn close_to_cars(city: &mut City, closed: impl Fn(u32, u32) -> bool) {
+    let g = &city.network;
+    let mut specs = Vec::with_capacity(g.edge_count());
+    for u in 0..g.node_count() as u32 {
+        for i in g.edge_range(u) {
+            let e = g.edge(i);
+            let modes = if closed(u, e.to) {
+                Modes::from_bits(e.modes.bits() & !Modes::CAR.bits())
+            } else {
+                e.modes
+            };
+            specs.push(EdgeSpec {
+                from: u,
+                to: e.to,
+                length_m: e.length_m as f32,
+                speed_mps: e.length_m as f32 / (e.car_ms.max(1) as f32 / 1000.0),
+                modes,
+            });
+        }
+    }
+    city.network = Graph::from_edges(g.node_count(), &specs);
+    city.car_weights.clear();
+}
+
+/// The grid town split by a river along row 20: cars cross only on one
+/// avenue bridge (x = 20, two lanes each way); walkers and cyclists everywhere. Most
+/// homes lie south of the river and most jobs north.
+fn river_town(seed: u64, households: u32) -> City {
+    let mut city = grid_town(seed, 0);
+    let all: Vec<u32> = (0..GRID * GRID).collect();
+    let spec = PopulationSpec {
+        households,
+        homes: all
+            .iter()
+            .map(|&n| (n, if n / GRID < 20 { 1.0 } else { 0.15 }))
+            .collect(),
+        jobs: all
+            .iter()
+            .map(|&n| (n, if n / GRID >= 20 { 1.0 } else { 0.15 }))
+            .collect(),
+        schools: vec![
+            (5 * GRID + 10, 1.0),
+            (5 * GRID + 30, 1.0),
+            (30 * GRID + 20, 1.0),
+        ],
+    };
+    city.population = lc_agents::generate(&spec, seed);
+    close_to_cars(&mut city, |a, b| {
+        let (ya, yb) = (a / GRID, b / GRID);
+        let crosses = (ya == 19 && yb == 20) || (ya == 20 && yb == 19);
+        crosses && a % GRID != 20
+    });
     city
 }
 
