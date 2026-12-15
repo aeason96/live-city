@@ -3,8 +3,10 @@
 import * as THREE from "three";
 import { MapControls } from "three/examples/jsm/controls/MapControls.js";
 import { buildBuildings } from "./buildings";
+import { liftGeometry } from "./mesh";
 import type { Line } from "./protocol";
 import { Roads } from "./roads";
+import { Land, StreetLevels, type TerrainData } from "./terrain";
 import { Fleet } from "./vehicles";
 
 /** Converts simulation metres (x east, y north) to scene coordinates. */
@@ -20,11 +22,12 @@ export class CityScene {
   private centre = new THREE.Vector2();
   private positions?: Float32Array;
   private volume?: Uint32Array;
-  private ground?: THREE.Mesh;
+  private land?: Land;
+  private levels = new StreetLevels(new Uint32Array(), new Float32Array(), new Float32Array());
+  private bridges?: Uint8Array;
   private roads?: Roads;
   private streetRecords?: Uint32Array;
   private buildings?: THREE.Group;
-  private grid?: THREE.GridHelper;
   private sun: THREE.DirectionalLight;
   private lines = new THREE.Group();
   private preview = new THREE.Group();
@@ -125,32 +128,26 @@ export class CityScene {
     this.camera.updateProjectionMatrix();
   }
 
-  /** Sets up the ground for a square world of `size` metres. */
-  setWorld(size: number) {
+  /**
+   * Sets up the ground for a square world of `size` metres, on `terrain`
+   * (hills and water) or flat land.
+   */
+  setWorld(size: number, terrain?: TerrainData) {
     this.centre.set(size / 2, size / 2);
-    if (this.ground) {
-      this.scene.remove(this.ground, this.grid!);
-      this.ground.geometry.dispose();
+    if (this.land) {
+      this.scene.remove(this.land.group);
+      this.land.dispose();
     }
-    const side = size + 2000;
-    this.ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(side, side),
-      new THREE.MeshLambertMaterial({ color: 0x9fb784 }),
-    );
-    this.ground.rotation.x = -Math.PI / 2;
-    this.ground.receiveShadow = true;
-    // Faint 100 m grid, for judging distances while drawing.
-    const cells = Math.round(side / 100);
-    this.grid = new THREE.GridHelper(cells * 100, cells, 0x93ab79, 0x93ab79);
-    this.grid.position.y = 0.03;
-    this.scene.add(this.ground, this.grid);
+    this.land = new Land(terrain, size, (x, y) => toScene(x, y, this.centre));
+    this.scene.add(this.land.group);
     const sc = this.sun.shadow.camera;
     sc.left = sc.bottom = -size / 2 - 300;
     sc.right = sc.top = size / 2 + 300;
     sc.updateProjectionMatrix();
     const d = Math.min(size, 4000);
-    this.camera.position.set(-0.2 * d, 0.55 * d, 0.75 * d);
-    this.controls.target.set(0, 0, 0);
+    const mid = this.land.height(size / 2, size / 2);
+    this.camera.position.set(-0.2 * d, 0.55 * d + mid, 0.75 * d);
+    this.controls.target.set(0, mid, 0);
     this.setBuildings(new Float32Array());
     this.setMovers(new Float32Array(), new Float32Array());
   }
@@ -160,9 +157,25 @@ export class CityScene {
     this.lines.visible = on;
   }
 
+  /** Ground height at a point, simulation metres. */
+  groundHeight(x: number, y: number): number {
+    return this.land?.height(x, y) ?? 0;
+  }
+
+  /** Where traffic runs at a point: the nearest street, else the ground. */
+  streetHeight(x: number, y: number): number {
+    return this.levels.nearest(x, y, 30)?.h ?? this.groundHeight(x, y);
+  }
+
+  /** `streetHeight` at a scene point. */
+  private sceneLift = (sx: number, sz: number) => this.streetHeight(sx + this.centre.x, -sz + this.centre.y);
+
   /** Redraws streets and transit lines, e.g. after an edit. */
-  setNetwork(positions: Float32Array, streets: Uint32Array, lines: Line[]) {
+  setNetwork(positions: Float32Array, streets: Uint32Array, lines: Line[], heights: Float32Array = new Float32Array(), bridges?: Uint8Array) {
     this.positions = positions;
+    this.bridges = bridges;
+    this.levels = new StreetLevels(streets, positions, heights);
+    this.land?.conform(streets, this.levels);
     this.setStreets(streets);
     const pos = (n: number) => toScene(positions[2 * n], positions[2 * n + 1], this.centre);
     clearGroup(this.lines);
@@ -186,11 +199,12 @@ export class CityScene {
         polygonOffsetFactor: -5,
         polygonOffsetUnits: -20,
       });
+      liftGeometry(geo, this.sceneLift);
       this.lines.add(new THREE.Mesh(geo, mat));
       for (const node of line.nodes) {
         const stop = new THREE.Mesh(stopGeo, mat);
         const [x, z] = pos(node);
-        stop.position.set(x, 0.5, z);
+        stop.position.set(x, 0.5 + this.sceneLift(x, z), z);
         this.lines.add(stop);
       }
     }
@@ -198,11 +212,11 @@ export class CityScene {
 
   /** Where a screen point hits the ground, in simulation metres. */
   groundPoint(clientX: number, clientY: number): [number, number] | undefined {
-    if (!this.ground) return undefined;
+    if (!this.land) return undefined;
     const ndc = new THREE.Vector2((clientX / window.innerWidth) * 2 - 1, -(clientY / window.innerHeight) * 2 + 1);
     const ray = new THREE.Raycaster();
     ray.setFromCamera(ndc, this.camera);
-    const hit = ray.intersectObject(this.ground)[0];
+    const hit = ray.intersectObject(this.land.ground)[0];
     if (!hit) return undefined;
     return [hit.point.x + this.centre.x, -hit.point.z + this.centre.y];
   }
@@ -220,13 +234,14 @@ export class CityScene {
         const [bx, bz] = toScene(points[i + 1][0], points[i + 1][1], this.centre);
         return { ax, az, bx, bz, width, y: 1.5 };
       });
+      liftGeometry(geo, this.sceneLift);
       this.preview.add(new THREE.Mesh(geo, mat));
     }
     const dotGeo = new THREE.CylinderGeometry(Math.max(8, width), Math.max(8, width), 3, 20);
     for (const [x, y] of dots) {
       const dot = new THREE.Mesh(dotGeo, mat);
       const [sx, sz] = toScene(x, y, this.centre);
-      dot.position.set(sx, 2, sz);
+      dot.position.set(sx, 2 + this.streetHeight(x, y), sz);
       this.preview.add(dot);
     }
     for (const child of this.preview.children) child.renderOrder = 10;
@@ -240,7 +255,14 @@ export class CityScene {
       this.roads.dispose();
     }
     this.streetRecords = streets;
-    this.roads = new Roads(streets, (n) => toScene(positions[2 * n], positions[2 * n + 1], this.centre));
+    const bridges = this.bridges?.length === streets.length / 4 ? this.bridges : undefined;
+    this.roads = new Roads(
+      streets,
+      (n) => toScene(positions[2 * n], positions[2 * n + 1], this.centre),
+      this.sceneLift,
+      bridges,
+      (sx, sz) => this.groundHeight(sx + this.centre.x, -sz + this.centre.y),
+    );
     this.scene.add(this.roads.group);
     this.colorStreets(this.volume);
   }
@@ -277,7 +299,12 @@ export class CityScene {
 
   /** Places cars (5 floats each) and transit vehicles (5 floats each). */
   setMovers(cars: Float32Array, transit: Float32Array) {
-    this.fleet.set(cars, transit, (x, y) => toScene(x, y, this.centre));
+    this.fleet.set(
+      cars,
+      transit,
+      (x, y) => toScene(x, y, this.centre),
+      (x, y) => this.streetHeight(x, y),
+    );
   }
 
   /** Replaces all buildings with the given records. */
@@ -288,7 +315,11 @@ export class CityScene {
         if (o instanceof THREE.Mesh) o.geometry.dispose();
       });
     }
-    this.buildings = buildBuildings(records, (x, y) => toScene(x, y, this.centre));
+    this.buildings = buildBuildings(
+      records,
+      (x, y) => toScene(x, y, this.centre),
+      (x, y) => this.groundHeight(x, y),
+    );
     this.scene.add(this.buildings);
   }
 }

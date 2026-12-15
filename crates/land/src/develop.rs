@@ -64,6 +64,10 @@ pub struct Market {
     /// neither neighbouring lot on the street is built: new service
     /// connections, no shared walls, and the risk of being first.
     pub pioneer_cost_share: f32,
+    /// Extra cost, as a share of construction cost, per unit of ground
+    /// grade under the lot (rise over run): excavation, retaining walls and
+    /// stepped foundations. 1.0 makes a 10% slope cost 10% more.
+    pub slope_cost_per_grade: f32,
 }
 
 impl Default for Market {
@@ -78,6 +82,7 @@ impl Default for Market {
             required_margin: 0.15,
             building_tax_rate: 0.0,
             pioneer_cost_share: 0.05,
+            slope_cost_per_grade: 1.0,
         }
     }
 }
@@ -370,9 +375,11 @@ pub fn price(
     best
 }
 
-/// Adds the pioneer cost to a proposal on a lot with no built neighbour.
-/// Parcels without a street layout have no neighbours and pay nothing.
-fn pioneer(mut prop: Proposal, land: &Land, p: usize, market: &Market) -> Proposal {
+/// Adds the costs of the site: building on a slope, and the pioneer cost
+/// on a lot with no built neighbour. Parcels without a street layout have
+/// no neighbours and pay no pioneer cost.
+fn site_costs(mut prop: Proposal, land: &Land, p: usize, market: &Market) -> Proposal {
+    prop.cost *= 1.0 + market.slope_cost_per_grade * land.parcels[p].grade;
     let [a, b] = land.neighbours[p];
     let built = |n: Option<u32>| n.is_some_and(|n| land.occupant[n as usize].is_some());
     if (a.is_some() || b.is_some()) && !built(a) && !built(b) {
@@ -485,7 +492,7 @@ pub fn develop(
             let area = land.parcels[p].area_m2;
             let rules = &rules_at(rules, loc, land.parcels[p].node as usize);
             let best =
-                best_proposal(area, &rent, rules, market).map(|b| pioneer(b, land, p, market));
+                best_proposal(area, &rent, rules, market).map(|b| site_costs(b, land, p, market));
             let score = best.map_or(f32::MIN, |b| (b.value - b.cost) / area.max(1.0));
             (score, p)
         })
@@ -504,7 +511,7 @@ pub fn develop(
         let area = land.parcels[p].area_m2;
         let site_rules = rules_at(rules, loc, land.parcels[p].node as usize);
         let Some(mut prop) =
-            best_proposal(area, &rent, &site_rules, market).map(|b| pioneer(b, land, p, market))
+            best_proposal(area, &rent, &site_rules, market).map(|b| site_costs(b, land, p, market))
         else {
             continue;
         };

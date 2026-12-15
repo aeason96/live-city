@@ -91,6 +91,9 @@ pub fn all() -> Vec<Scenario> {
         tram_raises_nearby_rents(),
         car_dependence_builds_parking(),
         cars_thin_out_near_trams(),
+        lake_stays_open(),
+        hills_cut_cycling(),
+        builders_prefer_flat_ground(),
     ]
 }
 
@@ -412,6 +415,227 @@ fn buildings_line_the_streets() -> Scenario {
                     wall * 100.0,
                     random * 100.0
                 ));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// A 2 km by 1.2 km grid of streets drawn on `terrain` (or flat land),
+/// an avenue every 400 m, grown for `days` days.
+fn terrain_town(seed: u64, terrain: Option<crate::Terrain>, days: u32) -> City {
+    let mut city = City::blank(seed, 2_000);
+    city.set_terrain(terrain);
+    let kind = |i: u32| {
+        if i.is_multiple_of(4) {
+            crate::StreetKind::Avenue
+        } else {
+            crate::StreetKind::Local
+        }
+    };
+    for i in 0..=12 {
+        let y = i as f32 * 100.0;
+        city.draw_street([0.0, y], [2000.0, y], kind(i));
+    }
+    for i in 0..=20 {
+        let x = i as f32 * 100.0;
+        city.draw_street([x, 0.0], [x, 1200.0], kind(i));
+    }
+    for _ in 0..days {
+        city.grow_day(0.2);
+    }
+    city
+}
+
+/// Hand-made land under the 2 km test town, from `f(point) -> (ground,
+/// water depth)`.
+fn land(f: impl Fn([f32; 2]) -> (f32, f32)) -> crate::Terrain {
+    crate::Terrain::from_fn([-500.0, -500.0], 3_000.0, 20.0, f)
+}
+
+/// A round lake 500 m across in the middle of the test town.
+fn lake_land() -> crate::Terrain {
+    land(|p| {
+        let r = (p[0] - 1000.0).hypot(p[1] - 600.0);
+        (0.0, (250.0 - r).min(6.0))
+    })
+}
+
+fn lake_stays_open() -> Scenario {
+    Scenario {
+        name: "lake_stays_open_and_bridges_cost",
+        description: "A town drawn over a lake builds nothing on the water: the streets across it become bridges with no lots, and the bridges make road upkeep dearer than on the same streets over dry land.",
+        seed: 33,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let dry = terrain_town(city.seed, None, 30);
+            let wet = terrain_town(city.seed, Some(lake_land()), 30);
+            let t = wet.terrain.as_ref().unwrap();
+            let on_water = |c: &City| {
+                c.land
+                    .buildings
+                    .iter()
+                    .filter(|b| {
+                        let lot = &c.land.parcels[b.parcel as usize];
+                        let lot = lc_land::Lot { node: lot.node, street: lot.street, front: lot.front, depth_m: lot.depth_m };
+                        lot.corners().iter().any(|&p| t.is_water(p))
+                    })
+                    .count()
+            };
+            let lots_on_water = wet
+                .land
+                .parcels
+                .iter()
+                .filter(|p| t.is_water(p.front[0]) || t.is_water(p.front[1]))
+                .count();
+            let mut bridges = 0;
+            for u in 0..wet.network.node_count() as u32 {
+                for e in wet.network.out_edges(u) {
+                    if u < e.to && wet.is_bridge(u, e.to) {
+                        bridges += 1;
+                    }
+                }
+            }
+            // A drive straight across the lake on the middle avenue.
+            let map = wet.street_map.as_ref().unwrap();
+            let (west, east) = (
+                map.nearest_node([600.0, 400.0], 1.0).unwrap(),
+                map.nearest_node([1400.0, 400.0], 1.0).unwrap(),
+            );
+            let across = lc_network::dijkstra(&wet.network, west, lc_network::Profile::Car)[east as usize];
+            let mut m = Metrics::default();
+            m.set("lots_dry_land", dry.land.parcels.len() as f64);
+            m.set("lots_with_lake", wet.land.parcels.len() as f64);
+            m.set("lots_on_water", lots_on_water as f64);
+            m.set("buildings_with_lake", wet.land.buildings.len() as f64);
+            m.set("buildings_on_water", on_water(&wet) as f64);
+            m.set("bridge_streets", bridges as f64);
+            m.set("drive_across_lake_s", across.map_or(-1.0, |ms| ms as f64 / 1000.0));
+            m.set("road_upkeep_per_day_dry_land", dry.budget().roads);
+            m.set("road_upkeep_per_day_with_lake", wet.budget().roads);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("buildings_with_lake") < 50.0 {
+                return Err("the lakeside town barely grew".into());
+            }
+            if g("buildings_on_water") > 0.0 || g("lots_on_water") > 0.0 {
+                return Err(format!(
+                    "{} buildings and {} lots stand in the lake",
+                    g("buildings_on_water"),
+                    g("lots_on_water")
+                ));
+            }
+            // The lake covers about 8% of the town's 2.4 km²; its shore
+            // lots go too.
+            if g("lots_with_lake") > 0.92 * g("lots_dry_land") {
+                return Err("the lake took almost no lots".into());
+            }
+            if g("bridge_streets") < 10.0 || !(0.0..150.0).contains(&g("drive_across_lake_s")) {
+                return Err("the streets across the lake are not usable bridges".into());
+            }
+            if g("road_upkeep_per_day_with_lake") <= g("road_upkeep_per_day_dry_land") {
+                return Err("bridges cost no more to keep up than roads".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+/// Rolling hills under the test town: knolls 600 m apart each way, 30 m
+/// from hollow to crest, so streets in every direction climb (slopes up to
+/// about 11%).
+fn hilly_land() -> crate::Terrain {
+    land(|p| {
+        let k = std::f32::consts::TAU / 600.0;
+        (7.5 * ((p[0] * k).sin() + (p[1] * k).sin() + 2.0), 0.0)
+    })
+}
+
+fn hills_cut_cycling() -> Scenario {
+    Scenario {
+        name: "hills_cut_cycling",
+        description: "The same grown town and the same people, set on rolling hills (30 m knolls 600 m apart), cycle at least 15% less than on flat land: climbs make bike trips slower and less attractive.",
+        seed: 47,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut flat = terrain_town(city.seed, None, 30);
+            flat.plan_trips();
+            let mut hills = terrain_town(city.seed, None, 30);
+            hills.set_terrain(Some(hilly_land()));
+            hills.plan_trips();
+            let share = |c: &City, mode| {
+                c.trips.iter().filter(|t| t.mode == mode).count() as f64 / c.trips.len().max(1) as f64
+            };
+            let mut m = Metrics::default();
+            m.set("households", flat.population.household_count() as f64);
+            m.set("buildings_flat", flat.land.buildings.len() as f64);
+            m.set("buildings_hills", hills.land.buildings.len() as f64);
+            for (label, c) in [("flat", &flat), ("hills", &hills)] {
+                m.set(&format!("trips_{label}"), c.trips.len() as f64);
+                m.set(&format!("share_bike_{label}"), share(c, TravelMode::Bike));
+                m.set(&format!("share_walk_{label}"), share(c, TravelMode::Walk));
+                m.set(&format!("share_car_{label}"), share(c, TravelMode::Car));
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("households") < 300.0 {
+                return Err("the town barely grew".into());
+            }
+            if g("buildings_hills") != g("buildings_flat") {
+                return Err("setting the town on hills should not move any building".into());
+            }
+            let (flat, hills) = (g("share_bike_flat"), g("share_bike_hills"));
+            if flat < 0.02 || hills > 0.85 * flat {
+                return Err(format!("bike share on hills {hills:.3} vs flat {flat:.3}"));
+            }
+            if g("share_car_hills") <= g("share_car_flat") {
+                return Err("on hills, more trips should go by car".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+fn builders_prefer_flat_ground() -> Scenario {
+    Scenario {
+        name: "builders_prefer_flat_ground",
+        description: "When the east half of the town climbs a 10% hillside, developers build less there relative to the flat west half than they do when both halves are flat: hillside foundations cost about 10% more, and growth settles on the flat side first.",
+        seed: 59,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let slope = land(|p| (0.1 * (p[0] - 1000.0).max(0.0), 0.0));
+            let mut m = Metrics::default();
+            for (label, terrain) in [("flat", None), ("hillside", Some(slope))] {
+                let c = terrain_town(city.seed, terrain, 40);
+                let east = |b: &lc_land::Building| c.land.parcels[b.parcel as usize].front[0][0] > 1000.0;
+                let floor = |pick: bool| -> f64 {
+                    c.land.buildings.iter().filter(|b| east(b) == pick).map(|b| b.total_floor_m2() as f64).sum()
+                };
+                m.set(&format!("{label}_east_floor_m2"), floor(true));
+                m.set(&format!("{label}_west_floor_m2"), floor(false));
+                m.set(&format!("{label}_east_over_west"), floor(true) / floor(false).max(1.0));
+                let east_lots: Vec<_> = c.land.parcels.iter().filter(|p| p.front[0][0] > 1000.0).collect();
+                let mean_grade = east_lots.iter().map(|p| p.grade as f64).sum::<f64>() / east_lots.len().max(1) as f64;
+                m.set(&format!("{label}_east_lots"), east_lots.len() as f64);
+                m.set(&format!("{label}_east_mean_grade"), mean_grade);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("hillside_west_floor_m2") < 10_000.0 {
+                return Err("the town barely grew".into());
+            }
+            let (flat, hill) = (g("flat_east_over_west"), g("hillside_east_over_west"));
+            if hill > 0.8 * flat {
+                return Err(format!("east/west floor space on the hillside {hill:.2} vs flat {flat:.2}"));
             }
             Ok(())
         },

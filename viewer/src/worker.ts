@@ -13,11 +13,20 @@ function sendNetwork(edit: boolean) {
   if (!sim) return;
   const positions = sim.node_positions();
   const streets = sim.streets();
+  const heights = sim.node_heights();
+  const bridges = sim.street_bridges();
+  const info = sim.terrain_info();
+  const terrain = !edit && info.length ? { info, ground: sim.terrain_ground(), water: sim.terrain_water() } : undefined;
+  const transfer: Transferable[] = [positions.buffer, streets.buffer, heights.buffer, bridges.buffer];
+  if (terrain) transfer.push(terrain.ground.buffer, terrain.water.buffer);
   post(
     {
       type: "network",
       positions,
       streets,
+      heights,
+      bridges,
+      terrain,
       lines: JSON.parse(sim.lines_json()),
       drawn: JSON.parse(sim.drawn_lines_json()),
       canUndo: sim.can_undo(),
@@ -25,7 +34,7 @@ function sendNetwork(edit: boolean) {
       worldSize: sim.world_size(),
       edit,
     },
-    [positions.buffer, streets.buffer],
+    transfer,
   );
 }
 
@@ -58,7 +67,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     switch (m.type) {
       case "init":
         sim?.free();
-        sim = m.blank ? Sim.blank(m.seed) : new Sim(m.seed);
+        sim = m.blank ? Sim.blank_land(m.seed, m.landform ?? 0) : new Sim(m.seed);
         sendNetwork(false);
         post({ type: "policies", values: JSON.parse(sim.policies_json()) });
         sendState(start, false);
