@@ -2,8 +2,8 @@
 // it is given; contains no simulation rules.
 import * as THREE from "three";
 import { MapControls } from "three/examples/jsm/controls/MapControls.js";
-import { buildBuildings } from "./buildings";
-import { liftGeometry } from "./mesh";
+import { BUILT_DAY, STRIDE as BUILDING_STRIDE, Site, buildBuildings } from "./buildings";
+import { hash01, liftGeometry } from "./mesh";
 import type { Line } from "./protocol";
 import { Roads } from "./roads";
 import { Land, StreetLevels, type TerrainData } from "./terrain";
@@ -28,6 +28,8 @@ export class CityScene {
   private roads?: Roads;
   private streetRecords?: Uint32Array;
   private buildings?: THREE.Group;
+  /** Buildings going up today, with when work starts and ends (s). */
+  private sites: { site: Site; start: number; end: number }[] = [];
   private sun: THREE.DirectionalLight;
   private lines = new THREE.Group();
   private preview = new THREE.Group();
@@ -38,6 +40,8 @@ export class CityScene {
     this.renderer.setPixelRatio(window.devicePixelRatio);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // Buildings under construction are cut off at the height built so far.
+    this.renderer.localClippingEnabled = true;
     this.scene.background = new THREE.Color(0xcfd8dc);
     this.scene.fog = new THREE.Fog(0xcfd8dc, 6000, 14000);
 
@@ -62,7 +66,7 @@ export class CityScene {
     s.far = 8000;
     this.scene.add(sun);
 
-    this.scene.add(this.fleet.cars, this.fleet.transit, this.lines, this.preview);
+    this.scene.add(this.fleet.cars, this.fleet.transit, this.fleet.walkers, this.fleet.cyclists, this.lines, this.preview);
 
     window.addEventListener("resize", () => this.resize());
     this.resize();
@@ -297,31 +301,68 @@ export class CityScene {
     this.roads?.color(volume);
   }
 
-  /** Places cars (5 floats each) and transit vehicles (5 floats each). */
-  setMovers(cars: Float32Array, transit: Float32Array) {
-    this.fleet.set(
-      cars,
-      transit,
-      (x, y) => toScene(x, y, this.centre),
-      (x, y) => this.streetHeight(x, y),
-    );
+  /**
+   * Places cars (5 floats each), transit vehicles (5 floats each) and
+   * people walking or cycling (6 floats each).
+   */
+  setMovers(cars: Float32Array, transit: Float32Array, people: Float32Array = new Float32Array()) {
+    const toS = (x: number, y: number) => toScene(x, y, this.centre);
+    const level = (x: number, y: number) => this.streetHeight(x, y);
+    this.fleet.set(cars, transit, toS, level);
+    this.fleet.setPeople(people, toS, level);
   }
 
-  /** Replaces all buildings with the given records. */
-  setBuildings(records: Float32Array) {
+  /**
+   * Replaces all buildings with the given records. Buildings that went up
+   * on `today` are drawn as construction sites; [`setTimeOfDay`] then
+   * raises them through the working day. Without `today`, all are finished.
+   */
+  setBuildings(records: Float32Array, today = -1) {
     if (this.buildings) {
       this.scene.remove(this.buildings);
       this.buildings.traverse((o) => {
         if (o instanceof THREE.Mesh) o.geometry.dispose();
       });
     }
-    this.buildings = buildBuildings(
-      records,
-      (x, y) => toScene(x, y, this.centre),
-      (x, y) => this.groundHeight(x, y),
-    );
+    for (const s of this.sites) {
+      this.scene.remove(s.site.group);
+      s.site.dispose();
+    }
+    this.sites = [];
+    const toS = (x: number, y: number) => toScene(x, y, this.centre);
+    const ground = (x: number, y: number) => this.groundHeight(x, y);
+    const n = Math.floor(records.length / BUILDING_STRIDE);
+    const finished: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const rec = records.subarray(i * BUILDING_STRIDE, (i + 1) * BUILDING_STRIDE);
+      if (rec[BUILT_DAY] !== today) {
+        finished.push(i);
+        continue;
+      }
+      const site = new Site(rec, toS, ground);
+      // Crews start between 06:30 and 09:30; a storey takes most of an
+      // hour, and every site is done by evening. (Real building takes
+      // months: the day stands in for that time.)
+      const start = (6.5 + 3 * hash01(rec[0], rec[1], 7)) * 3600;
+      const hours = Math.min(20.5 * 3600 - start, (2 + 0.8 * rec[6]) * 3600);
+      this.sites.push({ site, start, end: start + hours });
+      this.scene.add(site.group);
+    }
+    const kept = new Float32Array(finished.length * BUILDING_STRIDE);
+    finished.forEach((i, k) => kept.set(records.subarray(i * BUILDING_STRIDE, (i + 1) * BUILDING_STRIDE), k * BUILDING_STRIDE));
+    this.buildings = buildBuildings(kept, toS, ground);
     this.scene.add(this.buildings);
+    this.setTimeOfDay(this.clock);
   }
+
+  private clock = 86400;
+
+  /** Seconds since midnight: raises today's construction sites to match. */
+  setTimeOfDay(seconds: number) {
+    this.clock = seconds;
+    for (const { site, start, end } of this.sites) site.set((seconds - start) / (end - start));
+  }
+
 }
 /** Removes and frees everything in a group. */
 function clearGroup(g: THREE.Group) {

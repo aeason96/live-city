@@ -6,17 +6,21 @@
 //! GPU buffers without per-item objects.
 
 use lc_land::parcels::USES;
+use lc_sim::foot::FootMode;
 use lc_sim::scenario::sandbox_town;
 use lc_sim::{City, Landform, StreetKind, Terrain};
 use lc_transit::Vehicle;
 use wasm_bindgen::prelude::*;
 
 /// Floats per building record in [`Sim::buildings`].
-pub const BUILDING_STRIDE: usize = 12;
+pub const BUILDING_STRIDE: usize = 13;
 /// Floats per mover position: `[x, y, dir_x, dir_y]`.
 pub const MOVER_STRIDE: usize = 4;
 /// Floats per car record in [`Sim::cars_at`]: a mover plus the car's id.
 pub const CAR_STRIDE: usize = MOVER_STRIDE + 1;
+/// Floats per person record in [`Sim::people_at`]: a mover, how they
+/// travel (0 walking, 1 cycling) and the trip's id.
+pub const PERSON_STRIDE: usize = MOVER_STRIDE + 2;
 /// Values per street record in [`Sim::streets`].
 pub const STREET_STRIDE: usize = 4;
 
@@ -296,7 +300,9 @@ impl Sim {
 
     /// One record per building, [`BUILDING_STRIDE`] floats each:
     /// `[x0, y0, x1, y1, lot_depth_m, footprint_m2, floors, housing_m2,
-    /// retail_m2, office_m2, workshop_m2, civic_m2]`. The lot's front edge
+    /// retail_m2, office_m2, workshop_m2, civic_m2, built_day]`, where
+    /// `built_day` is the day whose night it went up in: buildings put up
+    /// overnight before [`Sim::day`] `d` carry `d - 1`. The lot's front edge
     /// runs along the sidewalk from (x0, y0) to (x1, y1); the lot reaches
     /// `lot_depth_m` back from it, on the left of that direction.
     pub fn buildings(&self) -> Vec<f32> {
@@ -309,6 +315,7 @@ impl Sim {
             for u in USES {
                 out.push(b.floor_m2[u.index()]);
             }
+            out.push(b.built_day as f32);
         }
         out
     }
@@ -400,6 +407,26 @@ impl Sim {
             let b = self.city.network.edge(link as usize).to;
             self.push_mover(&mut out, a, b, frac);
             out.push(journey as f32);
+        }
+        out
+    }
+
+    /// People walking or cycling at `t_ms` (ms since midnight) during the
+    /// last traffic day, [`PERSON_STRIDE`] floats each:
+    /// `[x, y, dir_x, dir_y, mode, id]` with mode 0 walking, 1 cycling.
+    /// Empty before the first traffic day.
+    pub fn people_at(&self, t_ms: f64) -> Vec<f32> {
+        let Some(foot) = &self.city.last_foot else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for p in foot.at(t_ms.max(0.0) as u64) {
+            self.push_mover(&mut out, p.from, p.to, p.frac);
+            let mode = match p.mode {
+                FootMode::Walk => 0.0,
+                FootMode::Bike => 1.0,
+            };
+            out.extend_from_slice(&[mode, p.trip as f32]);
         }
         out
     }
@@ -594,7 +621,8 @@ mod tests {
             );
             assert!(r[5] <= frontage * r[4] * 1.001);
             assert!(r[6] >= 1.0);
-            let floor: f32 = r[7..].iter().sum();
+            let floor: f32 = r[7..12].iter().sum();
+            assert!(r[12] <= sim.day() as f32, "built on a past day");
             assert!(floor > 0.0 && floor <= r[5] * r[6] * 1.001);
         }
     }
@@ -641,6 +669,9 @@ mod tests {
             night.len()
         );
         assert!(on_map(&peak, CAR_STRIDE));
+        let walkers = sim.people_at(8.0 * 3.6e6);
+        assert!(!walkers.is_empty() && on_map(&walkers, PERSON_STRIDE));
+        assert!(sim.people_at(3.0 * 3.6e6).len() < walkers.len());
         let transit = sim.transit_at(8.0 * 3.6e6);
         assert!(!transit.is_empty() && on_map(&transit, MOVER_STRIDE + 1));
         assert!(sim.transit_at(2.0 * 3.6e6).is_empty(), "no service at 2 am");

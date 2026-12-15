@@ -76,7 +76,7 @@ export type FromWorker =
       day: number;
       households: number;
       people: number;
-      /** 9 floats per building, see crates/wasm. */
+      /** 13 floats per building, see crates/wasm. */
       buildings: Float32Array;
       budget: Budget;
       /** Present after a traffic day. */
@@ -88,8 +88,10 @@ export type FromWorker =
   | {
       type: "movers";
       t: number;
-      /** 4 floats per car: x, y, dir_x, dir_y. */
+      /** 5 floats per car: x, y, dir_x, dir_y, id. */
       cars: Float32Array;
+      /** 6 floats per person: x, y, dir_x, dir_y, mode (0 walking, 1 cycling), id. */
+      people: Float32Array;
       /** 5 floats per vehicle: x, y, dir_x, dir_y, kind (0 bus, 1 tram, 2 metro, 3 rail). */
       transit: Float32Array;
     }

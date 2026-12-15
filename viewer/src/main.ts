@@ -1,4 +1,5 @@
 import { STRIDE as BUILDING_STRIDE } from "./buildings";
+import { CAR_STRIDE, PERSON_STRIDE, TRANSIT_STRIDE } from "./vehicles";
 import { CityScene } from "./scene";
 import { Editor } from "./editor";
 import type { FromWorker, ToWorker } from "./protocol";
@@ -44,8 +45,17 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     return;
   }
   if (m.type === "movers") {
-    view.setMovers(m.cars, m.transit);
-    $("movers").textContent = `${fmt.format(m.cars.length / 5)} cars`;
+    view.setMovers(m.cars, m.transit, m.people);
+    let cycling = 0;
+    for (let i = 4; i < m.people.length; i += PERSON_STRIDE) cycling += m.people[i];
+    const walking = m.people.length / PERSON_STRIDE - cycling;
+    const out = [
+      [walking, "walking"],
+      [cycling, "cycling"],
+      [m.cars.length / CAR_STRIDE, "driving"],
+      [m.transit.length / TRANSIT_STRIDE, "buses and trams"],
+    ].filter(([n]) => (n as number) > 0);
+    $("movers").textContent = out.length ? out.map(([n, what]) => `${fmt.format(n as number)} ${what}`).join(" · ") : "streets quiet";
     moversPending = false;
     return;
   }
@@ -57,6 +67,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       haveDay = false;
       view.colorStreets(undefined);
       view.setMovers(new Float32Array(), new Float32Array());
+      view.setTimeOfDay(86400);
       $("congestion").textContent = "–";
     }
     view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges);
@@ -78,7 +89,9 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   $("buildings").textContent = fmt.format(m.buildings.length / BUILDING_STRIDE);
   const bal = m.budget.balance;
   $("budget").textContent = `${bal < 0 ? "−" : "+"}${fmt.format(Math.abs(bal))}`;
-  view.setBuildings(m.buildings);
+  // On a running day, today's new buildings go up as the clock runs.
+  // Those put up overnight carry yesterday's day number.
+  view.setBuildings(m.buildings, m.traffic ? m.day - 1 : -1);
   if (m.traffic) {
     volume = m.traffic.volume;
     const s = m.traffic.stats;
@@ -92,6 +105,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   } else {
     haveDay = false;
     view.setMovers(new Float32Array(), new Float32Array());
+    view.setTimeOfDay(86400);
     if (m.day > 0) status.textContent = `Day ${m.day} grown in ${(m.ms / 1000).toFixed(1)} s`;
   }
   setBusy(false);
@@ -173,6 +187,13 @@ function showClock() {
   $("clock").textContent = time;
   $("mini").textContent = `Day ${today.day} · ${time} · ${fmt.format(today.households)} households`;
   slider.value = String(Math.floor(clock));
+  if (haveDay) view.setTimeOfDay(clock);
+}
+
+/** Late night, when the streets are nearly empty, the clock runs faster. */
+function nightFactor(t: number) {
+  const night = t < 5.5 * 3600 || t >= 22.5 * 3600;
+  return night ? Math.max(1, 3600 / Number(speed.value)) * 2 : 1;
 }
 
 function requestMovers() {
@@ -212,7 +233,7 @@ const axis = (plus: string[], minus: string[]) =>
   (plus.some((k) => held.has(k)) ? 1 : 0) - (minus.some((k) => held.has(k)) ? 1 : 0);
 
 function tick(now: number) {
-  const dt = (now - lastFrame) / 1000;
+  const dt = Math.max(0, now - lastFrame) / 1000;
   lastFrame = now;
   if (held.size) {
     view.nudge(
@@ -224,7 +245,7 @@ function tick(now: number) {
     );
   }
   if (playing && !fast() && !waitingDay && haveDay) {
-    clock += Math.min(dt, 0.25) * Number(speed.value);
+    clock += Math.min(dt, 0.25) * Number(speed.value) * nightFactor(clock);
     if (clock >= 86400) {
       nextDay();
     } else {

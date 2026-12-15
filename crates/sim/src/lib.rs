@@ -4,6 +4,7 @@
 pub mod access;
 pub mod demo;
 pub mod editor;
+pub mod foot;
 pub mod scenario;
 
 pub use editor::LineSpec;
@@ -69,6 +70,9 @@ pub struct City {
     /// [`City::last_drive`] so a viewer can replay the day.
     pub record_drives: bool,
     pub last_drive: Option<RecordedDrive>,
+    /// With [`City::record_drives`], everyone who walked or cycled on the
+    /// last traffic day, with their routes.
+    pub last_foot: Option<foot::RecordedFoot>,
     /// Walking and cycling routers do not depend on congestion, so they are
     /// reused across days until the network or timetable changes.
     static_routers: Option<StaticRouters>,
@@ -180,6 +184,7 @@ impl City {
             last_day: None,
             record_drives: false,
             last_drive: None,
+            last_foot: None,
             static_routers: None,
             street_map: None,
             lines: Vec::new(),
@@ -665,6 +670,7 @@ impl City {
         self.car_weights.clear();
         self.last_day = None;
         self.last_drive = None;
+        self.last_foot = None;
     }
 
     /// Sets node heights from the terrain and the slope of every edge
@@ -931,6 +937,9 @@ impl City {
             ));
         }
         drop(q);
+        self.last_foot = self.record_drives.then(|| {
+            foot::RecordedFoot::record(&self.network, &statics.walk, &statics.bike, &self.trips)
+        });
         self.static_routers = Some(statics);
         journeys
     }

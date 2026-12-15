@@ -114,7 +114,8 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         if (!sim) break;
         const cars = sim.cars_at(m.t);
         const transit = sim.transit_at(m.t);
-        post({ type: "movers", t: m.t, cars, transit }, [cars.buffer, transit.buffer]);
+        const people = sim.people_at(m.t);
+        post({ type: "movers", t: m.t, cars, transit, people }, [cars.buffer, transit.buffer, people.buffer]);
         break;
       }
       case "policy":
