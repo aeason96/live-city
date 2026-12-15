@@ -4,7 +4,7 @@
 pub mod scenario;
 
 use lc_agents::{ChoiceParams, Network, Opportunities, Population, StopAccess, Trip};
-use lc_land::Land;
+use lc_land::{AccessParams, BuildRules, Land, Location, Market, RoundReport, Use};
 use lc_movement::{CarJourney, Links};
 use lc_network::ChQuery;
 use lc_network::{ContractionHierarchy, Graph, Profile};
@@ -30,6 +30,10 @@ pub struct City {
     pub population: Population,
     /// Parcels and buildings.
     pub land: Land,
+    /// What developers may build (policy).
+    pub build_rules: BuildRules,
+    /// Construction costs and investor expectations.
+    pub market: Market,
     pub opportunities: Opportunities,
     pub choice: ChoiceParams,
     /// Trips planned for the current day.
@@ -98,6 +102,8 @@ impl City {
             timetable: Timetable::default(),
             population: Population::default(),
             land: Land::default(),
+            build_rules: BuildRules::default(),
+            market: Market::default(),
             opportunities: Opportunities::default(),
             choice: ChoiceParams::default(),
             trips: Vec::new(),
@@ -106,6 +112,98 @@ impl City {
             last_day: None,
             static_routers: None,
         }
+    }
+
+    /// Location quality of every node, normalised to 0..1, from where
+    /// people live and work and where shops are.
+    pub fn location(&self) -> Location {
+        let n = self.network.node_count();
+        let pop = &self.population;
+        let mut people = vec![0f32; n];
+        for &h in &pop.p_household {
+            people[pop.hh_home[h as usize] as usize] += 1.0;
+        }
+        let mut jobs = vec![0f32; n];
+        for w in pop.p_work.iter().flatten() {
+            jobs[*w as usize] += 1.0;
+        }
+        let land_jobs: Vec<f32> = [Use::Retail, Use::Office, Use::Workshop]
+            .iter()
+            .map(|&u| self.land.units_by_node(u, n))
+            .fold(vec![0f32; n], |acc, v| {
+                acc.iter().zip(v).map(|(a, b)| a + b).collect()
+            });
+        for (j, l) in jobs.iter_mut().zip(land_jobs) {
+            *j = j.max(l);
+        }
+        let retail = self.land.floor_by_node(Use::Retail, n);
+        let norm = |v: Vec<f32>| {
+            let max = v.iter().copied().fold(0.0f32, f32::max).max(1e-6);
+            v.into_iter().map(|x| x / max).collect::<Vec<f32>>()
+        };
+        let (walk_jobs, (car_jobs, (walk_people, walk_retail))) = rayon::join(
+            || lc_land::accessibility(&self.network, &jobs, AccessParams::walk()),
+            || {
+                rayon::join(
+                    || lc_land::accessibility(&self.network, &jobs, AccessParams::car()),
+                    || {
+                        rayon::join(
+                            || lc_land::accessibility(&self.network, &people, AccessParams::walk()),
+                            || lc_land::accessibility(&self.network, &retail, AccessParams::walk()),
+                        )
+                    },
+                )
+            },
+        );
+        // A town with no shops yet: every place is equally (un)served.
+        let walk_retail = if retail.iter().all(|&r| r == 0.0) {
+            vec![0.0; n]
+        } else {
+            norm(walk_retail)
+        };
+        Location {
+            walk_jobs: norm(walk_jobs),
+            car_jobs: norm(car_jobs),
+            walk_people: norm(walk_people),
+            walk_retail,
+        }
+    }
+
+    /// Floor space the current population needs, per use: a home per
+    /// household plus 5% vacancy, and workplaces for every worker (20%
+    /// retail, 50% office, 30% workshop) plus shops for residents.
+    pub fn floor_demand(&self) -> [f32; 5] {
+        let pop = &self.population;
+        let households = pop.household_count() as f32;
+        let workers = pop.p_work.iter().filter(|w| w.is_some()).count() as f32;
+        let residents = pop.person_count() as f32;
+        [
+            households * 1.05 * Use::Housing.m2_per_unit(),
+            (workers * 0.2 * Use::Retail.m2_per_unit()).max(residents * 1.5),
+            workers * 0.5 * Use::Office.m2_per_unit(),
+            workers * 0.3 * Use::Workshop.m2_per_unit(),
+            0.0,
+        ]
+    }
+
+    /// One development round: developers consider `share` of all parcels
+    /// and build where the location, demand and rules make it pay.
+    pub fn develop(&mut self, share: f64) -> RoundReport {
+        let loc = self.location();
+        self.market.demand_m2 = self.floor_demand();
+        let seed = self.seed ^ 0xDE5E_1095 ^ self.day().wrapping_mul(0x2545_F491_4F6C_DD1D);
+        let day = self.day() as u32;
+        let report = lc_land::develop(
+            &mut self.land,
+            &loc,
+            &self.build_rules,
+            &self.market,
+            share,
+            day,
+            seed,
+        );
+        self.now += MS_PER_DAY;
+        report
     }
 
     /// Cheap fingerprint of everything walking, cycling and stop access

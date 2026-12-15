@@ -75,7 +75,161 @@ pub fn all() -> Vec<Scenario> {
         traffic_learning(),
         bridge_closure(),
         footbridge_access(),
+        mixed_use_emerges(),
+        parking_minimums(),
+        height_limit(),
     ]
+}
+
+/// Grows buildings on empty land for the grid town's 3,000 households and
+/// reports the built form.
+fn grow(city: &mut City, rounds: u32) -> Metrics {
+    city.land = lc_land::Land::one_parcel_per_node(city.network.node_count(), 100.0);
+    for _ in 0..rounds {
+        city.develop(0.15);
+    }
+    let land = &city.land;
+    let n = city.network.node_count();
+    let homes: f32 = land.units_by_node(lc_land::Use::Housing, n).iter().sum();
+    let floors = |pred: &dyn Fn(u32) -> bool| {
+        let v: Vec<f32> = land
+            .buildings
+            .iter()
+            .filter(|b| pred(land.parcels[b.parcel as usize].node))
+            .map(|b| b.floors as f32)
+            .collect();
+        v.iter().sum::<f32>() / v.len().max(1) as f32
+    };
+    let ring = |node: u32| {
+        let (x, y) = ((node % GRID) as i32 - 20, (node / GRID) as i32 - 20);
+        x.abs().max(y.abs())
+    };
+    let loc = city.location();
+    let mut by_people: Vec<usize> = (0..n).collect();
+    by_people.sort_by(|&a, &b| {
+        loc.walk_people[b]
+            .total_cmp(&loc.walk_people[a])
+            .then(a.cmp(&b))
+    });
+    let top: std::collections::BTreeSet<usize> = by_people[..n / 4].iter().copied().collect();
+    let retail = land.floor_by_node(lc_land::Use::Retail, n);
+    let retail_total: f32 = retail.iter().sum();
+    let retail_top: f32 = top.iter().map(|&i| retail[i]).sum();
+    let mut m = Metrics::default();
+    m.set("buildings", land.buildings.len() as f64);
+    m.set("homes", homes as f64);
+    m.set("households", city.population.household_count() as f64);
+    m.set("mixed_use_share", land.mixed_use_share());
+    m.set("mean_floors_centre", floors(&|nd| ring(nd) <= 6) as f64);
+    m.set("mean_floors_edge", floors(&|nd| ring(nd) >= 15) as f64);
+    m.set(
+        "retail_share_in_busiest_quarter",
+        (retail_top / retail_total.max(1.0)) as f64,
+    );
+    m.set(
+        "built_up_parcels_share",
+        land.buildings.len() as f64 / land.parcels.len() as f64,
+    );
+    m
+}
+
+fn mixed_use_emerges() -> Scenario {
+    Scenario {
+        name: "mixed_use_emerges_without_zoning",
+        description: "Empty land, no zoning, 3,000 households: developers build mixed-use buildings, taller in the centre, with shops where foot traffic is.",
+        seed: 61,
+        days: 0,
+        build: |seed| grid_town(seed, 3_000),
+        measure: |city| grow(&mut grid_town(city.seed, 3_000), 12),
+        check: |m| {
+            let homes = m.get("homes").unwrap();
+            let hh = m.get("households").unwrap();
+            if !(0.8 * hh..1.6 * hh).contains(&homes) {
+                return Err(format!("{homes:.0} homes for {hh:.0} households"));
+            }
+            let mixed = m.get("mixed_use_share").unwrap();
+            if mixed < 0.15 {
+                return Err(format!("only {:.0}% of buildings are mixed use", mixed * 100.0));
+            }
+            let (c, e) = (m.get("mean_floors_centre").unwrap(), m.get("mean_floors_edge").unwrap());
+            if c <= e {
+                return Err(format!("centre ({c:.1} floors) is not taller than edge ({e:.1})"));
+            }
+            let r = m.get("retail_share_in_busiest_quarter").unwrap();
+            if r < 0.4 {
+                return Err(format!("only {:.0}% of shop space is in the busiest quarter", r * 100.0));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn parking_minimums() -> Scenario {
+    Scenario {
+        name: "parking_minimums_cut_density",
+        description: "Requiring 2 parking spaces per home and 3 per 100 m² of commercial space spreads the same homes over more land and crowds out mixed use.",
+        seed: 61,
+        days: 0,
+        build: |seed| grid_town(seed, 3_000),
+        measure: |city| {
+            let free = grow(&mut grid_town(city.seed, 3_000), 12);
+            let mut strict_city = grid_town(city.seed, 3_000);
+            strict_city.build_rules.parking_per_home = 2.0;
+            strict_city.build_rules.parking_per_100m2_commercial = 3.0;
+            let strict = grow(&mut strict_city, 12);
+            let mut m = Metrics::default();
+            let per_parcel = |x: &Metrics| x.get("homes").unwrap() / x.get("buildings").unwrap().max(1.0);
+            m.set("homes_no_minimums", free.get("homes").unwrap());
+            m.set("homes_with_minimums", strict.get("homes").unwrap());
+            m.set("homes_per_building_no_minimums", per_parcel(&free));
+            m.set("homes_per_building_with_minimums", per_parcel(&strict));
+            m.set("mixed_use_no_minimums", free.get("mixed_use_share").unwrap());
+            m.set("mixed_use_with_minimums", strict.get("mixed_use_share").unwrap());
+            m
+        },
+        check: |m| {
+            let (a, b) = (
+                m.get("homes_per_building_no_minimums").unwrap(),
+                m.get("homes_per_building_with_minimums").unwrap(),
+            );
+            if b > 0.8 * a {
+                return Err(format!("parking minimums barely cut density: {a:.1} -> {b:.1} homes per building"));
+            }
+            let (ma, mb) = (m.get("mixed_use_no_minimums").unwrap(), m.get("mixed_use_with_minimums").unwrap());
+            if mb >= ma {
+                return Err(format!("mixed use did not fall: {ma:.2} -> {mb:.2}"));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn height_limit() -> Scenario {
+    Scenario {
+        name: "height_limit_spreads_growth",
+        description: "A 3-storey height limit makes the same demand cover more parcels (sprawl) than an 8-storey limit.",
+        seed: 61,
+        days: 0,
+        build: |seed| grid_town(seed, 3_000),
+        measure: |city| {
+            let tall = grow(&mut grid_town(city.seed, 3_000), 12);
+            let mut low_city = grid_town(city.seed, 3_000);
+            low_city.build_rules.max_floors = 3;
+            let low = grow(&mut low_city, 12);
+            let mut m = Metrics::default();
+            m.set("built_up_share_8_floors", tall.get("built_up_parcels_share").unwrap());
+            m.set("built_up_share_3_floors", low.get("built_up_parcels_share").unwrap());
+            m.set("centre_floors_8_floors", tall.get("mean_floors_centre").unwrap());
+            m
+        },
+        check: |m| {
+            let (t, l) = (m.get("built_up_share_8_floors").unwrap(), m.get("built_up_share_3_floors").unwrap());
+            if l <= 1.1 * t {
+                return Err(format!("height limit did not spread growth: {t:.2} -> {l:.2} of parcels"));
+            }
+            Ok(())
+        },
+    }
 }
 
 fn footbridge_access() -> Scenario {

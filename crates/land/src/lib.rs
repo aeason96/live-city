@@ -6,7 +6,9 @@
 //! from accessibility, demand and the limits that policies set.
 
 pub mod accessibility;
+pub mod develop;
 pub mod parcels;
 
 pub use accessibility::{accessibility, AccessParams};
+pub use develop::{develop, BuildRules, Location, Market, RoundReport};
 pub use parcels::{Building, BuildingId, Land, Parcel, ParcelId, Use, USES};
