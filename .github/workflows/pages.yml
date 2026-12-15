@@ -1,12 +1,8 @@
 name: Pages
 
-# Builds the browser viewer (simulation compiled to WebAssembly) on every
-# push to main and publishes it to the `gh-pages` branch of the public repo
-# aeason96/live-city-public, whose GitHub Pages serves it. This repo stays
-# private; only the built site is public.
-#
-# Needs the secret PUBLIC_SITE_TOKEN: a fine-grained personal access token
-# limited to aeason96/live-city-public with Contents: read and write.
+# Builds the browser viewer (simulation compiled to WebAssembly) and
+# publishes it to GitHub Pages on every push to main, so the public site
+# always matches the latest viewer.
 on:
   push:
     branches: [main]
@@ -14,6 +10,8 @@ on:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 # One deploy at a time; a newer push supersedes a queued one.
 concurrency:
@@ -21,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,14 +39,16 @@ jobs:
           scripts/build-wasm.sh web
           npm ci
           npm run build
-      - name: Publish to aeason96/live-city-public
-        uses: peaceiris/actions-gh-pages@v4
+      - uses: actions/upload-pages-artifact@v3
         with:
-          personal_token: ${{ secrets.PUBLIC_SITE_TOKEN }}
-          external_repository: aeason96/live-city-public
-          publish_branch: gh-pages
-          publish_dir: viewer/dist
-          force_orphan: true
-          user_name: github-actions[bot]
-          user_email: 41898282+github-actions[bot]@users.noreply.github.com
-          full_commit_message: Deploy live-city ${{ github.sha }}
+          path: viewer/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
