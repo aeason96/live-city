@@ -802,11 +802,11 @@ mod street_tests {
         assert_eq!(changed.len(), 2, "only the two directions change");
         assert!(changed.contains(&walk));
         // Learned times survive everywhere else; the changed street resets.
-        for i in 0..before.len() {
+        for (i, old) in before.iter().enumerate() {
             let expect = if changed.contains(&i) {
                 g.edge(i).car_ms
             } else {
-                before[i].car_ms + 7
+                old.car_ms + 7
             };
             assert_eq!(city.car_weights[i], expect);
         }
