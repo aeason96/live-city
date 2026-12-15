@@ -108,9 +108,11 @@ GitHub Actions CI on every PR, small single-feature PRs.
 4. Viewer and build tools: draw streets, paths, plazas, transit; set
    policies; overlays. Done when a small town can be built and watched grow.
 
-## Open questions
+## Decisions
 
-- Target size: 100k-1M agents, or cap early versions at 50k?
-- Time scale: one in-game day in about 10 real minutes, with fast-forward?
-- Starting budget and constraints, or sandbox first?
-- Follow-a-citizen inspection in the first viewer?
+- City size: first sim core targets 100k agents; fall back to 50k only if
+  performance requires it.
+- Time scale: one in-game day in about 10 real minutes, with fast-forward.
+- Sandbox mode first; budget constraints and goals later.
+- Follow-a-citizen inspection is a nice-to-have, not required for the first
+  viewer.
