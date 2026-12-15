@@ -808,6 +808,25 @@ impl City {
         journeys
     }
 
+    /// One calendar day of a running city: it grows overnight (developers
+    /// build, people move in, households rethink their cars), then everyone
+    /// travels through the day on the new streets and buildings. Advances
+    /// the clock by exactly one day, unlike calling [`City::grow_day`] and
+    /// [`City::run_traffic_day`] separately, which each count a day.
+    pub fn live_day(&mut self, develop_share: f64) -> DayStats {
+        self.grow_day(develop_share);
+        self.rerun_today()
+    }
+
+    /// Plans and drives today's traffic again without moving the clock,
+    /// e.g. after the player changed the streets mid-day.
+    pub fn rerun_today(&mut self) -> DayStats {
+        let today = self.now;
+        let stats = self.run_traffic_day().clone();
+        self.now = today;
+        stats
+    }
+
     /// Simulates one full day: plan trips with yesterday's expectations,
     /// drive every car trip through the queue model, then learn from the
     /// experienced travel times. Over several days the city settles into a
@@ -907,6 +926,24 @@ pub fn street_sides(g: &Graph) -> Vec<lc_land::StreetSide> {
 
 #[cfg(test)]
 mod street_tests {
+    #[test]
+    fn a_live_day_is_one_day() {
+        let mut a = scenario::sandbox_town(3);
+        let mut b = scenario::sandbox_town(3);
+        for _ in 0..3 {
+            let day = a.day();
+            let sa = a.live_day(0.1);
+            let sb = b.live_day(0.1);
+            assert_eq!(a.day(), day + 1);
+            assert_eq!(sa.car_trips, sb.car_trips);
+        }
+        assert!(a.population.household_count() > 0);
+        assert_eq!(
+            a.population.household_count(),
+            b.population.household_count()
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -30,18 +30,19 @@
         <dt>Congestion</dt><dd id="congestion">–</dd>
       </dl>
       <div class="buttons">
-        <button id="play">▶ Grow</button>
-        <button id="traffic">Run a traffic day</button>
+        <button id="play" title="Run the city: it grows overnight and its people travel through each day">▶ Run</button>
       </div>
-      <fieldset id="replay" disabled>
-        <legend>Replay the traffic day</legend>
-        <div class="clock"><button id="replay-play">▶</button><span id="clock">05:00</span><span id="movers"></span></div>
-        <input type="range" id="time" min="0" max="86399" value="18000" />
+      <fieldset id="replay">
+        <legend>Today</legend>
+        <div class="clock"><span id="clock">00:00</span><span id="movers"></span></div>
+        <input type="range" id="time" min="0" max="86399" value="0" title="Scrub through today while paused" />
         <label>Speed
           <select id="speed">
             <option value="60">1 min / s</option>
-            <option value="300" selected>5 min / s</option>
-            <option value="1200">20 min / s</option>
+            <option value="300">5 min / s</option>
+            <option value="1200" selected>20 min / s</option>
+            <option value="3600">1 hour / s</option>
+            <option value="fast">Growth only (no traffic)</option>
           </select>
         </label>
       </fieldset>

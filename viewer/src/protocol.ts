@@ -8,6 +8,8 @@ export type ToWorker =
   | { type: "removeLine"; index: number }
   | { type: "grow"; days: number }
   | { type: "traffic" }
+  /** Grow one day, then plan and drive its traffic. */
+  | { type: "day" }
   | { type: "policy"; name: string; value: number }
   | { type: "movers"; t: number }
   | { type: "street"; a: number; b: number; kind: number };

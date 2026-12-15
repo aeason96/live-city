@@ -29,11 +29,10 @@ function sendNetwork(edit: boolean) {
   );
 }
 
-function sendState(start: number, withTraffic: boolean) {
+/** `run` drives a day of traffic and returns its summary as JSON. */
+function sendState(start: number, run?: (sim: Sim) => string) {
   if (!sim) return;
-  const traffic = withTraffic
-    ? { stats: JSON.parse(sim.traffic_day()), volume: sim.link_volume() }
-    : undefined;
+  const traffic = run ? { stats: JSON.parse(run(sim)), volume: sim.link_volume() } : undefined;
   const buildings = sim.buildings();
   const msg: FromWorker = {
     type: "state",
@@ -61,7 +60,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         sim = m.blank ? Sim.blank(m.seed) : new Sim(m.seed);
         sendNetwork(false);
         post({ type: "policies", values: JSON.parse(sim.policies_json()) });
-        sendState(start, false);
+        sendState(start);
         break;
       case "draw":
         sim?.draw_street(m.from[0], m.from[1], m.to[0], m.to[1], m.kind);
@@ -87,10 +86,15 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         break;
       case "grow":
         for (let d = 0; d < m.days; d++) sim?.grow_day();
-        sendState(start, false);
+        sendState(start);
         break;
       case "traffic":
-        sendState(start, true);
+        // Today again, on streets that just changed.
+        sendState(start, (s) => s.rerun_today());
+        break;
+      case "day":
+        // Overnight growth, then the new day's traffic.
+        sendState(start, (s) => s.live_day());
         break;
       case "movers": {
         if (!sim) break;
