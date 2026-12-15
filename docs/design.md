@@ -1,0 +1,116 @@
+# Live City design
+
+The living version of this spec is a Claude Doc in the project; this file is
+the copy agents work from. Keep them in sync when the design changes.
+
+## Vision and pillars
+
+The simulation is the product. Every person and vehicle makes believable
+trips, and the city grows from what the player builds and the rules they set,
+not from painted zones.
+
+1. **Realism of movement.** Agents choose when, where and how to travel by
+   comparing door-to-door generalized cost. Routes are true fastest paths and
+   congestion changes them.
+2. **Zoneless, mixed-use growth.** Uses emerge from accessibility and demand.
+3. **Every mode is first class.** Walk, bike, bus, tram, metro, rail, car and
+   highway share one network.
+4. **Policies with measurable effects.** Each policy is an input the model
+   reads; its effect is proven by a scenario.
+5. **Built almost entirely by agents.** Verification by numbers.
+
+Out of scope for now: detailed graphics, terrain/water, disasters,
+multiplayer, modding.
+
+## Simulation model
+
+- **Network:** one directed sparse graph in CSR form. Edges carry allowed
+  modes, length, speed, capacity, lanes. Transit lines are timetabled routes
+  joined to walking by stop/transfer edges. Parking is an edge between car and
+  walk layers.
+- **Agents:** citizens with home, job/school and a daily activity chain;
+  households with income, car ownership, size. Firms hire, need customers and
+  deliveries, and generate freight trips.
+- **Choice:** destination, departure time and mode chosen together by logit
+  over generalized cost
+  `C = bt*t_in_vehicle + bw*t_walk_wait + bx*n_transfers + fare + parking + tolls + fuel`,
+  with weights varying by household.
+- **Routing:** customizable contraction hierarchies for car/walk/bike (weights
+  updated with congestion without rebuild); RAPTOR or CSA for transit.
+  Target < 1 ms per query on a 100k-node network.
+- **Movement:** mesoscopic queue model per road (capacity, travel time,
+  spillback), signalised/yield intersections; pedestrians on sidewalks and
+  plazas with capacity. Visual motion interpolated only on screen.
+- **Day-to-day learning:** each simulated day a share of agents replans from
+  experienced travel times; the city converges to an equilibrium, including
+  induced demand.
+
+## Land development without zoning
+
+- Player builds streets (alley to highway), paths, plazas, parks, public
+  buildings, transit, optional lot lines. Blocks split into parcels
+  automatically.
+- **Accessibility** per parcel: jobs, people, shops, services reachable in
+  10/20/30 minutes by each mode, computed by the routing engine.
+- **Land value** from accessibility, amenities, noise/pollution, neighbours.
+- **Developer agents** pick the best-return project per parcel (e.g. shop with
+  flats above, office tower, workshop) given land value, demand per use,
+  construction cost and policy limits. Mixed use is a normal outcome.
+- **Demand** from households and firms; unmet demand raises rents, which
+  triggers building.
+- **Third spaces** (plazas, parks, cafes, libraries, markets) are destinations
+  in activity chains; their use raises land value and happiness.
+
+## Economy and policies
+
+Budget: property, sales, income taxes, fares, tolls, parking fees vs.
+construction, maintenance per km, transit operations per vehicle-hour,
+services.
+
+| Policy | Model input it changes |
+| --- | --- |
+| Parking minimums | Developer cost and lot space |
+| Height / floor-area limits | Developer project options |
+| Setbacks, lot coverage | Developer project options |
+| Transit fares, frequency | Transit generalized cost |
+| Congestion pricing, tolls | Car generalized cost on priced edges |
+| Speed limits, car-free streets | Edge speeds and allowed modes |
+| Property / land value tax | Developer returns, household budgets |
+| Rent control, affordable quotas | Location choice, developer returns |
+| Fuel tax, EV incentives | Car trip cost, pollution |
+
+Metrics: mode share, average commute, jobs reachable in 30 min, rent vs
+income, budget per km of infrastructure, emissions, safety, happiness.
+
+## Architecture
+
+One Rust core, compiled natively for the headless runner/tests and to WASM
+for the browser viewer. The viewer only draws and sends commands; it reads a
+compact snapshot of positions from WASM memory each frame. Fixed 1 s movement
+tick; planning once per simulated day. City state serializes to a save file
+that doubles as a reproducible bug report.
+
+## Workflow
+
+Unit + oracle tests, scenario tests with realistic expected outcomes,
+benchmarks with budgets (10k / 100k / 1M agents), determinism via seeds,
+headless runner emitting JSON metrics, screenshot checks for the viewer,
+GitHub Actions CI on every PR, small single-feature PRs.
+
+## Milestones
+
+1. Spec and repo (this skeleton, CI green).
+2. Headless sim core: network, CH, transit router, agents, mode choice,
+   congestion, replanning. Done when 100k agents simulate a day in < 1 min
+   and movement scenarios pass.
+3. Growth and policies. Done when each policy has a passing before/after
+   scenario.
+4. Viewer and build tools: draw streets, paths, plazas, transit; set
+   policies; overlays. Done when a small town can be built and watched grow.
+
+## Open questions
+
+- Target size: 100k-1M agents, or cap early versions at 50k?
+- Time scale: one in-game day in about 10 real minutes, with fast-forward?
+- Starting budget and constraints, or sandbox first?
+- Follow-a-citizen inspection in the first viewer?

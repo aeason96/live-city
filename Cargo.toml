@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+lc-network = { path = "crates/network" }
+lc-transit = { path = "crates/transit" }
+lc-agents = { path = "crates/agents" }
+lc-movement = { path = "crates/movement" }
+lc-land = { path = "crates/land" }
+lc-economy = { path = "crates/economy" }
+lc-sim = { path = "crates/sim" }
+
+[profile.release]
+debug = 1

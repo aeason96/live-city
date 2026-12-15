@@ -1,0 +1,55 @@
+# Live City: instructions for agents
+
+Live City is a realism-first 3D city simulation with **no zoning**: buildings
+emerge from accessibility, land value, demand and policy. It is built almost
+entirely by AI agents, so every change must be verifiable by tests and
+scenario metrics, not by eye. Read `docs/design.md` before starting work.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `crates/network` | Multimodal sparse graph (CSR), routing. `dijkstra` is the reference oracle. |
+| `crates/transit` | Lines, timetables, timetable router (RAPTOR / CSA). |
+| `crates/agents` | Households, firms, activity chains, destination/time/mode choice. |
+| `crates/movement` | Mesoscopic queue model, congestion, day-to-day replanning. |
+| `crates/land` | Parcels, accessibility, land value, developer agents. |
+| `crates/economy` | Budget, taxes, fares, policy parameters. |
+| `crates/sim` | `City` state, fixed-tick clock, scenario harness (`scenario.rs`). |
+| `crates/runner` | Headless CLI binary `live-city` (list / run / run-all). |
+| `viewer/` | Browser viewer (TypeScript + Three.js via WASM). Milestone 4. |
+
+Dependency direction: `network` <- domain crates <- `sim` <- `runner`/viewer.
+Domain crates must not depend on `sim`. Rendering code never contains rules.
+
+## Commands
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p lc-runner -- run-all          # all scenarios
+cargo run -p lc-runner -- run <scenario>   # one scenario, metrics as JSON
+```
+
+All four must pass before you open a PR. CI runs the same.
+
+## Rules
+
+- **Determinism.** No wall-clock time, no unseeded randomness, no iteration
+  over `HashMap` where order affects results. Use the city `seed`.
+  Integer milliseconds for time.
+- **Fixed tick.** Movement advances by `TICK_MS`. Planning happens per
+  simulated day.
+- **Data-oriented.** Flat `Vec`s / struct-of-arrays, indices not pointers.
+  No per-agent heap allocation in hot loops.
+- **Every fast algorithm has an oracle test.** E.g. contraction-hierarchy
+  queries are compared with `lc_network::dijkstra` on random graphs.
+- **Every behaviour change has a scenario.** Add it in
+  `crates/sim/src/scenario.rs` with a check stating the realistic outcome
+  (e.g. "frequent tram raises transit share on its corridor").
+- **No zoning concepts.** Never add residential/commercial/industrial zone
+  types. Uses emerge from developer decisions.
+- **Policies are parameters** read by existing model code, never scripted
+  bonuses.
+- Small PRs, one feature each, with a description of the scenario evidence.

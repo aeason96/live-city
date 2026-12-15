@@ -1,0 +1,212 @@
+//! The city's multimodal network as one sparse directed graph.
+//!
+//! Edges are stored in compressed sparse row (CSR) form: all edges leaving
+//! node `n` live in `edges[offsets[n]..offsets[n + 1]]`. This keeps memory
+//! flat and cache friendly, which matters for routing millions of trips.
+//!
+//! [`dijkstra`] is the *reference* shortest-path implementation. It is slow
+//! but obviously correct, and every faster router (contraction hierarchies,
+//! RAPTOR) must be tested against it.
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+/// Index of a node in a [`Graph`].
+pub type NodeId = u32;
+
+/// Set of travel modes allowed on an edge, as bit flags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Modes(u8);
+
+impl Modes {
+    pub const WALK: Modes = Modes(1 << 0);
+    pub const BIKE: Modes = Modes(1 << 1);
+    pub const CAR: Modes = Modes(1 << 2);
+    pub const BUS: Modes = Modes(1 << 3);
+    pub const TRAM: Modes = Modes(1 << 4);
+    pub const RAIL: Modes = Modes(1 << 5);
+
+    pub const fn empty() -> Modes {
+        Modes(0)
+    }
+
+    pub const fn union(self, other: Modes) -> Modes {
+        Modes(self.0 | other.0)
+    }
+
+    pub const fn contains(self, other: Modes) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub const fn intersects(self, other: Modes) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
+impl std::ops::BitOr for Modes {
+    type Output = Modes;
+    fn bitor(self, rhs: Modes) -> Modes {
+        self.union(rhs)
+    }
+}
+
+/// Input description of one directed edge, used to build a [`Graph`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeSpec {
+    pub from: NodeId,
+    pub to: NodeId,
+    /// Length in metres.
+    pub length_m: f32,
+    /// Free-flow speed in metres per second.
+    pub speed_mps: f32,
+    pub modes: Modes,
+}
+
+/// A stored edge. Travel time is precomputed in milliseconds so routing uses
+/// integer arithmetic and is fully deterministic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Edge {
+    pub to: NodeId,
+    pub travel_ms: u32,
+    pub modes: Modes,
+}
+
+/// Directed graph in CSR form.
+#[derive(Clone, Debug, Default)]
+pub struct Graph {
+    offsets: Vec<u32>,
+    edges: Vec<Edge>,
+}
+
+impl Graph {
+    /// Builds a graph with `node_count` nodes from a list of edges.
+    ///
+    /// # Panics
+    /// Panics if an edge refers to a node `>= node_count`, or has a
+    /// non-positive speed or negative length.
+    pub fn from_edges(node_count: usize, specs: &[EdgeSpec]) -> Graph {
+        let mut counts = vec![0u32; node_count + 1];
+        for e in specs {
+            assert!((e.from as usize) < node_count && (e.to as usize) < node_count);
+            assert!(e.speed_mps > 0.0 && e.length_m >= 0.0);
+            counts[e.from as usize + 1] += 1;
+        }
+        for i in 1..counts.len() {
+            counts[i] += counts[i - 1];
+        }
+        let offsets = counts.clone();
+        let mut cursor = counts;
+        let mut edges = vec![
+            Edge {
+                to: 0,
+                travel_ms: 0,
+                modes: Modes::empty()
+            };
+            specs.len()
+        ];
+        for e in specs {
+            let slot = &mut cursor[e.from as usize];
+            edges[*slot as usize] = Edge {
+                to: e.to,
+                travel_ms: ((e.length_m / e.speed_mps) * 1000.0).round() as u32,
+                modes: e.modes,
+            };
+            *slot += 1;
+        }
+        Graph { offsets, edges }
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    pub fn edge_count(&self) -> usize {
+        self.edges.len()
+    }
+
+    /// Edges leaving `node`.
+    pub fn out_edges(&self, node: NodeId) -> &[Edge] {
+        let n = node as usize;
+        &self.edges[self.offsets[n] as usize..self.offsets[n + 1] as usize]
+    }
+}
+
+/// Reference single-source shortest travel times (milliseconds) using only
+/// edges that allow at least one of `modes`. Unreachable nodes are `None`.
+pub fn dijkstra(graph: &Graph, source: NodeId, modes: Modes) -> Vec<Option<u64>> {
+    let mut dist: Vec<Option<u64>> = vec![None; graph.node_count()];
+    let mut heap = BinaryHeap::new();
+    dist[source as usize] = Some(0);
+    heap.push(Reverse((0u64, source)));
+    while let Some(Reverse((d, u))) = heap.pop() {
+        if dist[u as usize].is_some_and(|best| d > best) {
+            continue;
+        }
+        for e in graph.out_edges(u) {
+            if !e.modes.intersects(modes) {
+                continue;
+            }
+            let nd = d + e.travel_ms as u64;
+            let slot = &mut dist[e.to as usize];
+            if slot.is_none_or(|old| nd < old) {
+                *slot = Some(nd);
+                heap.push(Reverse((nd, e.to)));
+            }
+        }
+    }
+    dist
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edge(from: NodeId, to: NodeId, length_m: f32, speed_mps: f32, modes: Modes) -> EdgeSpec {
+        EdgeSpec {
+            from,
+            to,
+            length_m,
+            speed_mps,
+            modes,
+        }
+    }
+
+    #[test]
+    fn csr_groups_edges_by_source() {
+        let g = Graph::from_edges(
+            3,
+            &[
+                edge(2, 0, 10.0, 1.0, Modes::WALK),
+                edge(0, 1, 10.0, 1.0, Modes::WALK),
+                edge(0, 2, 10.0, 1.0, Modes::WALK),
+            ],
+        );
+        assert_eq!(g.node_count(), 3);
+        assert_eq!(g.edge_count(), 3);
+        assert_eq!(g.out_edges(0).len(), 2);
+        assert_eq!(g.out_edges(1).len(), 0);
+        assert_eq!(g.out_edges(2)[0].to, 0);
+    }
+
+    #[test]
+    fn walker_cannot_use_highway() {
+        // 0 -> 1 by a fast car-only highway, or a slow footpath.
+        let g = Graph::from_edges(
+            2,
+            &[
+                edge(0, 1, 1000.0, 30.0, Modes::CAR),
+                edge(0, 1, 800.0, 1.4, Modes::WALK),
+            ],
+        );
+        let walk = dijkstra(&g, 0, Modes::WALK);
+        let car = dijkstra(&g, 0, Modes::CAR);
+        assert_eq!(walk[1], Some(571_429));
+        assert_eq!(car[1], Some(33_333));
+    }
+
+    #[test]
+    fn unreachable_is_none() {
+        let g = Graph::from_edges(3, &[edge(0, 1, 5.0, 1.0, Modes::WALK)]);
+        assert_eq!(dijkstra(&g, 0, Modes::WALK)[2], None);
+    }
+}
