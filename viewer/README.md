@@ -3,9 +3,10 @@
 Browser 3D viewer (TypeScript + Three.js) over the Rust core compiled to
 WebAssembly. See `docs/design.md`, milestone 4.
 
-Playable online at https://aeason96.github.io/live-city/ . The `Pages`
-workflow (`.github/workflows/pages.yml`) rebuilds and redeploys it on every
-push to `main`.
+Playable online at https://aeason96.github.io/live-city-public/ . The
+`Pages` workflow (`.github/workflows/pages.yml`) rebuilds it on every push to
+`main` and pushes the built site to the `gh-pages` branch of the public repo
+`aeason96/live-city-public`.
 
 ## WebAssembly bindings
 
