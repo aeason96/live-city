@@ -10,6 +10,8 @@
 //! `cargo run -p lc-runner -- run <name>` runs one and prints its metrics.
 
 use crate::City;
+use lc_agents::{ActivityKind, PopulationSpec};
+use lc_network::synthetic::grid_city;
 use lc_network::{EdgeSpec, Graph, Modes};
 
 /// Named numeric outputs of a scenario run, in insertion order.
@@ -62,7 +64,76 @@ impl Scenario {
 
 /// Every registered scenario.
 pub fn all() -> Vec<Scenario> {
-    vec![Scenario {
+    vec![smoke_tiny_town(), daily_plans()]
+}
+
+fn daily_plans() -> Scenario {
+    Scenario {
+        name: "daily_plans_grid_town",
+        description:
+            "5,000 households plan a day: trip rates and morning peak match travel surveys.",
+        seed: 11,
+        days: 0,
+        build: |seed| {
+            let network = grid_city(30, 30, seed);
+            let mut city = City::new(seed, network);
+            // Homes everywhere, jobs concentrated in a central district.
+            let spec = PopulationSpec {
+                households: 5_000,
+                homes: (0..900).map(|n| (n, 1.0)).collect(),
+                jobs: (0..900)
+                    .map(|n| {
+                        let (x, y) = ((n % 30) as f32 - 15.0, (n / 30) as f32 - 15.0);
+                        (n, 1.0 / (1.0 + (x * x + y * y) / 20.0))
+                    })
+                    .collect(),
+                schools: vec![(5 * 30 + 5, 1.0), (24 * 30 + 24, 1.0), (15 * 30 + 15, 1.0)],
+            };
+            city.population = lc_agents::generate(&spec, seed);
+            city
+        },
+        measure: |city| {
+            let pop = &city.population;
+            let trips: usize = pop.p_plan.iter().map(|p| p.trips()).sum();
+            let mut commutes = 0;
+            let mut peak = 0;
+            for plan in &pop.p_plan {
+                if let Some(a) = plan.activities.get(1) {
+                    if a.kind == ActivityKind::Work {
+                        commutes += 1;
+                        let hour = a.start / lc_agents::plan::HOUR;
+                        if (7..9).contains(&hour) {
+                            peak += 1;
+                        }
+                    }
+                }
+            }
+            let mut m = Metrics::default();
+            m.set("persons", pop.person_count() as f64);
+            m.set("trips_per_person", trips as f64 / pop.person_count() as f64);
+            m.set(
+                "commute_share_departing_7_to_9",
+                peak as f64 / commutes as f64,
+            );
+            m
+        },
+        check: |m| {
+            let rate = m.get("trips_per_person").unwrap_or(0.0);
+            // Travel surveys: roughly 2.5 to 4 trips per person per day.
+            if !(2.5..4.0).contains(&rate) {
+                return Err(format!("trips per person {rate:.2} outside 2.5..4.0"));
+            }
+            let peak = m.get("commute_share_departing_7_to_9").unwrap_or(0.0);
+            if peak < 0.5 {
+                return Err(format!("only {peak:.2} of commutes start 07:00-09:00"));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn smoke_tiny_town() -> Scenario {
+    Scenario {
         name: "smoke_tiny_town",
         description: "A four-node town runs one day; clock and network are intact.",
         seed: 1,
@@ -95,7 +166,7 @@ pub fn all() -> Vec<Scenario> {
             }
             Ok(())
         },
-    }]
+    }
 }
 
 pub fn find(name: &str) -> Option<Scenario> {
