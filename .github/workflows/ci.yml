@@ -5,11 +5,19 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to a PR cancels that PR's older, now-stale run. Runs on main
+# always finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
+# The jobs below run in parallel on separate runners, so wall time is the
+# slowest job rather than the sum of every step.
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,8 +28,60 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo run --release -p lc-runner -- run-all
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # `every_scenario_passes` runs every scenario, which the `scenarios`
+      # job already does (sharded, with the same overflow checks and debug
+      # assertions), so skip it here instead of simulating every day twice.
+      - run: cargo test --workspace -- --skip every_scenario_passes
+
+  scenarios:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    env:
+      SHARDS: 2
+      SHARD: ${{ matrix.shard }}
+      # Same checks the test profile has, so scenario runs still catch
+      # integer overflow and debug_assert! failures.
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p lc-runner
+      - name: Scenarios (shard ${{ matrix.shard }} of 2)
+        run: |
+          # Shard i runs scenarios whose position in `list` is i mod SHARDS;
+          # together the shards cover every scenario, like `run-all`.
+          bin=target/release/live-city
+          names=$($bin list | awk -v n="$SHARDS" -v i="$SHARD" '(NR - 1) % n == i { print $1 }')
+          [ -n "$names" ] || { echo "no scenarios in shard $SHARD"; exit 1; }
+          failed=0
+          for name in $names; do
+            start=$(date +%s)
+            if $bin run "$name" > /dev/null; then
+              echo "ok   $name ($(( $(date +%s) - start )) s)"
+            else
+              failed=1
+            fi
+          done
+          exit $failed
+
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: 100k-person day within budget
         run: cargo run --release -p lc-runner -- bench-day 43000 60
       - uses: taiki-e/install-action@v2
