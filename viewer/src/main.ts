@@ -8,6 +8,7 @@ const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "modu
 const send = (m: ToWorker) => worker.postMessage(m);
 
 const play = $<HTMLButtonElement>("play");
+const playMini = $<HTMLButtonElement>("play-mini");
 const trafficBtn = $<HTMLButtonElement>("traffic");
 const showTraffic = $<HTMLInputElement>("show-traffic");
 const status = $("status");
@@ -33,7 +34,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   if (m.type === "error") {
     status.textContent = `Error: ${m.message}`;
     playing = false;
-    play.textContent = "▶ Grow";
+    showPlaying();
     setBusy(false);
     return;
   }
@@ -66,6 +67,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   }
   $("day").textContent = String(m.day);
   $("households").textContent = fmt.format(m.households);
+  $("mini").textContent = `Day ${m.day} · ${fmt.format(m.households)} households`;
   $("people").textContent = fmt.format(m.people);
   $("buildings").textContent = fmt.format(m.buildings.length / 9);
   const bal = m.budget.balance;
@@ -92,16 +94,35 @@ function step() {
   send({ type: "grow", days: 1 });
 }
 
-play.onclick = () => {
-  playing = !playing;
+function showPlaying() {
   play.textContent = playing ? "⏸ Pause" : "▶ Grow";
+  playMini.textContent = playing ? "⏸" : "▶";
+  playMini.setAttribute("aria-label", playing ? "Pause" : "Grow");
+}
+
+play.onclick = playMini.onclick = () => {
+  playing = !playing;
+  showPlaying();
   if (playing && !busy) step();
 };
+
+// Small screens: the city panel and the policies fold away; the bar's
+// buttons open one at a time, and touching the map closes them.
+function openPanel(which?: "hud" | "side") {
+  for (const p of ["hud", "side"] as const) {
+    const open = p === which && !document.body.classList.contains(`open-${p}`);
+    document.body.classList.toggle(`open-${p}`, open);
+    $(`open-${p}`).setAttribute("aria-expanded", String(open));
+  }
+}
+$("open-hud").onclick = () => openPanel("hud");
+$("open-side").onclick = () => openPanel("side");
+$("view").addEventListener("pointerdown", () => openPanel());
 
 trafficBtn.onclick = () => {
   if (busy) return;
   playing = false;
-  play.textContent = "▶ Grow";
+  showPlaying();
   setBusy(true);
   status.textContent = "Planning everyone's day and driving it…";
   send({ type: "traffic" });
@@ -225,7 +246,7 @@ const params = new URLSearchParams(location.search);
 const seed = Number(params.get("seed") ?? 7);
 function newCity(blank: boolean) {
   playing = false;
-  play.textContent = "▶ Grow";
+  showPlaying();
   setBusy(true);
   editor.reset();
   status.textContent = blank

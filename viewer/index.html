@@ -2,12 +2,19 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Live City</title>
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
     <canvas id="view"></canvas>
+    <!-- On small screens the panels fold away behind this bar. -->
+    <div id="topbar">
+      <button id="open-hud" aria-label="City panel" aria-expanded="false">☰ City</button>
+      <span id="mini">Day 0</span>
+      <button id="play-mini" aria-label="Grow">▶</button>
+      <button id="open-side" aria-expanded="false">Policies</button>
+    </div>
     <div id="hud">
       <h1>Live City</h1>
       <div class="buttons">
@@ -79,6 +86,7 @@
           <option value="30">30 min</option>
         </select></label>
         <button id="finish" hidden>Finish line</button>
+        <button id="stop-road" hidden>Stop</button>
         <span id="hint">Pick a tool to start building.</span>
       </div>
     </div>

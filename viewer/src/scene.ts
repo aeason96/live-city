@@ -79,6 +79,12 @@ export class CityScene {
       MIDDLE: THREE.MOUSE.ROTATE,
       RIGHT: THREE.MOUSE.PAN,
     };
+    // Touch: while looking, one finger pans and two pinch to zoom and drag
+    // to turn. While building, one finger taps and two fingers pan and zoom.
+    this.controls.touches = {
+      ONE: building ? null : THREE.TOUCH.PAN,
+      TWO: building ? THREE.TOUCH.DOLLY_PAN : THREE.TOUCH.DOLLY_ROTATE,
+    };
   }
 
   /**
