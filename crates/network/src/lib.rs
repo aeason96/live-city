@@ -56,6 +56,33 @@ impl std::ops::BitOr for Modes {
     }
 }
 
+/// Walking speed used for every walkable edge, metres per second.
+pub const WALK_SPEED_MPS: f32 = 1.4;
+/// Typical urban cycling speed, metres per second (about 16 km/h).
+pub const BIKE_SPEED_MPS: f32 = 4.5;
+
+/// A way of moving over the street network. Each profile has its own
+/// speeds, so one network serves walkers, cyclists and drivers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Profile {
+    Walk,
+    Bike,
+    Car,
+}
+
+impl Profile {
+    pub const ALL: [Profile; 3] = [Profile::Walk, Profile::Bike, Profile::Car];
+
+    /// The edge permission this profile needs.
+    pub fn mode(self) -> Modes {
+        match self {
+            Profile::Walk => Modes::WALK,
+            Profile::Bike => Modes::BIKE,
+            Profile::Car => Modes::CAR,
+        }
+    }
+}
+
 /// Input description of one directed edge, used to build a [`Graph`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeSpec {
@@ -68,13 +95,35 @@ pub struct EdgeSpec {
     pub modes: Modes,
 }
 
-/// A stored edge. Travel time is precomputed in milliseconds so routing uses
-/// integer arithmetic and is fully deterministic.
+/// A stored edge. Travel times are precomputed in integer milliseconds per
+/// profile so routing is fully deterministic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edge {
     pub to: NodeId,
-    pub travel_ms: u32,
+    pub length_m: u32,
+    pub walk_ms: u32,
+    pub bike_ms: u32,
+    /// Free-flow driving time. Congestion is applied on top by `movement`.
+    pub car_ms: u32,
     pub modes: Modes,
+}
+
+impl Edge {
+    /// Travel time for `profile`, or `None` if the profile may not use it.
+    pub fn travel_ms(&self, profile: Profile) -> Option<u32> {
+        if !self.modes.contains(profile.mode()) {
+            return None;
+        }
+        Some(match profile {
+            Profile::Walk => self.walk_ms,
+            Profile::Bike => self.bike_ms,
+            Profile::Car => self.car_ms,
+        })
+    }
+}
+
+fn ms(length_m: f32, speed_mps: f32) -> u32 {
+    ((length_m / speed_mps) * 1000.0).round() as u32
 }
 
 /// Directed graph in CSR form.
@@ -105,7 +154,10 @@ impl Graph {
         let mut edges = vec![
             Edge {
                 to: 0,
-                travel_ms: 0,
+                length_m: 0,
+                walk_ms: 0,
+                bike_ms: 0,
+                car_ms: 0,
                 modes: Modes::empty()
             };
             specs.len()
@@ -114,7 +166,10 @@ impl Graph {
             let slot = &mut cursor[e.from as usize];
             edges[*slot as usize] = Edge {
                 to: e.to,
-                travel_ms: ((e.length_m / e.speed_mps) * 1000.0).round() as u32,
+                length_m: e.length_m.round() as u32,
+                walk_ms: ms(e.length_m, WALK_SPEED_MPS.min(e.speed_mps)),
+                bike_ms: ms(e.length_m, BIKE_SPEED_MPS.min(e.speed_mps)),
+                car_ms: ms(e.length_m, e.speed_mps),
                 modes: e.modes,
             };
             *slot += 1;
@@ -137,9 +192,9 @@ impl Graph {
     }
 }
 
-/// Reference single-source shortest travel times (milliseconds) using only
-/// edges that allow at least one of `modes`. Unreachable nodes are `None`.
-pub fn dijkstra(graph: &Graph, source: NodeId, modes: Modes) -> Vec<Option<u64>> {
+/// Reference single-source shortest travel times (milliseconds) for one
+/// profile. Unreachable nodes are `None`.
+pub fn dijkstra(graph: &Graph, source: NodeId, profile: Profile) -> Vec<Option<u64>> {
     let mut dist: Vec<Option<u64>> = vec![None; graph.node_count()];
     let mut heap = BinaryHeap::new();
     dist[source as usize] = Some(0);
@@ -149,10 +204,10 @@ pub fn dijkstra(graph: &Graph, source: NodeId, modes: Modes) -> Vec<Option<u64>>
             continue;
         }
         for e in graph.out_edges(u) {
-            if !e.modes.intersects(modes) {
+            let Some(w) = e.travel_ms(profile) else {
                 continue;
-            }
-            let nd = d + e.travel_ms as u64;
+            };
+            let nd = d + w as u64;
             let slot = &mut dist[e.to as usize];
             if slot.is_none_or(|old| nd < old) {
                 *slot = Some(nd);
@@ -204,15 +259,33 @@ mod tests {
                 edge(0, 1, 800.0, 1.4, Modes::WALK),
             ],
         );
-        let walk = dijkstra(&g, 0, Modes::WALK);
-        let car = dijkstra(&g, 0, Modes::CAR);
+        let walk = dijkstra(&g, 0, Profile::Walk);
+        let car = dijkstra(&g, 0, Profile::Car);
         assert_eq!(walk[1], Some(571_429));
         assert_eq!(car[1], Some(33_333));
     }
 
     #[test]
+    fn walkers_and_cyclists_keep_their_own_pace() {
+        // A 50 km/h avenue: drivers go 13.9 m/s, walkers 1.4, cyclists 4.5.
+        let g = Graph::from_edges(
+            2,
+            &[edge(
+                0,
+                1,
+                1000.0,
+                13.9,
+                Modes::WALK | Modes::BIKE | Modes::CAR,
+            )],
+        );
+        assert_eq!(dijkstra(&g, 0, Profile::Walk)[1], Some(714_286));
+        assert_eq!(dijkstra(&g, 0, Profile::Bike)[1], Some(222_222));
+        assert_eq!(dijkstra(&g, 0, Profile::Car)[1], Some(71_942));
+    }
+
+    #[test]
     fn unreachable_is_none() {
         let g = Graph::from_edges(3, &[edge(0, 1, 5.0, 1.0, Modes::WALK)]);
-        assert_eq!(dijkstra(&g, 0, Modes::WALK)[2], None);
+        assert_eq!(dijkstra(&g, 0, Profile::Walk)[2], None);
     }
 }

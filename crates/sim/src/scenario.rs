@@ -10,7 +10,10 @@
 //! `cargo run -p lc-runner -- run <name>` runs one and prints its metrics.
 
 use crate::City;
+use lc_agents::{ActivityKind, Opportunities, PopulationSpec, TravelMode};
+use lc_network::synthetic::grid_city;
 use lc_network::{EdgeSpec, Graph, Modes};
+use lc_transit::Vehicle;
 
 /// Named numeric outputs of a scenario run, in insertion order.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -62,7 +65,302 @@ impl Scenario {
 
 /// Every registered scenario.
 pub fn all() -> Vec<Scenario> {
-    vec![Scenario {
+    vec![smoke_tiny_town(), daily_plans(), mode_split(), fare_rise()]
+}
+
+const GRID: u32 = 40;
+
+/// A 4 km x 4 km grid town with a downtown, two tram lines and a bus.
+fn grid_town(seed: u64, households: u32) -> City {
+    let network = grid_city(GRID, GRID, seed);
+    let mut city = City::new(seed, network);
+    let node = |x: u32, y: u32| y * GRID + x;
+    let centrality = |n: u32| {
+        let (x, y) = ((n % GRID) as f32 - 20.0, (n / GRID) as f32 - 20.0);
+        1.0 / (1.0 + (x * x + y * y) / 30.0)
+    };
+    let all: Vec<u32> = (0..GRID * GRID).collect();
+    let spec = PopulationSpec {
+        households,
+        homes: all.iter().map(|&n| (n, 0.5 + centrality(n))).collect(),
+        jobs: all.iter().map(|&n| (n, centrality(n))).collect(),
+        schools: vec![
+            (node(10, 10), 1.0),
+            (node(30, 30), 1.0),
+            (node(10, 30), 1.0),
+            (node(30, 10), 1.0),
+        ],
+    };
+    city.population = lc_agents::generate(&spec, seed);
+    city.opportunities = Opportunities {
+        shop: all
+            .iter()
+            .map(|&n| (n, centrality(n) * centrality(n) + 0.02))
+            .collect(),
+        eat: all.iter().map(|&n| (n, centrality(n))).collect(),
+        leisure: all
+            .iter()
+            .filter(|&&n| n % 7 == 0)
+            .map(|&n| (n, 1.0))
+            .collect(),
+        errand: all.iter().map(|&n| (n, centrality(n))).collect(),
+    };
+    // Tram 1 east-west and Tram 2 north-south through downtown (stop every
+    // 400 m), Bus 10 around a ring.
+    let tt = &mut city.timetable;
+    let min = lc_agents::plan::MINUTE;
+    let ew: Vec<_> = (0..GRID)
+        .step_by(4)
+        .map(|x| tt.add_stop(&format!("EW{x}"), node(x, 20)))
+        .collect();
+    let ns: Vec<_> = (0..GRID)
+        .step_by(4)
+        .map(|y| tt.add_stop(&format!("NS{y}"), node(20, y)))
+        .collect();
+    let runs = vec![min; ew.len() - 1];
+    tt.add_frequency_line(
+        "Tram 1",
+        Vehicle::Tram,
+        &ew,
+        &runs,
+        20_000,
+        6 * min,
+        5 * 60 * min,
+        24 * 60 * min,
+    );
+    tt.add_frequency_line(
+        "Tram 2",
+        Vehicle::Tram,
+        &ns,
+        &runs,
+        20_000,
+        6 * min,
+        5 * 60 * min,
+        24 * 60 * min,
+    );
+    let mut ring = Vec::new();
+    for x in (8..32).step_by(4) {
+        ring.push(node(x, 8));
+    }
+    for y in (8..32).step_by(4) {
+        ring.push(node(32, y));
+    }
+    for x in (12..=32).rev().step_by(4) {
+        ring.push(node(x, 32));
+    }
+    for y in (12..=32).rev().step_by(4) {
+        ring.push(node(8, y));
+    }
+    let ring_stops: Vec<_> = ring
+        .iter()
+        .map(|&n| tt.add_stop(&format!("R{n}"), n))
+        .collect();
+    let ring_runs = vec![2 * min; ring_stops.len() - 1];
+    tt.add_frequency_line(
+        "Bus 10",
+        Vehicle::Bus,
+        &ring_stops,
+        &ring_runs,
+        20_000,
+        10 * min,
+        6 * 60 * min,
+        23 * 60 * min,
+    );
+    city
+}
+
+fn mode_shares(city: &City) -> Metrics {
+    let mut m = Metrics::default();
+    let total = city.trips.len().max(1) as f64;
+    for (mode, key) in [
+        (TravelMode::Walk, "share_walk"),
+        (TravelMode::Bike, "share_bike"),
+        (TravelMode::Car, "share_car"),
+        (TravelMode::Transit, "share_transit"),
+    ] {
+        let n = city.trips.iter().filter(|t| t.mode == mode).count();
+        m.set(key, n as f64 / total);
+    }
+    m.set("trips", city.trips.len() as f64);
+    m.set(
+        "avg_trip_minutes",
+        city.trips
+            .iter()
+            .map(|t| t.expected_ms as f64 / 60_000.0)
+            .sum::<f64>()
+            / total,
+    );
+    // Walk share by trip length class (by walking-time proxy: expected time
+    // for walk trips is not comparable, so use straight-line distance).
+    let dist = |t: &lc_agents::Trip| {
+        let (ax, ay) = ((t.from % GRID) as f64, (t.from / GRID) as f64);
+        let (bx, by) = ((t.to % GRID) as f64, (t.to / GRID) as f64);
+        100.0 * ((ax - bx).abs() + (ay - by).abs())
+    };
+    let walk_share = |lo: f64, hi: f64| {
+        let v: Vec<_> = city
+            .trips
+            .iter()
+            .filter(|t| (lo..hi).contains(&dist(t)))
+            .collect();
+        v.iter().filter(|t| t.mode == TravelMode::Walk).count() as f64 / v.len().max(1) as f64
+    };
+    m.set("walk_share_under_800m", walk_share(0.0, 800.0));
+    m.set("walk_share_over_2km", walk_share(2000.0, f64::INFINITY));
+    // Car-free households must never drive.
+    let drove_without_car = city
+        .trips
+        .iter()
+        .filter(|t| t.mode == TravelMode::Car)
+        .filter(|t| {
+            city.population.hh_cars[city.population.p_household[t.person as usize] as usize] == 0
+        })
+        .count();
+    m.set("car_trips_by_car_free_households", drove_without_car as f64);
+    m
+}
+
+fn mode_split() -> Scenario {
+    Scenario {
+        name: "mode_split_grid_town",
+        description: "3,000 households choose modes: short trips walk, long trips ride, nobody drives a car they lack.",
+        seed: 21,
+        days: 0,
+        build: |seed| {
+            let mut city = grid_town(seed, 3_000);
+            city.plan_trips();
+            city
+        },
+        measure: mode_shares,
+        check: |m| {
+            // Transit only covers two tram lines and a ring bus, so its floor
+            // is lower than the other modes'.
+            for (key, floor) in [("share_walk", 0.05), ("share_bike", 0.03), ("share_car", 0.05), ("share_transit", 0.01)] {
+                if m.get(key).unwrap_or(0.0) < floor {
+                    return Err(format!("{key} is {:.3}; every mode should see some use", m.get(key).unwrap_or(0.0)));
+                }
+            }
+            let short = m.get("walk_share_under_800m").unwrap_or(0.0);
+            let long = m.get("walk_share_over_2km").unwrap_or(1.0);
+            // Long walks happen only for people with no car, no bike and no
+            // stop nearby; they must stay a small minority.
+            if short < 0.5 || long > 0.25 || short < 3.0 * long {
+                return Err(format!("walk share short {short:.2} vs long {long:.2} is unrealistic"));
+            }
+            if m.get("car_trips_by_car_free_households") != Some(0.0) {
+                return Err("car-free households drove".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+fn fare_rise() -> Scenario {
+    Scenario {
+        name: "fare_rise_cuts_transit",
+        description: "Raising the transit fare from 2.00 to 8.00 cuts transit share by over 40%.",
+        seed: 21,
+        days: 0,
+        build: |seed| {
+            let mut city = grid_town(seed, 3_000);
+            city.choice.transit_fare = 8.0;
+            city.plan_trips();
+            city
+        },
+        measure: |city| {
+            let after = mode_shares(city);
+            let mut baseline = grid_town(city.seed, 3_000);
+            baseline.plan_trips();
+            let before = mode_shares(&baseline);
+            let mut m = Metrics::default();
+            m.set("transit_before", before.get("share_transit").unwrap_or(0.0));
+            m.set("transit_after", after.get("share_transit").unwrap_or(0.0));
+            m.set("car_before", before.get("share_car").unwrap_or(0.0));
+            m.set("car_after", after.get("share_car").unwrap_or(0.0));
+            m
+        },
+        check: |m| {
+            let (tb, ta) = (
+                m.get("transit_before").unwrap(),
+                m.get("transit_after").unwrap(),
+            );
+            // A fourfold fare rise should cut ridership sharply (observed
+            // fare elasticities are around -0.3 to -0.6 for smaller rises).
+            if ta >= tb * 0.6 {
+                return Err(format!("transit share barely moved: {tb:.3} -> {ta:.3}"));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn daily_plans() -> Scenario {
+    Scenario {
+        name: "daily_plans_grid_town",
+        description:
+            "5,000 households plan a day: trip rates and morning peak match travel surveys.",
+        seed: 11,
+        days: 0,
+        build: |seed| {
+            let network = grid_city(30, 30, seed);
+            let mut city = City::new(seed, network);
+            // Homes everywhere, jobs concentrated in a central district.
+            let spec = PopulationSpec {
+                households: 5_000,
+                homes: (0..900).map(|n| (n, 1.0)).collect(),
+                jobs: (0..900)
+                    .map(|n| {
+                        let (x, y) = ((n % 30) as f32 - 15.0, (n / 30) as f32 - 15.0);
+                        (n, 1.0 / (1.0 + (x * x + y * y) / 20.0))
+                    })
+                    .collect(),
+                schools: vec![(5 * 30 + 5, 1.0), (24 * 30 + 24, 1.0), (15 * 30 + 15, 1.0)],
+            };
+            city.population = lc_agents::generate(&spec, seed);
+            city
+        },
+        measure: |city| {
+            let pop = &city.population;
+            let trips: usize = pop.p_plan.iter().map(|p| p.trips()).sum();
+            let mut commutes = 0;
+            let mut peak = 0;
+            for plan in &pop.p_plan {
+                if let Some(a) = plan.activities.get(1) {
+                    if a.kind == ActivityKind::Work {
+                        commutes += 1;
+                        let hour = a.start / lc_agents::plan::HOUR;
+                        if (7..9).contains(&hour) {
+                            peak += 1;
+                        }
+                    }
+                }
+            }
+            let mut m = Metrics::default();
+            m.set("persons", pop.person_count() as f64);
+            m.set("trips_per_person", trips as f64 / pop.person_count() as f64);
+            m.set(
+                "commute_share_departing_7_to_9",
+                peak as f64 / commutes as f64,
+            );
+            m
+        },
+        check: |m| {
+            let rate = m.get("trips_per_person").unwrap_or(0.0);
+            // Travel surveys: roughly 2.5 to 4 trips per person per day.
+            if !(2.5..4.0).contains(&rate) {
+                return Err(format!("trips per person {rate:.2} outside 2.5..4.0"));
+            }
+            let peak = m.get("commute_share_departing_7_to_9").unwrap_or(0.0);
+            if peak < 0.5 {
+                return Err(format!("only {peak:.2} of commutes start 07:00-09:00"));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn smoke_tiny_town() -> Scenario {
+    Scenario {
         name: "smoke_tiny_town",
         description: "A four-node town runs one day; clock and network are intact.",
         seed: 1,
@@ -95,7 +393,7 @@ pub fn all() -> Vec<Scenario> {
             }
             Ok(())
         },
-    }]
+    }
 }
 
 pub fn find(name: &str) -> Option<Scenario> {
