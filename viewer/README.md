@@ -3,6 +3,10 @@
 Browser 3D viewer (TypeScript + Three.js) over the Rust core compiled to
 WebAssembly. See `docs/design.md`, milestone 4.
 
+Playable online at https://aeason96.github.io/live-city/ . The `Pages`
+workflow (`.github/workflows/pages.yml`) rebuilds and redeploys it on every
+push to `main`.
+
 ## WebAssembly bindings
 
 `crates/wasm` exposes a `Sim` class: a sandbox town that the viewer can grow
