@@ -8,7 +8,7 @@
 use lc_land::parcels::USES;
 use lc_network::Modes;
 use lc_sim::scenario::sandbox_town;
-use lc_sim::City;
+use lc_sim::{City, StreetKind};
 use lc_transit::Vehicle;
 use wasm_bindgen::prelude::*;
 
@@ -24,6 +24,7 @@ pub const STREET_CAR_FREE: u32 = 0;
 pub const STREET_LOCAL: u32 = 1;
 pub const STREET_AVENUE: u32 = 2;
 pub const STREET_EXPRESSWAY: u32 = 3;
+pub const STREET_REMOVED: u32 = 4;
 
 /// A running city, owned by the viewer.
 #[wasm_bindgen]
@@ -86,7 +87,9 @@ impl Sim {
                 if a >= e.to {
                     continue;
                 }
-                let kind = if !e.modes.contains(Modes::CAR) {
+                let kind = if e.modes == Modes::empty() {
+                    STREET_REMOVED
+                } else if !e.modes.contains(Modes::CAR) {
                     STREET_CAR_FREE
                 } else if !e.modes.contains(Modes::WALK) {
                     STREET_EXPRESSWAY
@@ -230,6 +233,39 @@ impl Sim {
         )
     }
 
+    /// Rebuilds the street between nodes `a` and `b` (both directions) as
+    /// `kind`, one of the `STREET_*` constants. Returns false if no street
+    /// joins them or the kind is unknown. Call [`Sim::streets`] again after.
+    pub fn set_street(&mut self, a: u32, b: u32, kind: u32) -> bool {
+        let kind = match kind {
+            STREET_CAR_FREE => StreetKind::CarFree,
+            STREET_LOCAL => StreetKind::Local,
+            STREET_AVENUE => StreetKind::Avenue,
+            STREET_EXPRESSWAY => StreetKind::Expressway,
+            STREET_REMOVED => StreetKind::Removed,
+            _ => return false,
+        };
+        self.city.set_street(a, b, kind)
+    }
+
+    /// Current policy levers as JSON, keyed like [`Sim::set_policy`].
+    pub fn policies_json(&self) -> String {
+        let p = &self.city.policies;
+        format!(
+            "{{\"transit_fare\":{},\"parking_price\":{},\"fuel_tax_per_hour\":{},\"max_floors\":{},\"max_far\":{},\"max_lot_coverage\":{},\"parking_per_home\":{},\"parking_per_100m2_commercial\":{},\"building_tax_rate\":{},\"land_tax_rate\":{}}}",
+            p.transit_fare,
+            p.parking_price,
+            p.fuel_tax_per_hour,
+            p.max_floors,
+            p.max_far,
+            p.max_lot_coverage,
+            p.parking_per_home,
+            p.parking_per_100m2_commercial,
+            p.building_tax_rate,
+            p.land_tax_rate
+        )
+    }
+
     /// Sets a policy lever by name. Returns false for an unknown name.
     /// Names match the fields of `lc_economy::Policies`.
     pub fn set_policy(&mut self, name: &str, value: f64) -> bool {
@@ -368,6 +404,33 @@ mod tests {
         assert!(sim.set_policy("transit_fare", 3.5));
         assert_eq!(sim.city.policies.transit_fare, 3.5);
         assert!(!sim.set_policy("zoning", 1.0));
+    }
+
+    #[test]
+    fn street_tool_rebuilds_streets() {
+        let mut sim = Sim::new(3);
+        let find = |sim: &Sim, a: u32, b: u32| {
+            sim.streets()
+                .chunks(STREET_STRIDE)
+                .find(|s| (s[0], s[1]) == (a.min(b), a.max(b)))
+                .map(|s| s[2])
+        };
+        let (a, b) = (5 * 40 + 20, 6 * 40 + 20);
+        assert_eq!(find(&sim, a, b), Some(STREET_AVENUE));
+        assert!(sim.set_street(b, a, STREET_REMOVED));
+        assert_eq!(find(&sim, a, b), Some(STREET_REMOVED));
+        assert!(sim.set_street(a, b, STREET_CAR_FREE));
+        assert_eq!(find(&sim, a, b), Some(STREET_CAR_FREE));
+        assert!(!sim.set_street(a, b, 99));
+        assert!(!sim.set_street(0, 1599, STREET_LOCAL));
+    }
+
+    #[test]
+    fn policies_round_trip_through_json() {
+        let mut sim = Sim::new(1);
+        sim.set_policy("max_floors", 12.0);
+        let json = sim.policies_json();
+        assert!(json.contains("\"max_floors\":12") && json.contains("\"transit_fare\":2"));
     }
 
     #[test]

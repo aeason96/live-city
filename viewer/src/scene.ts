@@ -7,9 +7,9 @@ import type { Line } from "./protocol";
 const STRIDE = 9; // floats per building record
 const STOREY_M = 3.2;
 
-// Street kinds from crates/wasm: car-free, local, avenue, expressway.
-const STREET_WIDTH = [4, 8, 14, 20];
-const STREET_COLOR = [0xd9cfb8, 0x8a8f94, 0x6c7176, 0x4f5459].map((c) => new THREE.Color(c));
+// Street kinds from crates/wasm: car-free, local, avenue, expressway, removed.
+const STREET_WIDTH = [4, 8, 14, 20, 0];
+const STREET_COLOR = [0xd9cfb8, 0x8a8f94, 0x6c7176, 0x4f5459, 0xa9bf8f].map((c) => new THREE.Color(c));
 
 // Housing, retail, office, workshop, civic.
 const USE_COLOR = [0xe8d2a6, 0xe07a4f, 0x6f8fc9, 0x9a8f80, 0x7fb07a].map((c) => new THREE.Color(c));
@@ -26,6 +26,9 @@ export class CityScene {
   readonly camera: THREE.PerspectiveCamera;
   readonly controls: MapControls;
   private centre = new THREE.Vector2();
+  private positions?: Float32Array;
+  private volume?: Uint32Array;
+  private ground?: THREE.Mesh;
   private streets?: THREE.Mesh;
   private streetRecords?: Uint32Array;
   private buildings?: THREE.InstancedMesh;
@@ -95,18 +98,9 @@ export class CityScene {
     ground.receiveShadow = true;
     this.scene.add(ground);
 
-    this.streetRecords = streets;
-    this.streets = new THREE.Mesh(
-      ribbons(streets.length / 4, (i) => {
-        const [ax, az] = pos(streets[4 * i]);
-        const [bx, bz] = pos(streets[4 * i + 1]);
-        return { ax, az, bx, bz, width: STREET_WIDTH[streets[4 * i + 2]], y: 0.2 };
-      }),
-      new THREE.MeshLambertMaterial({ vertexColors: true }),
-    );
-    this.streets.receiveShadow = true;
-    this.scene.add(this.streets);
-    this.colorStreets();
+    this.ground = ground;
+    this.positions = positions;
+    this.setStreets(streets);
 
     // Each frequency line is one route per direction: draw each name once.
     const seen = new Set<string>();
@@ -132,8 +126,60 @@ export class CityScene {
     }
   }
 
+  /** Rebuilds the street surface, e.g. after a street was changed. */
+  setStreets(streets: Uint32Array) {
+    const positions = this.positions!;
+    const pos = (n: number) => toScene(positions[2 * n], positions[2 * n + 1], this.centre);
+    if (this.streets) {
+      this.scene.remove(this.streets);
+      this.streets.geometry.dispose();
+    }
+    this.streetRecords = streets;
+    this.streets = new THREE.Mesh(
+      ribbons(streets.length / 4, (i) => {
+        const [ax, az] = pos(streets[4 * i]);
+        const [bx, bz] = pos(streets[4 * i + 1]);
+        return { ax, az, bx, bz, width: STREET_WIDTH[streets[4 * i + 2]], y: 0.2 };
+      }),
+      new THREE.MeshLambertMaterial({ vertexColors: true }),
+    );
+    this.streets.receiveShadow = true;
+    this.scene.add(this.streets);
+    this.colorStreets(this.volume);
+  }
+
+  /**
+   * The street segment nearest a screen point, if one is within 40 m:
+   * `[a, b]` node ids as listed in the street records.
+   */
+  pickStreet(clientX: number, clientY: number): [number, number] | undefined {
+    const recs = this.streetRecords;
+    const positions = this.positions;
+    if (!recs || !positions || !this.ground) return undefined;
+    const ndc = new THREE.Vector2((clientX / window.innerWidth) * 2 - 1, -(clientY / window.innerHeight) * 2 + 1);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(ndc, this.camera);
+    const hit = ray.intersectObject(this.ground)[0];
+    if (!hit) return undefined;
+    // Back to simulation metres.
+    const px = hit.point.x + this.centre.x;
+    const py = -hit.point.z + this.centre.y;
+    let best: [number, number] | undefined;
+    let bestD = 40;
+    for (let i = 0; i < recs.length; i += 4) {
+      const [a, b] = [recs[i], recs[i + 1]];
+      const d = distToSegment(px, py, positions[2 * a], positions[2 * a + 1], positions[2 * b], positions[2 * b + 1]);
+      if (d < bestD) {
+        bestD = d;
+        best = [a, b];
+      }
+    }
+    return best;
+  }
+
   /** Colours streets by kind, or by daily car volume when given. */
   colorStreets(volume?: Uint32Array) {
+    this.volume = volume;
     const recs = this.streetRecords;
     if (!this.streets || !recs) return;
     const colors = this.streets.geometry.getAttribute("color") as THREE.BufferAttribute;
@@ -213,6 +259,12 @@ function dominantUseColor(rec: Float32Array, offset: number, out: THREE.Color): 
   out.set(0, 0, 0);
   for (let u = 0; u < 5; u++) out.add(USE_COLOR[u].clone().multiplyScalar(rec[offset + u] / Math.max(total, 1)));
   return out.lerp(USE_COLOR[best], 0.5);
+}
+
+function distToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const [dx, dy] = [bx - ax, by - ay];
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
 const TRANSIT_COLOR = [0x2e86c1, 0xc0392b, 0x8e44ad, 0x2c3e50];
