@@ -193,6 +193,46 @@ impl Timetable {
         let b = self.add_route(name, vehicle, rev_stops, bwd_trips);
         (a, b)
     }
+
+    /// Every vehicle in service at time `t`, by its schedule: the route,
+    /// the index `i` of the stop it last served, and how far it is towards
+    /// stop `i + 1` (0 while dwelling at stop `i`).
+    pub fn vehicles_at(&self, t: Time) -> Vec<VehicleAt> {
+        let mut out = Vec::new();
+        for (r, route) in self.routes.iter().enumerate() {
+            for trip in &route.trips {
+                let (start, end) = (trip[0].0, trip[trip.len() - 1].0);
+                if t < start || t >= end {
+                    continue;
+                }
+                // Last stop the vehicle has arrived at.
+                let i = trip.partition_point(|&(arrive, _)| arrive <= t) - 1;
+                let (_, depart) = trip[i];
+                let fraction = if t < depart {
+                    0.0
+                } else {
+                    let next = trip[i + 1].0;
+                    (t - depart) as f32 / (next - depart).max(1) as f32
+                };
+                out.push(VehicleAt {
+                    route: r as RouteId,
+                    stop_index: i as u32,
+                    fraction,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// A transit vehicle's scheduled position, from [`Timetable::vehicles_at`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VehicleAt {
+    pub route: RouteId,
+    /// Index into the route's stops of the stop last served.
+    pub stop_index: u32,
+    /// Share of the way to the next stop, 0..1.
+    pub fraction: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -460,6 +500,38 @@ mod tests {
     use lc_network::rng::Rng;
 
     const MIN: Time = 60_000;
+
+    #[test]
+    fn vehicles_follow_their_schedule() {
+        let mut tt = Timetable::default();
+        let stops: Vec<StopId> = (0..3).map(|i| tt.add_stop(&format!("S{i}"), i)).collect();
+        // Leaves every 10 min from 06:00 to 06:20, 4 min per hop, 1 min dwell.
+        tt.add_frequency_line(
+            "L",
+            Vehicle::Tram,
+            &stops,
+            &[4 * MIN, 4 * MIN],
+            MIN,
+            10 * MIN,
+            360 * MIN,
+            380 * MIN,
+        );
+        assert!(tt.vehicles_at(359 * MIN).is_empty());
+        // 06:02: one vehicle each way, halfway along the first hop.
+        let v = tt.vehicles_at(362 * MIN);
+        assert_eq!(v.len(), 2);
+        for x in &v {
+            assert_eq!(x.stop_index, 0);
+            assert!((x.fraction - 0.5).abs() < 1e-6);
+        }
+        // 06:04:30: dwelling at the middle stop.
+        let v = tt.vehicles_at(364 * MIN + 30_000);
+        assert!(v.iter().all(|x| x.stop_index == 1 && x.fraction == 0.0));
+        // 06:09 (arrives at the end at 06:09): out of service; none yet for 06:10.
+        assert!(tt.vehicles_at(369 * MIN).is_empty());
+        // 06:25: the 06:20 trips are under way; the 06:10 ones have finished.
+        assert_eq!(tt.vehicles_at(385 * MIN).len(), 2);
+    }
 
     /// Two crossing lines plus a transfer walk.
     fn cross_town() -> (Timetable, [StopId; 6]) {

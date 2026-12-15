@@ -30,6 +30,12 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     setBusy(false);
     return;
   }
+  if (m.type === "movers") {
+    view.setMovers(m.cars, m.transit);
+    $("movers").textContent = `${fmt.format(m.cars.length / 4)} cars`;
+    moversPending = false;
+    return;
+  }
   if (m.type === "static") {
     view.setStatic(m.positions, m.streets, m.lines);
     return;
@@ -48,6 +54,8 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     status.textContent = `Traffic day: ${fmt.format(s.trips)} trips, ${fmt.format(s.car_trips)} by car, ${s.mean_car_minutes.toFixed(1)} min average drive (${(m.ms / 1000).toFixed(1)} s)`;
     showTraffic.checked = true;
     view.colorStreets(volume);
+    replayBox.disabled = false;
+    requestMovers();
   } else {
     status.textContent = `Day ${m.day} simulated in ${(m.ms / 1000).toFixed(1)} s`;
   }
@@ -75,6 +83,53 @@ trafficBtn.onclick = () => {
   send({ type: "traffic" });
 };
 
+// Replay of the last traffic day: a clock in simulated seconds since midnight.
+const replayBox = $<HTMLFieldSetElement>("replay");
+const replayPlay = $<HTMLButtonElement>("replay-play");
+const slider = $<HTMLInputElement>("time");
+const speed = $<HTMLSelectElement>("speed");
+let clock = 5 * 3600;
+let replaying = false;
+let moversPending = false;
+let lastFrame = performance.now();
+
+function showClock() {
+  const h = Math.floor(clock / 3600);
+  const min = Math.floor((clock % 3600) / 60);
+  $("clock").textContent = `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+  slider.value = String(Math.floor(clock));
+}
+
+function requestMovers() {
+  if (moversPending || busy) return;
+  moversPending = true;
+  send({ type: "movers", t: clock * 1000 });
+}
+
+replayPlay.onclick = () => {
+  replaying = !replaying;
+  replayPlay.textContent = replaying ? "⏸" : "▶";
+  lastFrame = performance.now();
+};
+slider.oninput = () => {
+  clock = Number(slider.value);
+  showClock();
+  requestMovers();
+};
+
+function tick(now: number) {
+  const dt = (now - lastFrame) / 1000;
+  lastFrame = now;
+  if (replaying) {
+    clock = (clock + dt * Number(speed.value)) % 86400;
+    showClock();
+    requestMovers();
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+showClock();
+
 showTraffic.onchange = () => view.colorStreets(showTraffic.checked ? volume : undefined);
 
 const seed = Number(new URLSearchParams(location.search).get("seed") ?? 7);
@@ -86,5 +141,10 @@ send({ type: "init", seed });
     send({ type: "grow", days });
   },
   traffic: () => trafficBtn.click(),
+  at: (hours: number) => {
+    clock = hours * 3600;
+    showClock();
+    requestMovers();
+  },
   view,
 };

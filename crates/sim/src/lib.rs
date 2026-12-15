@@ -55,6 +55,10 @@ pub struct City {
     pub days_learned: u32,
     /// Results of the most recent simulated day.
     pub last_day: Option<DayStats>,
+    /// When true, traffic days keep every car's link exit times in
+    /// [`City::last_drive`] so a viewer can replay the day.
+    pub record_drives: bool,
+    pub last_drive: Option<RecordedDrive>,
     /// Walking and cycling routers do not depend on congestion, so they are
     /// reused across days until the network or timetable changes.
     static_routers: Option<StaticRouters>,
@@ -70,6 +74,28 @@ struct StaticRouters {
 impl std::fmt::Debug for StaticRouters {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "StaticRouters({:x})", self.fingerprint)
+    }
+}
+
+/// Every car journey of the last traffic day with its link exit times.
+#[derive(Clone, Debug)]
+pub struct RecordedDrive {
+    pub journeys: Vec<CarJourney>,
+    pub trace: lc_movement::Trace,
+    pub links: Links,
+}
+
+impl RecordedDrive {
+    /// Every car on the road at time `t` (ms since midnight of that day):
+    /// the link it is on and how far along it, 0..1.
+    pub fn cars_at(&self, t: lc_movement::Time) -> Vec<(u32, f32)> {
+        self.journeys
+            .iter()
+            .enumerate()
+            .filter_map(|(j, journey)| {
+                lc_movement::car_position(&self.links, journey, self.trace.exits(j), t)
+            })
+            .collect()
     }
 }
 
@@ -121,6 +147,8 @@ impl City {
             car_weights: Vec::new(),
             days_learned: 0,
             last_day: None,
+            record_drives: false,
+            last_drive: None,
             static_routers: None,
         }
     }
@@ -598,7 +626,7 @@ impl City {
     pub fn drive_and_learn(&mut self, journeys: &[(usize, CarJourney)]) -> &DayStats {
         let links = Links::from_graph(&self.network);
         let list: Vec<CarJourney> = journeys.iter().map(|j| j.1.clone()).collect();
-        let result = lc_movement::simulate_day(&links, &list);
+        let mut result = lc_movement::simulate_day_traced(&links, &list, self.record_drives);
 
         let n = list.len().max(1) as f64;
         let actual: f64 = result.travel_ms.iter().map(|&t| t as f64).sum::<f64>() / n / 60_000.0;
@@ -622,6 +650,11 @@ impl City {
             *w = ((1.0 - a) * *w as f64 + a * seen as f64).round() as u32;
         }
 
+        self.last_drive = result.trace.take().map(|trace| RecordedDrive {
+            journeys: list.clone(),
+            trace,
+            links: links.clone(),
+        });
         self.last_day = Some(DayStats {
             day: self.day(),
             car_trips: list.len(),

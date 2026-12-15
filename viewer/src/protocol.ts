@@ -4,7 +4,8 @@ export type ToWorker =
   | { type: "init"; seed: number }
   | { type: "grow"; days: number }
   | { type: "traffic" }
-  | { type: "policy"; name: string; value: number };
+  | { type: "policy"; name: string; value: number }
+  | { type: "movers"; t: number };
 
 export interface Line {
   name: string;
@@ -47,5 +48,13 @@ export type FromWorker =
       traffic?: { stats: TrafficStats; volume: Uint32Array };
       /** Wall time the step took, for the status line. */
       ms: number;
+    }
+  | {
+      type: "movers";
+      t: number;
+      /** 4 floats per car: x, y, dir_x, dir_y. */
+      cars: Float32Array;
+      /** 5 floats per vehicle: x, y, dir_x, dir_y, kind (0 bus, 1 tram, 2 metro, 3 rail). */
+      transit: Float32Array;
     }
   | { type: "error"; message: string };

@@ -29,6 +29,8 @@ export class CityScene {
   private streets?: THREE.Mesh;
   private streetRecords?: Uint32Array;
   private buildings?: THREE.InstancedMesh;
+  private cars = movers(20000, [14, 5, 6], 0xf4f1ea);
+  private transit = movers(400, [34, 6, 7], 0xffffff);
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
@@ -56,6 +58,8 @@ export class CityScene {
     s.right = s.top = 2600;
     s.far = 8000;
     this.scene.add(sun);
+
+    this.scene.add(this.cars, this.transit);
 
     window.addEventListener("resize", () => this.resize());
     this.resize();
@@ -153,6 +157,16 @@ export class CityScene {
     colors.needsUpdate = true;
   }
 
+  /**
+   * Places cars (4 floats each) and transit vehicles (5 floats each) from
+   * the simulation. Vehicles keep right: each is drawn offset from the
+   * street centre line to the right of its direction of travel.
+   */
+  setMovers(cars: Float32Array, transit: Float32Array) {
+    placeMovers(this.cars, cars, 4, 5, this.centre);
+    placeMovers(this.transit, transit, 5, 3, this.centre, (rec, c) => c.set(TRANSIT_COLOR[rec] ?? 0xffffff));
+  }
+
   /** Replaces all buildings with the given records. */
   setBuildings(records: Float32Array) {
     const count = records.length / STRIDE;
@@ -199,6 +213,53 @@ function dominantUseColor(rec: Float32Array, offset: number, out: THREE.Color): 
   out.set(0, 0, 0);
   for (let u = 0; u < 5; u++) out.add(USE_COLOR[u].clone().multiplyScalar(rec[offset + u] / Math.max(total, 1)));
   return out.lerp(USE_COLOR[best], 0.5);
+}
+
+const TRANSIT_COLOR = [0x2e86c1, 0xc0392b, 0x8e44ad, 0x2c3e50];
+
+/** An instanced box for vehicles, drawn exaggerated so they show at city scale. */
+function movers(capacity: number, [length, width, height]: number[], color: number): THREE.InstancedMesh {
+  const geo = new THREE.BoxGeometry(length, height, width).translate(0, height / 2 + 0.5, 0);
+  const mesh = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ color }), capacity);
+  mesh.count = 0;
+  mesh.frustumCulled = false;
+  mesh.setColorAt(0, new THREE.Color(color));
+  return mesh;
+}
+
+const _m = new THREE.Matrix4();
+const _q = new THREE.Quaternion();
+const _p = new THREE.Vector3();
+const _s = new THREE.Vector3(1, 1, 1);
+const _up = new THREE.Vector3(0, 1, 0);
+const _c = new THREE.Color();
+
+function placeMovers(
+  mesh: THREE.InstancedMesh,
+  recs: Float32Array,
+  stride: number,
+  keepRightM: number,
+  centre: THREE.Vector2,
+  colorOf?: (kind: number, out: THREE.Color) => void,
+) {
+  const count = Math.min(recs.length / stride, mesh.instanceMatrix.count);
+  for (let i = 0; i < count; i++) {
+    const r = i * stride;
+    const [dx, dy] = [recs[r + 2], recs[r + 3]];
+    // Right of travel in simulation coordinates (y north) is (dy, -dx).
+    const [x, z] = toScene(recs[r] + dy * keepRightM, recs[r + 1] - dx * keepRightM, centre);
+    _p.set(x, 0, z);
+    // Box length runs along scene x; scene z is minus simulation y.
+    _q.setFromAxisAngle(_up, Math.atan2(dy, dx));
+    mesh.setMatrixAt(i, _m.compose(_p, _q, _s));
+    if (colorOf) {
+      colorOf(recs[r + 4], _c);
+      mesh.setColorAt(i, _c);
+    }
+  }
+  mesh.count = count;
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
 }
 
 interface Segment {

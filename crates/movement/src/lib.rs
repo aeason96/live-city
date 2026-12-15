@@ -92,6 +92,62 @@ pub struct DayResult {
     pub link_volume: Vec<u32>,
     /// Highest hourly flow out of each link.
     pub link_peak_hour_volume: Vec<u32>,
+    /// When each car left each link, if tracing was asked for.
+    pub trace: Option<Trace>,
+}
+
+/// When every car left every link of its journey: enough to place any car
+/// at any moment of the day for display or analysis.
+#[derive(Clone, Debug, Default)]
+pub struct Trace {
+    /// `exits[offsets[j] + step]` = time journey `j` left its `step`-th link.
+    offsets: Vec<u32>,
+    exits: Vec<Time>,
+}
+
+impl Trace {
+    fn new(journeys: &[CarJourney]) -> Trace {
+        let mut offsets = Vec::with_capacity(journeys.len() + 1);
+        let mut total = 0u32;
+        offsets.push(0);
+        for j in journeys {
+            total += j.links.len() as u32;
+            offsets.push(total);
+        }
+        Trace {
+            offsets,
+            exits: vec![0; total as usize],
+        }
+    }
+
+    /// Exit time from each link of journey `j`, in order.
+    pub fn exits(&self, j: usize) -> &[Time] {
+        &self.exits[self.offsets[j] as usize..self.offsets[j + 1] as usize]
+    }
+}
+
+/// Where a car is at time `t`: the link it is on and how far along it,
+/// from 0 (just entered) to 1 (at the end, possibly queueing). `None`
+/// before departure and after arrival. `exits` comes from [`Trace::exits`].
+pub fn car_position(
+    links: &Links,
+    journey: &CarJourney,
+    exits: &[Time],
+    t: Time,
+) -> Option<(LinkId, f32)> {
+    let last = *exits.last()?;
+    if t < journey.depart || t >= last {
+        return None;
+    }
+    let step = exits.partition_point(|&e| e <= t);
+    let entered = if step == 0 {
+        journey.depart
+    } else {
+        exits[step - 1]
+    };
+    let link = journey.links[step];
+    let free = links.free_ms[link as usize].max(1) as f32;
+    Some((link, ((t - entered) as f32 / free).min(1.0)))
 }
 
 #[derive(Clone, Copy)]
@@ -104,6 +160,13 @@ struct Car {
 
 /// Simulates one day of car journeys through the queue network.
 pub fn simulate_day(links: &Links, journeys: &[CarJourney]) -> DayResult {
+    simulate_day_traced(links, journeys, false)
+}
+
+/// Like [`simulate_day`], and with `trace` also records when every car left
+/// every link (see [`DayResult::trace`]).
+pub fn simulate_day_traced(links: &Links, journeys: &[CarJourney], trace: bool) -> DayResult {
+    let mut tracer = trace.then(|| Trace::new(journeys));
     let n_links = links.free_ms.len();
     let mut queues: Vec<VecDeque<Car>> = vec![VecDeque::new(); n_links];
     let mut occupancy = vec![0u32; n_links];
@@ -130,6 +193,7 @@ pub fn simulate_day(links: &Links, journeys: &[CarJourney]) -> DayResult {
             link_mean_ms: links.free_ms.clone(),
             link_volume: volume,
             link_peak_hour_volume: vec![0; n_links],
+            trace: tracer,
         };
     };
     let mut now = journeys[first as usize].depart / TICK_MS * TICK_MS;
@@ -205,6 +269,9 @@ pub fn simulate_day(links: &Links, journeys: &[CarJourney]) -> DayResult {
                 credit[l] -= 1.0;
                 time_sum[l] += exit - car.entered;
                 volume[l] += 1;
+                if let Some(tr) = tracer.as_mut() {
+                    tr.exits[(tr.offsets[car.journey as usize] + car.step) as usize] = exit;
+                }
                 hour_volume[l][((now / 3_600_000) as usize).min(47)] += 1;
                 if last {
                     let j = car.journey as usize;
@@ -257,6 +324,7 @@ pub fn simulate_day(links: &Links, journeys: &[CarJourney]) -> DayResult {
             .iter()
             .map(|h| *h.iter().max().unwrap())
             .collect(),
+        trace: tracer,
     }
 }
 
@@ -299,6 +367,42 @@ mod tests {
             r.travel_ms[0] >= free && r.travel_ms[0] <= free + 2 * TICK_MS,
             "{r:?}"
         );
+    }
+
+    #[test]
+    fn trace_places_cars_consistently() {
+        let (g, links) = chain();
+        let js: Vec<_> = (0..300)
+            .map(|i| journey(&g, 8 * 3_600_000 + i * 1_000))
+            .collect();
+        let plain = simulate_day(&links, &js);
+        let r = simulate_day_traced(&links, &js, true);
+        assert!(plain.trace.is_none());
+        // Tracing must not change the outcome.
+        assert_eq!(plain.travel_ms, r.travel_ms);
+        let trace = r.trace.unwrap();
+        for (j, journey) in js.iter().enumerate() {
+            let exits = trace.exits(j);
+            assert_eq!(exits.len(), 2);
+            assert!(exits[0] >= journey.depart && exits[0] <= exits[1]);
+            assert_eq!(exits[1] - journey.depart, r.travel_ms[j]);
+            assert_eq!(
+                car_position(&links, journey, exits, journey.depart - 1),
+                None
+            );
+            assert_eq!(car_position(&links, journey, exits, exits[1]), None);
+            // Progress never goes backwards along the journey.
+            let mut last = (0usize, 0f32);
+            let mut t = journey.depart;
+            while t < exits[1] {
+                let (link, frac) = car_position(&links, journey, exits, t).unwrap();
+                let step = journey.links.iter().position(|&l| l == link).unwrap();
+                assert!((0.0..=1.0).contains(&frac));
+                assert!((step, frac) >= last, "car {j} went backwards at {t}");
+                last = (step, frac);
+                t += 5_000;
+            }
+        }
     }
 
     #[test]

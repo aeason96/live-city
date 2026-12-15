@@ -55,6 +55,13 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
       case "traffic":
         sendState(start, true);
         break;
+      case "movers": {
+        if (!sim) break;
+        const cars = sim.cars_at(m.t);
+        const transit = sim.transit_at(m.t);
+        post({ type: "movers", t: m.t, cars, transit }, [cars.buffer, transit.buffer]);
+        break;
+      }
       case "policy":
         if (!sim?.set_policy(m.name, m.value)) throw new Error(`unknown policy ${m.name}`);
         sendState(start, false);
