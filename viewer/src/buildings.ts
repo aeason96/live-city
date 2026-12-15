@@ -12,9 +12,11 @@ import { MeshBuilder, hash01, pick, type V3 } from "./mesh";
 
 /**
  * Floats per building record: lot front edge x0, y0, x1, y1 (metres), lot
- * depth, footprint m², floors, then floor m² per use.
+ * depth, footprint m², floors, floor m² per use (5), and the day it went up.
  */
-export const STRIDE = 12;
+export const STRIDE = 13;
+/** Index of the day a building went up, within its record. */
+export const BUILT_DAY = 12;
 const STOREY_M = 3.2;
 const SHOP_STOREY_M = 4.2;
 
@@ -313,6 +315,121 @@ function roofUnits(b: MeshBuilder, f: Frame, w: number, d: number, y: number, t:
     const v = s + 1 + hash01(t, k, 3) * Math.max(0, d - 2 * s - 2);
     f.box(b, u - s, v - s, u + s, v + s, y, y + 1.2 + hash01(t, k, 4), ROOF_UNIT);
   }
+}
+
+const SCAFFOLD = new THREE.Color(0xb8bec4);
+const NETTING = new THREE.Color(0x6f9a7a);
+const CRANE = new THREE.Color(0xe0a91c);
+const DIRT = new THREE.Color(0x9a8166);
+const SLAB = new THREE.Color(0x8d8f91);
+
+/**
+ * A building going up: the finished building (cut off at `cut` as it
+ * rises), scaffolding around it, a bare site under it and, on taller
+ * buildings, a tower crane. Heights are scene y.
+ */
+export class Site {
+  readonly group = new THREE.Group();
+  /** Keeps what is below the plane's height: the building built so far. */
+  private plane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+  private scaffold: THREE.Mesh;
+  private slab: THREE.Mesh;
+  private extras: THREE.Object3D[];
+  private materials: THREE.Material[] = [];
+  readonly base: number;
+  readonly top: number;
+
+  constructor(record: Float32Array, toScene: (x: number, y: number) => [number, number], ground: (x: number, y: number) => number) {
+    const building = buildBuildings(record, toScene, ground);
+    for (const m of building.children as THREE.Mesh[]) {
+      const mat = (m.material as THREE.Material).clone();
+      mat.clippingPlanes = [this.plane];
+      mat.clipShadows = true;
+      m.material = mat;
+      this.materials.push(mat);
+    }
+    const [x0, y0, x1, y1, lotDepth, footprint] = record;
+    const width = Math.max(1, Math.hypot(x1 - x0, y1 - y0));
+    const [ux, uy] = [(x1 - x0) / width, (y1 - y0) / width];
+    const [vx, vy] = [-uy, ux];
+    const [ox, oz] = toScene(x0, y0);
+    const [ax, az] = toScene(x0 + ux, y0 + uy);
+    const [bx, bz] = toScene(x0 + vx, y0 + vy);
+    const f = new Frame(ox, oz, ax - ox, az - oz, bx - ox, bz - oz);
+    const depth = Math.min(lotDepth, Math.max(6, footprint / width));
+    this.base = ground(x0 + ux * (width / 2), y0 + uy * (width / 2));
+    this.top = new THREE.Box3().setFromObject(building).max.y;
+    const floors = Math.max(1, Math.round(record[6]));
+
+    // The bare lot, then scaffolding one unit high (stretched as it rises)
+    // and a concrete slab marking the floor being built.
+    const site = new MeshBuilder();
+    site.lift = this.base + 0.08;
+    f.top(site, 0, 0, width, lotDepth, 0, DIRT);
+    if (floors >= 4) {
+      // A tower crane at the back corner, its jib over the building.
+      const h = this.top - this.base + 10;
+      f.box(site, width - 1, depth + 1, width + 1, depth + 3, 0, h, CRANE);
+      f.box(site, -width * 0.3, depth + 1.4, width + 6, depth + 2.6, h, h + 1.6, CRANE);
+      f.box(site, width + 3, depth + 0.5, width + 6, depth + 3.5, h - 2, h, SLAB);
+    }
+    const lot = new THREE.Mesh(site.geometry(), new THREE.MeshLambertMaterial({ vertexColors: true }));
+    lot.receiveShadow = lot.castShadow = true;
+
+    const sc = new MeshBuilder();
+    // One pole per 2.5 m bay; the texture stretches with the height.
+    f.walls(sc, -1, -1, width + 1, depth + 1, 0, 1, SCAFFOLD, 2.5, 1);
+    this.scaffold = new THREE.Mesh(sc.geometry(), scaffoldMaterial());
+    this.scaffold.position.y = this.base;
+    const sl = new MeshBuilder();
+    f.top(sl, -0.4, -0.4, width + 0.4, depth + 0.4, 0, SLAB);
+    this.slab = new THREE.Mesh(sl.geometry(), new THREE.MeshLambertMaterial({ vertexColors: true }));
+    this.extras = [lot, this.scaffold, this.slab];
+    this.group.add(building, ...this.extras);
+    this.set(0);
+  }
+
+  /** Shows the building `progress` of the way up (0 bare site, 1 done). */
+  set(progress: number) {
+    const p = Math.min(1, Math.max(0, progress));
+    const done = p >= 1;
+    for (const o of this.extras) o.visible = !done;
+    const cut = done ? Infinity : this.base + (this.top - this.base) * p;
+    this.plane.constant = cut;
+    // Scaffolding stays a storey ahead of the walls.
+    const h = Math.max(0.01, Math.min(this.top + 1.5, cut + 2.5) - this.base);
+    this.scaffold.scale.y = h;
+    this.scaffold.visible = !done && p > 0;
+    this.slab.position.y = cut + 0.05;
+    this.slab.visible = !done && p > 0;
+  }
+
+  dispose() {
+    this.group.traverse((o) => {
+      if (o instanceof THREE.Mesh) o.geometry.dispose();
+    });
+    for (const m of this.materials) m.dispose();
+  }
+}
+
+let scaffoldMat: THREE.Material | undefined;
+
+/** Scaffold poles and green netting: see-through between the poles. */
+function scaffoldMaterial(): THREE.Material {
+  if (scaffoldMat) return scaffoldMat;
+  const S = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = S;
+  const g = canvas.getContext("2d")!;
+  g.fillStyle = `#${NETTING.getHexString()}66`;
+  g.fillRect(0, 0, S, S);
+  g.fillStyle = "#d9dde0";
+  g.fillRect(0, 0, 6, S);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  scaffoldMat = new THREE.MeshLambertMaterial({ map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: false });
+  return scaffoldMat;
 }
 
 const materials = new Map<Facade, THREE.Material>();

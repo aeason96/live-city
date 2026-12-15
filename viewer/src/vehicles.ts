@@ -1,6 +1,7 @@
-// Cars, buses and trains as instanced meshes, placed from the simulation's
-// mover records. Vehicles are drawn 1.5 times life size so they stay
-// visible from a city-wide view. No rules here.
+// Cars, buses and trains, and people walking and cycling, as instanced
+// meshes placed from the simulation's mover records. Vehicles are drawn
+// 1.5 times life size and people 2.5 times so they stay visible from a
+// city-wide view. No rules here.
 import * as THREE from "three";
 import { MeshBuilder, hash01, pick } from "./mesh";
 
@@ -9,6 +10,15 @@ const SCALE = 1.5;
 export const CAR_STRIDE = 5;
 /** Floats per transit record: x, y, dir x, dir y, kind. */
 export const TRANSIT_STRIDE = 5;
+
+/** Floats per person record: x, y, dir x, dir y, mode (0 walk, 1 bike), id. */
+export const PERSON_STRIDE = 6;
+const PERSON_SCALE = 2.5;
+
+/** Everyday clothing: tops in muted and bright colours. */
+const CLOTHES = [
+  0x2d3e50, 0x34495e, 0x7f8c8d, 0xc0392b, 0x27ae60, 0x2980b9, 0xf1c40f, 0x8e44ad, 0xe67e22, 0xecf0f1, 0x5b4636,
+].map((c) => new THREE.Color(c));
 
 /** Common car paint colours, roughly in proportion to how often they are seen. */
 const PAINT = [
@@ -62,16 +72,44 @@ function transitGeometry(): THREE.BufferGeometry {
   return b.geometry();
 }
 
+/**
+ * A person 1.75 m tall facing +x: dark legs, a white top (tinted per
+ * person) and a head. With `bike`, seated on a bicycle.
+ */
+function personGeometry(bike: boolean): THREE.BufferGeometry {
+  const b = new MeshBuilder();
+  const white = new THREE.Color(1, 1, 1);
+  const legs = new THREE.Color(0.2, 0.22, 0.28);
+  const skin = new THREE.Color(0.85, 0.68, 0.55);
+  const metal = new THREE.Color(0.12, 0.12, 0.12);
+  if (bike) {
+    for (const x of [-0.55, 0.55]) b.box(x - 0.33, -0.03, x + 0.33, 0.03, 0, 0.66, metal); // wheels
+    b.box(-0.55, -0.04, 0.55, 0.04, 0.55, 0.65, metal); // frame
+    b.box(-0.3, -0.12, 0.05, 0.12, 0.6, 0.95, legs);
+    b.box(-0.25, -0.2, 0.15, 0.2, 0.95, 1.5, white);
+    b.box(-0.1, -0.11, 0.12, 0.11, 1.5, 1.75, skin);
+  } else {
+    b.box(-0.12, -0.18, 0.12, 0.18, 0, 0.85, legs);
+    b.box(-0.14, -0.23, 0.14, 0.23, 0.85, 1.5, white);
+    b.box(-0.11, -0.11, 0.11, 0.11, 1.5, 1.75, skin);
+  }
+  return b.geometry().scale(PERSON_SCALE, PERSON_SCALE, PERSON_SCALE);
+}
+
 /** Instanced cars, one colour per car that stays the same all day. */
 export class Fleet {
   readonly cars: THREE.InstancedMesh;
   readonly transit: THREE.InstancedMesh;
+  readonly walkers: THREE.InstancedMesh;
+  readonly cyclists: THREE.InstancedMesh;
 
-  constructor(carCapacity: number, transitCapacity: number) {
+  constructor(carCapacity: number, transitCapacity: number, peopleCapacity = 20000) {
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
     this.cars = new THREE.InstancedMesh(carGeometry(), mat, carCapacity);
     this.transit = new THREE.InstancedMesh(transitGeometry(), mat, transitCapacity);
-    for (const m of [this.cars, this.transit]) {
+    this.walkers = new THREE.InstancedMesh(personGeometry(false), mat, peopleCapacity);
+    this.cyclists = new THREE.InstancedMesh(personGeometry(true), mat, peopleCapacity);
+    for (const m of [this.cars, this.transit, this.walkers, this.cyclists]) {
       m.count = 0;
       m.frustumCulled = false;
       m.castShadow = true;
@@ -98,6 +136,32 @@ export class Fleet {
       s.set(t.size[0] * 1.2, t.size[2] * 1.2, t.size[1] * 1.2);
       c.set(t.color);
     });
+  }
+
+  /**
+   * Places people: walkers on the sidewalk, cyclists at the kerb, both on
+   * the right of their direction.
+   */
+  setPeople(
+    people: Float32Array,
+    toScene: (x: number, y: number) => [number, number],
+    level: (x: number, y: number) => number = () => 0,
+  ) {
+    const n = Math.floor(people.length / PERSON_STRIDE);
+    const walk: number[] = [];
+    const bike: number[] = [];
+    for (let k = 0; k < n; k++) (people[k * PERSON_STRIDE + 4] === 1 ? bike : walk).push(k);
+    const select = (ks: number[]) => {
+      const out = new Float32Array(ks.length * PERSON_STRIDE);
+      ks.forEach((k, j) => out.set(people.subarray(k * PERSON_STRIDE, (k + 1) * PERSON_STRIDE), j * PERSON_STRIDE));
+      return out;
+    };
+    const style = (rec: Float32Array, i: number, s: THREE.Vector3, c: THREE.Color) => {
+      s.set(1, 1, 1);
+      c.copy(pick(CLOTHES, hash01(rec[i + 5], 3)));
+    };
+    place(this.walkers, select(walk), PERSON_STRIDE, 6.5, toScene, level, style);
+    place(this.cyclists, select(bike), PERSON_STRIDE, 4, toScene, level, style);
   }
 }
 

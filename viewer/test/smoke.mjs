@@ -19,7 +19,7 @@ const growMs = performance.now() - t0;
 assert.ok(arrived > 0, "people move in");
 assert.equal(sim.households(), arrived);
 const buildings = sim.buildings();
-assert.ok(buildings instanceof Float32Array && buildings.length > 0);
+assert.ok(buildings instanceof Float32Array && buildings.length > 0 && buildings.length % 13 === 0);
 
 const t1 = performance.now();
 const stats = JSON.parse(sim.traffic_day());
@@ -30,6 +30,8 @@ assert.ok(sim.link_volume().some((v) => v > 0));
 const peakCars = sim.cars_at(8 * 3.6e6);
 assert.ok(peakCars.length > 0 && peakCars.length % 5 === 0, "cars on the road at 8 am");
 assert.ok(sim.transit_at(8 * 3.6e6).length > 0, "trams and buses running at 8 am");
+const walkers = sim.people_at(8 * 3.6e6);
+assert.ok(walkers.length > 0 && walkers.length % 6 === 0, "people walking and cycling at 8 am");
 
 const lines = JSON.parse(sim.lines_json());
 // Each frequency line runs as one route per direction.
