@@ -509,7 +509,8 @@ export function mill(L: Lot) {
   const vm = d / 2;
   f.walls(parts.office, w * 0.1, vm - 1.5, w * 0.9, vm + 1.5, ridge - 1.2, ridge + 1.2, new THREE.Color(1, 1, 1), BAY.office, 2.4);
   f.top(parts.plain, w * 0.1 - 0.3, vm - 1.8, w * 0.9 + 0.3, vm + 1.8, ridge + 1.2, GLAZING);
-  prism(parts.plain, f, w - 2.5, d + 2.5, 1.4, 0, top + 18, wall, 8);
+  // A chimney at the back corner on some, inside the lot.
+  if (k(3) < 0.5) prism(parts.plain, f, w - 1.8, d - 1.8, 0.9, 0, top + 12, wall, 8);
   f.face(parts.plain, [[w * 0.4, -0.06, 0], [w * 0.6, -0.06, 0], [w * 0.6, -0.06, 4], [w * 0.4, -0.06, 4]], GARAGE_DOOR, [0, -1, 0]);
 }
 
