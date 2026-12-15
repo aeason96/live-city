@@ -70,6 +70,14 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
 - Player builds streets (alley to highway), paths, plazas, parks, public
   buildings, transit, optional lot lines. Blocks split into parcels
   automatically.
+- Streets can be drawn straight, as a curve (start, bend point, end; the
+  next curve carries on smoothly), freeform through clicked points, or as
+  a circle. A curve becomes a chain of short straight streets that turn
+  at most 10 degrees at each node and are at least 6 m long
+  (`lc_network::curve`), so routes, travel times, lots and traffic all
+  use the curve's true length; a ring road is lined with lots like any
+  street. Drawing snaps to nodes, then to points on streets, then to 15°
+  angle guides from the street being left, then to the grid.
 - **Accessibility** per parcel: jobs, people, shops, services reachable in
   10/20/30 minutes by each mode, computed by the routing engine.
 - **Land value** from accessibility, amenities, noise/pollution, neighbours.

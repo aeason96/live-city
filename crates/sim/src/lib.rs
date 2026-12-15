@@ -8,6 +8,7 @@ pub mod foot;
 pub mod scenario;
 
 pub use editor::LineSpec;
+pub use lc_network::curve::Shape;
 pub use lc_network::streetmap::{StreetKind, StreetMap};
 pub use lc_network::terrain::{Landform, Terrain};
 

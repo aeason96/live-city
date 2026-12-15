@@ -9,6 +9,7 @@
 //! RAPTOR) must be tested against it.
 
 pub mod ch;
+pub mod curve;
 pub mod rng;
 pub mod streetmap;
 pub mod synthetic;

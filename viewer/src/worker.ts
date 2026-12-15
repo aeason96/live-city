@@ -76,8 +76,8 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         post({ type: "policies", values: JSON.parse(sim.policies_json()) });
         sendState(start);
         break;
-      case "draw":
-        sim?.draw_street(m.from[0], m.from[1], m.to[0], m.to[1], m.kind);
+      case "drawShape":
+        sim?.draw_shape(m.shape, new Float32Array(m.points), m.kind);
         sendNetwork(true);
         break;
       case "street":

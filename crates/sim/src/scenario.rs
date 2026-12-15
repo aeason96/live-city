@@ -97,6 +97,7 @@ pub fn all() -> Vec<Scenario> {
         hills_cut_cycling(),
         builders_prefer_flat_ground(),
         demo_towns_grow_on_any_land(),
+        curved_streets_work_like_straight_ones(),
     ]
 }
 
@@ -556,6 +557,141 @@ fn buildings_line_the_streets() -> Scenario {
                     wall * 100.0,
                     random * 100.0
                 ));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// A radial town drawn with curves: two ring roads (radius 250 m and
+/// 500 m) and eight straight avenues out from the centre. Returns the city
+/// and the nodes of the outer ring in order.
+fn ring_town(seed: u64) -> (City, Vec<u32>) {
+    use crate::{Shape, StreetKind};
+    let mut city = City::blank(seed, 2_500);
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::FRAC_PI_4;
+        city.draw_street(
+            [0.0, 0.0],
+            [700.0 * a.cos(), 700.0 * a.sin()],
+            StreetKind::Avenue,
+        );
+    }
+    city.draw_shape(
+        &Shape::Circle {
+            centre: [0.0, 0.0],
+            radius: 250.0,
+        },
+        StreetKind::Local,
+    );
+    let outer = city.draw_shape(
+        &Shape::Circle {
+            centre: [0.0, 0.0],
+            radius: 500.0,
+        },
+        StreetKind::Local,
+    );
+    (city, outer)
+}
+
+fn curved_streets_work_like_straight_ones() -> Scenario {
+    Scenario {
+        name: "curved_streets_work_like_straight_ones",
+        description: "A radial town drawn with ring roads: routes along a ring are the arc's true length (longer than the chord), buildings line the curved streets about as densely as the straight avenues, and cars drive the rings.",
+        seed: 23,
+        days: 0,
+        build: |seed| ring_town(seed).0,
+        measure: |city| {
+            let (mut city, outer) = ring_town(city.seed);
+            let mut m = Metrics::default();
+            // Walking between two neighbouring avenues along the outer ring:
+            // 45 degrees of arc.
+            let map = city.street_map.as_ref().unwrap();
+            let r = 500.0f32;
+            let p = map.nearest_node([r, 0.0], 1.0).unwrap();
+            let a = std::f32::consts::FRAC_PI_4;
+            let q = map.nearest_node([r * a.cos(), r * a.sin()], 1.0).unwrap();
+            let ms = lc_network::dijkstra(&city.network, p, lc_network::Profile::Walk)[q as usize]
+                .unwrap();
+            let walk_m = ms as f64 / 1000.0 * lc_network::WALK_SPEED_MPS as f64;
+            m.set("ring_walk_m", walk_m);
+            m.set("arc_m", (r * a) as f64);
+            m.set("chord_m", (2.0 * r * (a / 2.0).sin()) as f64);
+
+            for _ in 0..35 {
+                city.grow_day(0.2);
+            }
+            let on_ring = |n: u32| outer.contains(&n);
+            let land = &city.land;
+            let ring_lot = |pi: usize| {
+                let p = &land.parcels[pi];
+                on_ring(p.street[0]) && on_ring(p.street[1])
+            };
+            let ring_lots = (0..land.parcels.len()).filter(|&i| ring_lot(i)).count();
+            let ring_built = land
+                .buildings
+                .iter()
+                .filter(|b| ring_lot(b.parcel as usize))
+                .count();
+            m.set("households", city.population.household_count() as f64);
+            m.set("lots", land.parcels.len() as f64);
+            m.set("buildings", land.buildings.len() as f64);
+            // Lots per 100 m of street, counting both sides.
+            let ring_len = 2.0 * std::f64::consts::PI * r as f64;
+            m.set("ring_lots_per_100m", ring_lots as f64 / ring_len * 100.0);
+            m.set("ring_built_share", ring_built as f64 / ring_lots.max(1) as f64);
+            m.set(
+                "all_built_share",
+                land.buildings.len() as f64 / land.parcels.len().max(1) as f64,
+            );
+
+            let stats = city.run_traffic_day().clone();
+            let g = &city.network;
+            let ring_edges: Vec<usize> = (0..g.node_count() as u32)
+                .filter(|&n| on_ring(n))
+                .flat_map(|n| g.edge_range(n))
+                .filter(|&i| on_ring(g.edge(i).to))
+                .collect();
+            let ring_cars: u64 = ring_edges
+                .iter()
+                .map(|&i| stats.link_volume[i] as u64)
+                .sum();
+            m.set("car_trips", stats.car_trips as f64);
+            m.set("ring_car_link_volume", ring_cars as f64);
+            m
+        },
+        check: |m| {
+            let (walk, arc, chord) = (
+                m.get("ring_walk_m").unwrap(),
+                m.get("arc_m").unwrap(),
+                m.get("chord_m").unwrap(),
+            );
+            if walk < chord * 1.005 || (walk - arc).abs() > 0.005 * arc {
+                return Err(format!(
+                    "walk along the ring is {walk:.1} m; the arc is {arc:.1} m, the chord {chord:.1} m"
+                ));
+            }
+            // Straight streets get about 14 lots per 100 m (7 a side).
+            let density = m.get("ring_lots_per_100m").unwrap();
+            if density < 10.0 {
+                return Err(format!("only {density:.1} lots per 100 m of ring road"));
+            }
+            if m.get("buildings").unwrap() < 50.0 {
+                return Err("the town barely grew".into());
+            }
+            let (ring, all) = (
+                m.get("ring_built_share").unwrap(),
+                m.get("all_built_share").unwrap(),
+            );
+            if ring < 0.5 * all {
+                return Err(format!(
+                    "{:.0}% of ring lots built against {:.0}% overall",
+                    ring * 100.0,
+                    all * 100.0
+                ));
+            }
+            if m.get("ring_car_link_volume").unwrap() <= 0.0 {
+                return Err("no car used the ring road".into());
             }
             Ok(())
         },

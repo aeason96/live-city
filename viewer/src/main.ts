@@ -394,7 +394,10 @@ newCity(demoParam === null ? "blank" : demoParam === "classic" ? "classic" : "de
   },
   traffic: () => replanToday(),
   run: (on: boolean) => setPlaying(on),
-  draw: (from: [number, number], to: [number, number], kind = 1) => send({ type: "draw", from, to, kind }),
+  draw: (from: [number, number], to: [number, number], kind = 1) =>
+    send({ type: "drawShape", shape: 0, points: [...from, ...to], kind }),
+  /** shape: 0 straight, 1 curve, 2 freeform, 3 circle; points as in protocol.ts. */
+  drawShape: (shape: number, points: number[], kind = 1) => send({ type: "drawShape", shape, points, kind }),
   editor,
   at: (hours: number) => {
     clock = hours * 3600;
