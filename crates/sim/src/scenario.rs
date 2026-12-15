@@ -88,10 +88,18 @@ pub fn all() -> Vec<Scenario> {
     ]
 }
 
-fn grown_town(seed: u64, max_floors: u8, days: u32) -> City {
+/// An empty 4 km grid town with trams, a ring bus, parcels on every block
+/// and 3,000 basic jobs: the starting point of sandbox mode. Call
+/// [`City::grow_day`] to let people move in and developers build.
+pub fn sandbox_town(seed: u64) -> City {
     let mut city = grid_town(seed, 0);
     city.land = lc_land::Land::one_parcel_per_node(city.network.node_count(), 100.0);
     city.base_jobs = 3_000;
+    city
+}
+
+fn grown_town(seed: u64, max_floors: u8, days: u32) -> City {
+    let mut city = sandbox_town(seed);
     city.policies.max_floors = max_floors;
     for _ in 0..days {
         city.grow_day(0.1);
