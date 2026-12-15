@@ -97,6 +97,21 @@ impl Population {
         (self.p_household.len() - 1) as PersonId
     }
 
+    /// Appends everyone in `other` (e.g. newly arrived households).
+    pub fn extend(&mut self, other: Population) {
+        let offset = self.household_count() as HouseholdId;
+        self.hh_home.extend(other.hh_home);
+        self.hh_income.extend(other.hh_income);
+        self.hh_cars.extend(other.hh_cars);
+        self.p_household
+            .extend(other.p_household.into_iter().map(|h| h + offset));
+        self.p_age.extend(other.p_age);
+        self.p_role.extend(other.p_role);
+        self.p_work.extend(other.p_work);
+        self.p_school.extend(other.p_school);
+        self.p_plan.extend(other.p_plan);
+    }
+
     /// Regenerates every person's plan for a new day.
     pub fn plan_day(&mut self, rng: &mut Rng) {
         for i in 0..self.person_count() {
@@ -242,6 +257,18 @@ mod tests {
             jobs: (50..60).map(|n| (n, 2.0)).collect(),
             schools: vec![(60, 1.0)],
         }
+    }
+
+    #[test]
+    fn extend_keeps_household_links() {
+        let mut a = generate(&spec(10), 1);
+        let b = generate(&spec(5), 2);
+        let (ha, pa) = (a.household_count(), a.person_count());
+        let first_b_home = b.hh_home[b.p_household[0] as usize];
+        a.extend(b);
+        assert_eq!(a.household_count(), ha + 5);
+        let p = a.person(pa as PersonId);
+        assert_eq!(a.household(p.household).home, first_b_home);
     }
 
     #[test]

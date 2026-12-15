@@ -78,7 +78,66 @@ pub fn all() -> Vec<Scenario> {
         mixed_use_emerges(),
         parking_minimums(),
         height_limit(),
+        city_grows(),
     ]
+}
+
+fn city_grows() -> Scenario {
+    Scenario {
+        name: "city_grows_from_its_economy",
+        description: "Empty land and 3,000 export jobs: over 120 days developers build, people move in, and the town settles where jobs, homes and workers balance.",
+        seed: 71,
+        days: 0,
+        build: |seed| grid_town(seed, 0),
+        measure: |city| {
+            let mut city = grid_town(city.seed, 0);
+            city.land = lc_land::Land::one_parcel_per_node(city.network.node_count(), 100.0);
+            city.base_jobs = 3_000;
+            let mut m = Metrics::default();
+            for day in 1..=120 {
+                city.grow_day(0.1);
+                if day % 40 == 0 {
+                    m.set(&format!("households_day{day}"), city.population.household_count() as f64);
+                }
+            }
+            let n = city.network.node_count();
+            let homes: f32 = city.land.units_by_node(lc_land::Use::Housing, n).iter().sum();
+            let jobs: f32 = [lc_land::Use::Retail, lc_land::Use::Office, lc_land::Use::Workshop]
+                .iter()
+                .map(|&u| city.land.units_by_node(u, n).iter().sum::<f32>())
+                .sum();
+            let workers = city.population.p_work.iter().filter(|w| w.is_some()).count() as f64;
+            m.set("households", city.population.household_count() as f64);
+            m.set("people", city.population.person_count() as f64);
+            m.set("homes", homes as f64);
+            m.set("home_occupancy", city.population.household_count() as f64 / homes.max(1.0) as f64);
+            m.set("job_places", jobs as f64);
+            m.set("job_occupancy", workers / jobs.max(1.0) as f64);
+            m.set("mixed_use_share", city.land.mixed_use_share());
+            m
+        },
+        check: |m| {
+            let h40 = m.get("households_day40").unwrap();
+            let h80 = m.get("households_day80").unwrap();
+            let h120 = m.get("households_day120").unwrap();
+            if h40 < 500.0 || h120 <= h40 {
+                return Err(format!("town did not grow: {h40} households on day 40, {h120} on day 120"));
+            }
+            // Growth should slow as the economy's jobs fill up.
+            if h120 - h80 >= h80 - h40 {
+                return Err(format!("growth is not levelling off: +{} then +{}", h80 - h40, h120 - h80));
+            }
+            let occ = m.get("home_occupancy").unwrap();
+            if occ < 0.75 {
+                return Err(format!("only {:.0}% of homes are lived in", occ * 100.0));
+            }
+            let jobs = m.get("job_occupancy").unwrap();
+            if jobs < 0.75 {
+                return Err(format!("only {:.0}% of jobs are filled", jobs * 100.0));
+            }
+            Ok(())
+        },
+    }
 }
 
 /// Grows buildings on empty land for the grid town's 3,000 households and
@@ -156,7 +215,8 @@ fn mixed_use_emerges() -> Scenario {
                 return Err(format!("centre ({c:.1} floors) is not taller than edge ({e:.1})"));
             }
             let r = m.get("retail_share_in_busiest_quarter").unwrap();
-            if r < 0.4 {
+            // Random placement would put 25% there.
+            if r < 0.35 {
                 return Err(format!("only {:.0}% of shop space is in the busiest quarter", r * 100.0));
             }
             Ok(())

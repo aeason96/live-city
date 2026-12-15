@@ -34,6 +34,9 @@ pub struct City {
     pub build_rules: BuildRules,
     /// Construction costs and investor expectations.
     pub market: Market,
+    /// Export-sector jobs (the city's economic base): firms that sell
+    /// outside the city. Shops and services then grow with population.
+    pub base_jobs: u32,
     pub opportunities: Opportunities,
     pub choice: ChoiceParams,
     /// Trips planned for the current day.
@@ -104,6 +107,7 @@ impl City {
             land: Land::default(),
             build_rules: BuildRules::default(),
             market: Market::default(),
+            base_jobs: 0,
             opportunities: Opportunities::default(),
             choice: ChoiceParams::default(),
             trips: Vec::new(),
@@ -169,21 +173,161 @@ impl City {
         }
     }
 
-    /// Floor space the current population needs, per use: a home per
-    /// household plus 5% vacancy, and workplaces for every worker (20%
-    /// retail, 50% office, 30% workshop) plus shops for residents.
+    /// Jobs the city's economy supports: the export base plus local
+    /// services (shops 0.10 and offices 0.12 per resident), by use.
+    pub fn job_demand(&self) -> [f32; 5] {
+        let residents = self.population.person_count() as f32;
+        let base = self.base_jobs as f32;
+        let mut jobs = [0.0; 5];
+        jobs[Use::Retail.index()] = 0.10 * residents;
+        jobs[Use::Office.index()] = 0.6 * base + 0.12 * residents;
+        jobs[Use::Workshop.index()] = 0.4 * base;
+        if self.base_jobs == 0 {
+            // A city without an explicit economic base employs its workers
+            // in the classic 20 / 50 / 30 split.
+            let workers = self
+                .population
+                .p_work
+                .iter()
+                .filter(|w| w.is_some())
+                .count() as f32;
+            jobs[Use::Retail.index()] = jobs[Use::Retail.index()].max(0.2 * workers);
+            jobs[Use::Office.index()] = jobs[Use::Office.index()].max(0.5 * workers);
+            jobs[Use::Workshop.index()] = 0.3 * workers;
+        }
+        jobs
+    }
+
+    /// Floor space the economy needs, per use. Housing anticipates the
+    /// workforce the jobs will draw (1.15 workers per household) plus 5%
+    /// vacancy.
     pub fn floor_demand(&self) -> [f32; 5] {
-        let pop = &self.population;
-        let households = pop.household_count() as f32;
-        let workers = pop.p_work.iter().filter(|w| w.is_some()).count() as f32;
-        let residents = pop.person_count() as f32;
-        [
-            households * 1.05 * Use::Housing.m2_per_unit(),
-            (workers * 0.2 * Use::Retail.m2_per_unit()).max(residents * 1.5),
-            workers * 0.5 * Use::Office.m2_per_unit(),
-            workers * 0.3 * Use::Workshop.m2_per_unit(),
-            0.0,
-        ]
+        let jobs = self.job_demand();
+        let total_jobs: f32 = jobs.iter().sum();
+        let households = (self.population.household_count() as f32).max(total_jobs / 1.15);
+        let mut m2 = [0.0; 5];
+        m2[Use::Housing.index()] = households * 1.05 * Use::Housing.m2_per_unit();
+        for u in [Use::Retail, Use::Office, Use::Workshop] {
+            m2[u.index()] = jobs[u.index()] * u.m2_per_unit();
+        }
+        m2
+    }
+
+    /// Points flexible destinations at real buildings: shops and food at
+    /// retail floor space, errands at offices and civic buildings.
+    /// Leisure (parks and plazas) is left as configured.
+    pub fn refresh_opportunities(&mut self) {
+        let n = self.network.node_count();
+        let to_list = |v: Vec<f32>| -> Vec<(u32, f32)> {
+            v.into_iter()
+                .enumerate()
+                .filter(|(_, a)| *a > 0.0)
+                .map(|(i, a)| (i as u32, a))
+                .collect()
+        };
+        let retail = self.land.floor_by_node(Use::Retail, n);
+        if retail.iter().any(|&a| a > 0.0) {
+            self.opportunities.shop = to_list(retail.clone());
+            self.opportunities.eat = to_list(retail);
+        }
+        let office = self.land.floor_by_node(Use::Office, n);
+        let civic = self.land.floor_by_node(Use::Civic, n);
+        let errand: Vec<f32> = office
+            .iter()
+            .zip(&civic)
+            .map(|(a, b)| a * 0.2 + b)
+            .collect();
+        if errand.iter().any(|&a| a > 0.0) {
+            self.opportunities.errand = to_list(errand);
+        }
+    }
+
+    /// Vacant homes per node: housing units minus households living there.
+    pub fn vacant_homes(&self) -> Vec<f32> {
+        let n = self.network.node_count();
+        let mut v = self.land.units_by_node(Use::Housing, n);
+        for &home in &self.population.hh_home {
+            v[home as usize] -= 1.0;
+        }
+        v
+    }
+
+    /// Vacant jobs per node: workplace units minus workers employed there.
+    pub fn vacant_jobs(&self) -> Vec<f32> {
+        let n = self.network.node_count();
+        let mut v = vec![0f32; n];
+        for u in [Use::Retail, Use::Office, Use::Workshop, Use::Civic] {
+            for (a, b) in v.iter_mut().zip(self.land.units_by_node(u, n)) {
+                *a += b;
+            }
+        }
+        for w in self.population.p_work.iter().flatten() {
+            v[*w as usize] -= 1.0;
+        }
+        v
+    }
+
+    /// One day of growth: developers build, destinations follow the new
+    /// buildings, and households move in where there are both vacant homes
+    /// and vacant jobs. Arrivals are capped at 2% of the population + 40
+    /// households per day. Returns households that arrived.
+    pub fn grow_day(&mut self, develop_share: f64) -> u32 {
+        self.develop(develop_share);
+        self.refresh_opportunities();
+        let homes = self.vacant_homes();
+        let jobs = self.vacant_jobs();
+        let free_homes: f32 = homes.iter().map(|h| h.max(0.0)).sum();
+        let free_jobs: f32 = jobs.iter().map(|j| j.max(0.0)).sum();
+        let cap = 0.02 * self.population.household_count() as f32 + 40.0;
+        let arrivals = free_homes.min(free_jobs / 1.15).min(cap).floor() as u32;
+        if arrivals == 0 {
+            return 0;
+        }
+        // Newcomers prefer homes with good access to jobs.
+        let loc = self.location();
+        let spec = lc_agents::PopulationSpec {
+            households: arrivals,
+            homes: homes
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| **h >= 1.0)
+                .map(|(i, h)| (i as u32, h * (0.5 + loc.walk_jobs[i].max(loc.car_jobs[i]))))
+                .collect(),
+            jobs: jobs
+                .iter()
+                .enumerate()
+                .filter(|(_, j)| **j >= 1.0)
+                .map(|(i, j)| (i as u32, *j))
+                .collect(),
+            schools: self.schools(),
+        };
+        let seed = self.seed ^ 0x6A09_E667 ^ self.day().wrapping_mul(0xBB67_AE85_84CA_A73B);
+        let newcomers = lc_agents::generate(&spec, seed);
+        self.population.extend(newcomers);
+        arrivals
+    }
+
+    /// School places: civic buildings, else wherever schools already are.
+    fn schools(&self) -> Vec<(u32, f32)> {
+        let n = self.network.node_count();
+        let civic: Vec<(u32, f32)> = self
+            .land
+            .floor_by_node(Use::Civic, n)
+            .into_iter()
+            .enumerate()
+            .filter(|(_, a)| *a > 0.0)
+            .map(|(i, a)| (i as u32, a))
+            .collect();
+        if !civic.is_empty() {
+            return civic;
+        }
+        let mut seen: Vec<u32> = self.population.p_school.iter().flatten().copied().collect();
+        seen.sort_unstable();
+        seen.dedup();
+        if seen.is_empty() {
+            seen.push((n / 2) as u32);
+        }
+        seen.into_iter().map(|s| (s, 1.0)).collect()
     }
 
     /// One development round: developers consider `share` of all parcels
