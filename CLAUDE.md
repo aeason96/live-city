@@ -14,7 +14,7 @@ scenario metrics, not by eye. Read `docs/design.md` before starting work.
 | `crates/agents` | Households, firms, activity chains, destination/time/mode choice. |
 | `crates/movement` | Mesoscopic queue model: free-flow time, flow capacity, storage and spillback per link. |
 | `crates/land` | Parcels, accessibility, land value, developer agents. |
-| `crates/economy` | Budget, taxes, fares, policy parameters. |
+| `crates/economy` | `Policies` (every player lever), unit `Costs`, daily budget. `City::apply_policies` copies levers into model inputs; set levers on `city.policies`, not on model params directly. |
 | `crates/sim` | `City` state, trip planning, `run_traffic_day` with day-to-day learning (successive averages), scenario harness (`scenario.rs`). |
 | `crates/runner` | Headless CLI binary `live-city` (list / run / run-all). |
 | `viewer/` | Browser viewer (TypeScript + Three.js via WASM). Milestone 4. |
