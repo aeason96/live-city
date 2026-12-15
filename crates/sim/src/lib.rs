@@ -111,6 +111,10 @@ impl std::fmt::Debug for StaticRouters {
     }
 }
 
+/// Days of arrivals developers build ahead for: space that newcomers at
+/// today's pace could fill in this time. More would stand empty.
+pub const LEASE_UP_DAYS: f32 = 5.0;
+
 /// Every car journey of the last traffic day with its link exit times.
 #[derive(Clone, Debug)]
 pub struct RecordedDrive {
@@ -427,8 +431,12 @@ impl City {
     /// Jobs the city's economy supports: the export base plus local
     /// services (shops 0.10 and offices 0.12 per resident), by use.
     pub fn job_demand(&self) -> [f32; 5] {
+        self.jobs_with_base(self.base_jobs as f32)
+    }
+
+    /// Jobs per use with `base` export jobs in the city.
+    fn jobs_with_base(&self, base: f32) -> [f32; 5] {
         let residents = self.population.person_count() as f32;
-        let base = self.base_jobs as f32;
         let mut jobs = [0.0; 5];
         jobs[Use::Retail.index()] = 0.10 * residents;
         jobs[Use::Office.index()] = 0.6 * base + 0.12 * residents;
@@ -449,13 +457,25 @@ impl City {
         jobs
     }
 
-    /// Floor space the economy needs, per use. Housing anticipates the
+    /// Households the city can take in per day (see [`City::grow_day`]).
+    pub fn arrivals_per_day(&self) -> f32 {
+        0.02 * self.population.household_count() as f32 + 40.0
+    }
+
+    /// Floor space developers build for, per use. Housing anticipates the
     /// workforce the jobs will draw (1.15 workers per household) plus 5%
-    /// vacancy.
+    /// vacancy, but only as far as newcomers can fill it within
+    /// [`LEASE_UP_DAYS`] at today's pace: nobody builds a town for
+    /// thousands that will stand empty for months. Export firms take space
+    /// at the same pace, as the workers they need arrive.
     pub fn floor_demand(&self) -> [f32; 5] {
-        let jobs = self.job_demand();
-        let total_jobs: f32 = jobs.iter().sum();
-        let households = (self.population.household_count() as f32).max(total_jobs / 1.15);
+        let full = self.job_demand();
+        let total_jobs: f32 = full.iter().sum();
+        let have = self.population.household_count() as f32;
+        let target = have.max(total_jobs / 1.15);
+        let households = target.min(have + self.arrivals_per_day() * LEASE_UP_DAYS);
+        let share = if target > 0.0 { households / target } else { 1.0 };
+        let jobs = self.jobs_with_base(self.base_jobs as f32 * share);
         let mut m2 = [0.0; 5];
         m2[Use::Housing.index()] = households * 1.05 * Use::Housing.m2_per_unit();
         for u in [Use::Retail, Use::Office, Use::Workshop] {
@@ -533,8 +553,17 @@ impl City {
         let jobs = self.vacant_jobs();
         // Only whole vacant units can take a household or a worker.
         let free_homes: f32 = homes.iter().map(|h| h.max(0.0).floor()).sum();
-        let free_jobs: f32 = jobs.iter().map(|j| j.max(0.0).floor()).sum();
-        let cap = 0.02 * self.population.household_count() as f32 + 40.0;
+        // Empty office space hires nobody: openings are the jobs firms
+        // need (see [`City::job_demand`]) that are not yet filled, as far
+        // as there is room for them.
+        let workers = self.population.p_work.iter().filter(|w| w.is_some()).count() as f32;
+        let openings = self.job_demand().iter().sum::<f32>() - workers;
+        let free_jobs: f32 = jobs
+            .iter()
+            .map(|j| j.max(0.0).floor())
+            .sum::<f32>()
+            .min(openings.max(0.0));
+        let cap = self.arrivals_per_day();
         let arrivals = free_homes.min(free_jobs / 1.15).min(cap).floor() as u32;
         if arrivals == 0 {
             return 0;
