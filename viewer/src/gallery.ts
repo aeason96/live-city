@@ -1,0 +1,512 @@
+// A gallery of every model the viewer draws: building types, construction
+// stages, vehicles and people, each built by the same code the city view
+// uses (buildings.ts, vehicles.ts), so a change to a model shows here and
+// in the game alike. Each model has a short id (H3, O2, ...) so it can be
+// named in comments and change requests. No rules here.
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { PALETTES, STRIDE, Site, buildBuildings } from "./buildings";
+import {
+  CLOTHES,
+  PAINT,
+  PERSON_SCALE,
+  SCALE,
+  TRANSIT,
+  carGeometry,
+  personGeometry,
+  transitGeometry,
+  transitStyle,
+} from "./vehicles";
+
+type Ground = (x: number, y: number) => number;
+
+/** Floor m² per use, as fractions of the total: housing, retail, office, workshop, civic. */
+type Mix = [number, number, number, number, number];
+
+interface Model {
+  id: string;
+  name: string;
+  note: string;
+  /** Builds the model for colour variant `v`; `p` is construction progress where it applies. */
+  make: (v: number, p: number) => Built;
+  /** How many colour variants to offer. */
+  variants: number;
+  /** Shows a construction progress slider, starting at this value. */
+  progress?: number;
+}
+
+interface Built {
+  object: THREE.Object3D;
+  ground?: Ground;
+  /** Half the size of the ground square under it (m). */
+  pad: number;
+  dispose: () => void;
+  /** Shows construction progress `p` without rebuilding. */
+  progress?: (p: number) => void;
+}
+
+interface Category {
+  key: string;
+  title: string;
+  blurb: string;
+  models: Model[];
+}
+
+/** Centres a lot on the scene origin: x east, y north, front edge along x. */
+const toScene = (x: number, y: number): [number, number] => [x, -y];
+
+/**
+ * A building record (see buildings.ts STRIDE) for a lot `w` m along the
+ * street and `d` m deep, centred on the origin. `v` shifts the lot, which
+ * changes the colours and details the building code picks for it.
+ */
+function record(w: number, d: number, floors: number, mix: Mix, v: number, fill = 1): Float32Array {
+  const r = new Float32Array(STRIDE);
+  const ox = 1000 * v;
+  // Shift far away for the hash, then draw back to the origin in toScene.
+  r.set([-w / 2 + ox, -d / 2, w / 2 + ox, -d / 2, d, w * d * fill, floors]);
+  const area = w * d * fill * floors;
+  mix.forEach((m, i) => (r[7 + i] = m * area));
+  return r;
+}
+
+function lotScene(v: number): (x: number, y: number) => [number, number] {
+  return (x, y) => toScene(x - 1000 * v, y);
+}
+
+function building(w: number, d: number, floors: number, mix: Mix, opts: { fill?: number; ground?: Ground } = {}) {
+  return (v: number): Built => {
+    const ground: Ground | undefined = opts.ground && ((x, y) => opts.ground!(x - 1000 * v, y));
+    const object = buildBuildings(record(w, d, floors, mix, v, opts.fill), lotScene(v), ground);
+    return { object, ground: opts.ground, pad: Math.max(w, d) / 2 + 6, dispose: () => disposeMeshes(object) };
+  };
+}
+
+function site(w: number, d: number, floors: number, mix: Mix) {
+  return (v: number, p: number): Built => {
+    const s = new Site(record(w, d, floors, mix, v), lotScene(v), () => 0);
+    s.set(p);
+    return { object: s.group, pad: Math.max(w, d) / 2 + 10, dispose: () => s.dispose(), progress: (q) => s.set(q) };
+  };
+}
+
+function disposeMeshes(o: THREE.Object3D) {
+  o.traverse((m) => {
+    if (m instanceof THREE.Mesh) m.geometry.dispose();
+  });
+}
+
+const vehicleMat = (color: THREE.Color) => new THREE.MeshLambertMaterial({ vertexColors: true, color });
+
+/** One mesh with a tint, as the city's instanced meshes draw it. */
+function tinted(geo: THREE.BufferGeometry, color: THREE.Color, scale?: THREE.Vector3): Built {
+  const mesh = new THREE.Mesh(geo, vehicleMat(color));
+  if (scale) mesh.scale.copy(scale);
+  mesh.castShadow = true;
+  const box = new THREE.Box3().setFromObject(mesh);
+  mesh.position.x = -(box.min.x + box.max.x) / 2;
+  const size = box.getSize(new THREE.Vector3());
+  return {
+    object: mesh,
+    pad: size.x / 2 + 3,
+    dispose: () => {
+      geo.dispose();
+      (mesh.material as THREE.Material).dispose();
+    },
+  };
+}
+
+const transit = (kind: number) => (): Built => {
+  const s = new THREE.Vector3();
+  const c = new THREE.Color();
+  transitStyle(kind, s, c);
+  return tinted(transitGeometry(), c, s);
+};
+
+const H: Mix = [1, 0, 0, 0, 0];
+const R: Mix = [0, 1, 0, 0, 0];
+const O: Mix = [0, 0, 1, 0, 0];
+const W: Mix = [0, 0, 0, 1, 0];
+const C: Mix = [0, 0, 0, 0, 1];
+// The front of a lot is at y < 0; this ground falls away behind it.
+const slope: Ground = (_x, y) => -0.18 * y;
+
+const CATEGORIES: Category[] = [
+  {
+    key: "homes",
+    title: "Homes",
+    blurb: "Up to three storeys a home is a townhouse with a pitched roof; taller, it becomes a block of flats with balconies.",
+    models: [
+      { id: "H1", name: "Bungalow", note: "One storey on an 8 m lot. Two houses in five get a chimney.", make: building(8, 12, 1, H), variants: 6 },
+      { id: "H2", name: "Townhouse, two storeys", note: "8 m lot, ridge along the street. A fifth of houses are drawn a storey lower than built.", make: building(8, 12, 2, H), variants: 6 },
+      { id: "H3", name: "Townhouse, three storeys", note: "8 m lot, the tallest a house gets before it becomes flats.", make: building(8, 12, 3, H), variants: 6 },
+      { id: "H4", name: "Terrace of three", note: "A 24 m lot splits into three houses, each with its own colours.", make: building(24, 12, 2, H), variants: 6 },
+      { id: "H5", name: "Flats, four storeys", note: "Balconied windows, a cornice and roof plant.", make: building(20, 14, 4, H), variants: 6 },
+      { id: "H6", name: "Flats, eight storeys", note: "The same block, taller.", make: building(24, 16, 8, H), variants: 6 },
+      { id: "H7", name: "Flats over shops", note: "When a fifth of the ground floor is retail, it gets a shop front and awning.", make: building(20, 14, 5, [0.75, 0.25, 0, 0, 0]), variants: 6 },
+      { id: "H8", name: "Townhouse on a slope", note: "The ground falls away behind; a stone plinth carries the house.", make: building(8, 12, 2, H, { ground: slope }), variants: 4 },
+    ],
+  },
+  {
+    key: "shops",
+    title: "Shops",
+    blurb: "A tall glass ground floor with a door and a striped awning over the pavement.",
+    models: [
+      { id: "S1", name: "Corner shop", note: "One storey, 10 m front.", make: building(10, 14, 1, R), variants: 6 },
+      { id: "S2", name: "Shop with rooms above", note: "Retail on two storeys, balcony windows upstairs.", make: building(14, 16, 2, R), variants: 6 },
+      { id: "S3", name: "Shopping hall", note: "A big single-storey hall on a 40 m lot.", make: building(40, 30, 1, R), variants: 6 },
+    ],
+  },
+  {
+    key: "offices",
+    title: "Offices",
+    blurb: "Glass curtain walls with light spandrels, a flat roof and plant boxes.",
+    models: [
+      { id: "O1", name: "Office, four storeys", note: "", make: building(20, 16, 4, O), variants: 4 },
+      { id: "O2", name: "Office, ten storeys", note: "", make: building(24, 20, 10, O), variants: 4 },
+      { id: "O3", name: "Office over shops", note: "Shop front on the ground floor.", make: building(24, 18, 6, [0, 0.25, 0.75, 0, 0]), variants: 4 },
+      { id: "O4", name: "Office tower, twenty storeys", note: "", make: building(30, 30, 20, O), variants: 4 },
+    ],
+  },
+  {
+    key: "workshops",
+    title: "Workshops",
+    blurb: "Tall sheds with corrugated walls and a sawtooth roof whose glazing faces the street.",
+    models: [
+      { id: "W1", name: "Workshop", note: "16 m square, one tooth per 8 m of depth.", make: building(16, 16, 1, W), variants: 5 },
+      { id: "W2", name: "Warehouse", note: "40 m square, two storeys high; three in ten get a chimney.", make: building(40, 40, 2, W), variants: 5 },
+    ],
+  },
+  {
+    key: "civic",
+    title: "Civic",
+    blurb: "Pale stone with tall storeys and a green copper hipped roof.",
+    models: [
+      { id: "C1", name: "Civic hall", note: "Two tall storeys.", make: building(30, 24, 2, C), variants: 1 },
+      { id: "C2", name: "Town hall", note: "Three tall storeys on a deep lot.", make: building(36, 30, 3, C), variants: 1 },
+    ],
+  },
+  {
+    key: "construction",
+    title: "Construction",
+    blurb: "A bare site, then the building rising inside green-netted scaffolding with a concrete slab at the working floor. Four storeys and up get a tower crane.",
+    models: [
+      { id: "K1", name: "Flats going up", note: "Drag the slider to raise it.", make: site(20, 14, 6, H), variants: 6, progress: 0.45 },
+      { id: "K2", name: "House going up", note: "No crane under four storeys.", make: site(8, 12, 2, H), variants: 6, progress: 0.6 },
+      { id: "K3", name: "Bare site", note: "Work has not started.", make: site(20, 14, 6, H), variants: 1, progress: 0 },
+    ],
+  },
+  {
+    key: "vehicles",
+    title: "Vehicles",
+    blurb: `Drawn ${SCALE} times life size so they show from a city-wide view. Transit vehicles are one box stretched to each kind's size.`,
+    models: [
+      {
+        id: "V1",
+        name: "Car",
+        note: "4.5 m long. Paint is picked per car, weighted toward white, black and grey.",
+        make: (v) => tinted(carGeometry(), PAINT[v % PAINT.length]),
+        variants: PAINT.length,
+      },
+      { id: "V2", name: "Bus", note: `${TRANSIT[0].size[0]} m long.`, make: transit(0), variants: 1 },
+      { id: "V3", name: "Tram", note: `${TRANSIT[1].size[0]} m long.`, make: transit(1), variants: 1 },
+      { id: "V4", name: "Metro train", note: `${TRANSIT[2].size[0]} m long.`, make: transit(2), variants: 1 },
+      { id: "V5", name: "Rail train", note: `${TRANSIT[3].size[0]} m long.`, make: transit(3), variants: 1 },
+    ],
+  },
+  {
+    key: "people",
+    title: "People",
+    blurb: `Drawn ${PERSON_SCALE} times life size. Each person keeps one top colour all day.`,
+    models: [
+      { id: "P1", name: "Walker", note: "1.75 m tall.", make: (v) => tinted(personGeometry(false), CLOTHES[v % CLOTHES.length]), variants: CLOTHES.length },
+      { id: "P2", name: "Cyclist", note: "Seated on a bicycle.", make: (v) => tinted(personGeometry(true), CLOTHES[v % CLOTHES.length]), variants: CLOTHES.length },
+    ],
+  },
+];
+
+const ALL = CATEGORIES.flatMap((c) => c.models);
+
+// ---- Rendering ---------------------------------------------------------
+
+/** A small stage: lights, a ground square and a camera framing one model. */
+class Stage {
+  readonly scene = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(35, 4 / 3, 0.1, 5000);
+  private sun = new THREE.DirectionalLight(0xfff4e0, 2.2);
+  private ground?: THREE.Mesh;
+  built?: Built;
+
+  constructor() {
+    this.scene.background = new THREE.Color(0xdfe5e8);
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8d8a7a, 1.6));
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.scene.add(this.sun, this.sun.target);
+  }
+
+  show(model: Model, v: number, p: number): THREE.Box3 {
+    this.clear();
+    const b = (this.built = model.make(v, p ?? 1));
+    this.scene.add(b.object);
+    this.ground = groundSquare(b.pad, b.ground);
+    this.scene.add(this.ground);
+    const box = new THREE.Box3().setFromObject(b.object);
+    // Shadows sized to the model.
+    const r = box.getBoundingSphere(new THREE.Sphere()).radius + b.pad;
+    const c = box.getCenter(new THREE.Vector3());
+    this.sun.position.set(c.x - r, c.y + 2 * r, c.z + r * 0.8);
+    this.sun.target.position.copy(c);
+    const s = this.sun.shadow.camera;
+    s.left = s.bottom = -r * 1.5;
+    s.right = s.top = r * 1.5;
+    s.near = 0.1;
+    s.far = r * 6;
+    s.updateProjectionMatrix();
+    return box;
+  }
+
+  /** Points the camera at `box` from the front-right, above. */
+  frame(box: THREE.Box3, aspect: number, target?: THREE.Vector3) {
+    const c = box.getCenter(new THREE.Vector3());
+    const r = box.getBoundingSphere(new THREE.Sphere()).radius;
+    this.camera.aspect = aspect;
+    const fov = THREE.MathUtils.degToRad(this.camera.fov);
+    const fit = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * aspect));
+    const dist = (r / Math.sin(fit / 2)) * 1.02;
+    const dir = new THREE.Vector3(0.75, 0.55, 1).normalize();
+    this.camera.position.copy(c).addScaledVector(dir, dist);
+    this.camera.near = dist / 100;
+    this.camera.far = dist * 10;
+    this.camera.lookAt(c);
+    this.camera.updateProjectionMatrix();
+    target?.copy(c);
+  }
+
+  clear() {
+    if (this.built) {
+      this.scene.remove(this.built.object);
+      this.built.dispose();
+      this.built = undefined;
+    }
+    if (this.ground) {
+      this.scene.remove(this.ground);
+      this.ground.geometry.dispose();
+      this.ground = undefined;
+    }
+  }
+}
+
+const groundMat = new THREE.MeshLambertMaterial({ color: 0xb9c2b0 });
+
+/** The ground under a model: a square `pad` m from the centre, following `ground`. */
+function groundSquare(pad: number, ground?: Ground): THREE.Mesh {
+  const geo = new THREE.PlaneGeometry(pad * 2, pad * 2, 24, 24).rotateX(-Math.PI / 2);
+  const pos = geo.getAttribute("position") as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const [x, z] = [pos.getX(i), pos.getZ(i)];
+    pos.setY(i, (ground ? ground(x, -z) : 0) - 0.05);
+  }
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, groundMat);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+/** One renderer draws every thumbnail, then copies it onto the card's canvas. */
+const THUMB_W = 480;
+const THUMB_H = 360;
+const thumbRenderer = new THREE.WebGLRenderer({ antialias: true });
+thumbRenderer.setSize(THUMB_W, THUMB_H, false);
+thumbRenderer.shadowMap.enabled = true;
+thumbRenderer.localClippingEnabled = true;
+const thumbStage = new Stage();
+
+function drawThumb(model: Model, canvas: HTMLCanvasElement) {
+  const box = thumbStage.show(model, 0, model.progress ?? 1);
+  thumbStage.frame(box, THUMB_W / THUMB_H);
+  thumbRenderer.render(thumbStage.scene, thumbStage.camera);
+  canvas.width = THUMB_W;
+  canvas.height = THUMB_H;
+  canvas.getContext("2d")!.drawImage(thumbRenderer.domElement, 0, 0);
+  thumbStage.clear();
+}
+
+// ---- Page --------------------------------------------------------------
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+const hex = (c: THREE.Color) => `#${c.getHexString()}`;
+
+function swatches(colors: THREE.Color[]) {
+  return colors.map((c) => `<i style="background:${hex(c)}" title="${hex(c)}"></i>`).join("");
+}
+
+const nav = document.getElementById("nav")!;
+nav.innerHTML = CATEGORIES.map((c) => `<a href="#${c.key}">${esc(c.title)}</a>`).join("") + `<a href="#colours">Colours</a>`;
+
+const main = document.getElementById("models")!;
+main.innerHTML =
+  CATEGORIES.map(
+    (c) => `<section id="${c.key}">
+  <h2>${esc(c.title)}</h2>
+  <p class="blurb">${esc(c.blurb)}</p>
+  <div class="grid">${c.models
+    .map(
+      (m) => `<button class="card" id="${m.id.toLowerCase()}" data-id="${m.id}">
+      <canvas width="4" height="3" aria-hidden="true"></canvas>
+      <span class="label"><b>${m.id}</b> ${esc(m.name)}</span>
+      ${m.note ? `<span class="note">${esc(m.note)}</span>` : ""}
+      ${m.variants > 1 ? `<span class="note">${m.variants} colour variants</span>` : ""}
+    </button>`,
+    )
+    .join("")}</div>
+</section>`,
+  ).join("") +
+  `<section id="colours">
+  <h2>Colours</h2>
+  <p class="blurb">Every colour list the models pick from. Hover a swatch for its hex value.</p>
+  <dl class="palettes">${[
+    ...Object.entries(PALETTES),
+    ["Car paint", PAINT] as const,
+    ["Clothes", CLOTHES] as const,
+    ["Transit liveries (bus, tram, metro, rail)", TRANSIT.map((t) => new THREE.Color(t.color))] as const,
+  ]
+    .map(([name, cs]) => `<dt>${esc(name)}</dt><dd>${swatches(cs)}</dd>`)
+    .join("")}</dl>
+</section>`;
+
+// Draw thumbnails as their cards scroll into view, a few per frame.
+const queue: HTMLElement[] = [];
+const seen = new IntersectionObserver(
+  (entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      seen.unobserve(e.target);
+      queue.push(e.target as HTMLElement);
+    }
+  },
+  { rootMargin: "300px" },
+);
+for (const card of main.querySelectorAll<HTMLElement>(".card")) seen.observe(card);
+function drain() {
+  const t0 = performance.now();
+  while (queue.length && performance.now() - t0 < 30) {
+    const card = queue.shift()!;
+    const model = ALL.find((m) => m.id === card.dataset.id)!;
+    drawThumb(model, card.querySelector("canvas")!);
+    card.classList.add("drawn");
+  }
+  requestAnimationFrame(drain);
+}
+requestAnimationFrame(drain);
+
+// ---- Close-up viewer -----------------------------------------------------
+
+const dialog = document.getElementById("viewer") as HTMLDialogElement;
+const canvas = dialog.querySelector("canvas")!;
+const title = document.getElementById("v-title")!;
+const note = document.getElementById("v-note")!;
+const variantBox = document.getElementById("v-variants")!;
+const variantLabel = document.getElementById("v-variant")!;
+const progressBox = document.getElementById("v-progress-box")!;
+const progress = document.getElementById("v-progress") as HTMLInputElement;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+renderer.shadowMap.enabled = true;
+renderer.localClippingEnabled = true;
+const stage = new Stage();
+const controls = new OrbitControls(stage.camera, canvas);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.49;
+controls.autoRotate = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+controls.autoRotateSpeed = 1.2;
+controls.addEventListener("start", () => (controls.autoRotate = false));
+
+let current: Model | undefined;
+let variant = 0;
+let reframe = true;
+
+function render() {
+  if (!current) return;
+  const box = stage.show(current, variant, current.progress === undefined ? 1 : Number(progress.value));
+  if (reframe) {
+    // A site's box already holds the whole building (clipping hides what is
+    // not built yet), so the view holds still while it rises.
+    resize();
+    stage.frame(box, canvas.clientWidth / Math.max(1, canvas.clientHeight), controls.target);
+    reframe = false;
+  }
+  variantLabel.textContent = `Variant ${variant + 1} of ${current.variants}`;
+}
+
+function resize() {
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * renderer.getPixelRatio()) || canvas.height !== Math.round(h * renderer.getPixelRatio())) {
+    renderer.setSize(w, h, false);
+    stage.camera.aspect = w / Math.max(1, h);
+    stage.camera.updateProjectionMatrix();
+  }
+}
+
+function open(id: string) {
+  const model = ALL.find((m) => m.id.toLowerCase() === id.toLowerCase());
+  if (!model) return;
+  current = model;
+  variant = 0;
+  reframe = true;
+  title.textContent = `${model.id} ${model.name}`;
+  note.textContent = model.note;
+  variantBox.hidden = model.variants < 2;
+  progressBox.hidden = model.progress === undefined;
+  progress.value = String(model.progress ?? 1);
+  if (!dialog.open) dialog.showModal();
+  controls.autoRotate = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  render();
+  renderer.setAnimationLoop(() => {
+    resize();
+    controls.update();
+    renderer.render(stage.scene, stage.camera);
+  });
+}
+
+function close() {
+  renderer.setAnimationLoop(null);
+  stage.clear();
+  current = undefined;
+  if (dialog.open) dialog.close();
+}
+
+main.addEventListener("click", (e) => {
+  const card = (e.target as HTMLElement).closest<HTMLElement>(".card");
+  if (card) {
+    history.replaceState(null, "", `#${card.id}`);
+    open(card.dataset.id!);
+  }
+});
+document.getElementById("v-close")!.addEventListener("click", () => close());
+dialog.addEventListener("close", () => close());
+const step = (d: number) => {
+  if (!current) return;
+  variant = (variant + d + current.variants) % current.variants;
+  render();
+};
+document.getElementById("v-prev")!.addEventListener("click", () => step(-1));
+document.getElementById("v-next")!.addEventListener("click", () => step(1));
+progress.addEventListener("input", () => stage.built?.progress?.(Number(progress.value)));
+dialog.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowLeft") step(-1);
+  if (e.key === "ArrowRight") step(1);
+});
+
+// #h3 opens that model directly.
+const fromHash = () => {
+  const id = location.hash.slice(1);
+  if (ALL.some((m) => m.id.toLowerCase() === id.toLowerCase())) open(id);
+};
+window.addEventListener("hashchange", fromHash);
+fromHash();
+
+// Exposed so a headless check can render every model.
+(window as unknown as { gallery: object }).gallery = { ids: ALL.map((m) => m.id), open, close };

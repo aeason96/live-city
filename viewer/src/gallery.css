@@ -1,0 +1,46 @@
+:root { color-scheme: light dark; --bg: light-dark(#e7e4df, #171513); --panel: light-dark(#fff, #23201d); --ink: light-dark(#1b1a18, #ece8e2); --muted: light-dark(#5d5850, #aaa39a); --accent: #c8371e; --line: light-dark(#d2cdc5, #3a3631); }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 "Schibsted Grotesk", system-ui, sans-serif; overflow-x: clip; }
+header, main { max-width: 1240px; margin: 0 auto; padding: 0 16px; }
+header { padding-top: 28px; }
+h1 { font-size: clamp(32px, 6vw, 52px); line-height: 1.05; margin: 0 0 12px; }
+header p { max-width: 68ch; margin: 0 0 16px; color: var(--muted); }
+nav { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 8px; border-bottom: 2px solid var(--ink); }
+nav a { flex: none; padding: 10px 12px; color: var(--ink); text-decoration: none; font-weight: 600; border-radius: 6px; }
+nav a:hover, nav a:focus-visible { background: var(--panel); }
+@media (min-width: 900px) { header nav { position: sticky; top: 0; background: var(--bg); z-index: 1; } }
+html { scroll-padding-top: 72px; }
+section { padding: 28px 0 8px; }
+h2 { font-size: 26px; line-height: 1.1; margin: 0 0 4px; }
+.blurb { margin: 0 0 16px; color: var(--muted); max-width: 70ch; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 14px; }
+.card { display: flex; flex-direction: column; gap: 2px; padding: 0 0 12px; text-align: start; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer; }
+.card:hover, .card:focus-visible { border-color: var(--accent); outline: none; }
+.card canvas { width: 100%; aspect-ratio: 4 / 3; background: #dfe5e8; margin-bottom: 8px; }
+.card:not(.drawn) canvas { background: linear-gradient(90deg, #dfe5e8, #eef1f2, #dfe5e8); }
+.label { padding: 0 12px; font-size: 17px; font-weight: 600; }
+.label b { color: var(--accent); margin-right: 4px; }
+.note { padding: 0 12px; font-size: 14px; color: var(--muted); }
+.palettes { display: grid; grid-template-columns: minmax(0, 14em) minmax(0, 1fr); gap: 10px 16px; margin: 0 0 48px; }
+.palettes dt { font-weight: 600; }
+.palettes dd { margin: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.palettes i { width: 32px; height: 32px; border-radius: 4px; border: 1px solid var(--line); }
+@media (max-width: 600px) { .palettes { grid-template-columns: minmax(0, 1fr); } .palettes dd { margin-bottom: 8px; } }
+dialog { width: min(100vw, 1100px); height: min(100dvh, 820px); max-width: 100vw; max-height: 100dvh; padding: 0; border: 0; border-radius: 10px; background: var(--panel); color: var(--ink); display: none; flex-direction: column; overflow: hidden; }
+dialog[open] { display: flex; }
+dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+@media (max-width: 700px) { dialog { border-radius: 0; width: 100vw; height: 100dvh; } }
+dialog canvas { flex: 1; width: 100%; min-height: 0; display: block; touch-action: none; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+.info h2 { font-size: 20px; margin: 0; }
+.info p { margin: 0; font-size: 14px; color: var(--muted); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.controls button { min-width: 44px; min-height: 44px; padding: 0 14px; font: inherit; font-weight: 600; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.controls button:focus-visible { outline: 2px solid var(--accent); }
+#v-variants { display: inline-flex; gap: 6px; align-items: center; }
+#v-variants[hidden], #v-progress-box[hidden] { display: none; }
+#v-progress-box { display: inline-flex; gap: 8px; align-items: center; }
+#v-progress { width: 160px; accent-color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }

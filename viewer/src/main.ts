@@ -190,6 +190,18 @@ function showClock() {
   if (haveDay) view.setTimeOfDay(clock);
 }
 
+/**
+ * At a fast clock, real speeds would flash people and cars across town in
+ * a blink. Each trip is shown leaving on time but moving this many times
+ * slower, so on screen things move at about 10 times real speed. Trips
+ * are then under way for longer, so more of them are seen at once.
+ */
+const MOTION_SPEED = 10;
+const MAX_SLOW = 60;
+function slowMotion() {
+  return Math.min(MAX_SLOW, Math.max(1, Number(speed.value) / MOTION_SPEED));
+}
+
 /** Late night, when the streets are nearly empty, the clock runs faster. */
 function nightFactor(t: number) {
   const night = t < 5.5 * 3600 || t >= 22.5 * 3600;
@@ -199,10 +211,18 @@ function nightFactor(t: number) {
 function requestMovers() {
   if (moversPending || busy || !haveDay) return;
   moversPending = true;
-  send({ type: "movers", t: clock * 1000 });
+  send({ type: "movers", t: clock * 1000, slow: slowMotion() });
 }
 
+function showMotionNote() {
+  const slow = slowMotion();
+  $("motion-note").textContent =
+    fast() || slow <= 1 ? "" : `People and cars move ${Math.round(slow)}× slower than the clock so you can follow them.`;
+}
+showMotionNote();
+
 speed.onchange = () => {
+  showMotionNote();
   // Leaving "growth only" while running: pick the day back up at midnight.
   if (playing) setPlaying(true);
 };

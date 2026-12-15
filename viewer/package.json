@@ -7,7 +7,8 @@
     "wasm": "scripts/build-wasm.sh web",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "gallery": "vite build --config vite.gallery.config.ts"
   },
   "dependencies": {
     "three": "^0.187.0"
