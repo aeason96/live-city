@@ -10,3 +10,6 @@ out="$root/viewer/pkg"
 cargo build --release --target wasm32-unknown-unknown -p lc-wasm --manifest-path "$root/Cargo.toml"
 wasm-bindgen --target "$target" --out-dir "$out" \
   "$root/target/wasm32-unknown-unknown/release/lc_wasm.wasm"
+# The viewer package is an ES module; mark the Node build as CommonJS.
+[ "$target" = "nodejs" ] && echo '{"type": "commonjs"}' > "$out/package.json"
+exit 0
