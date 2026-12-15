@@ -45,7 +45,14 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
           positions.buffer,
           streets.buffer,
         ]);
+        post({ type: "policies", values: JSON.parse(sim.policies_json()) });
         sendState(start, false);
+        break;
+      }
+      case "street": {
+        if (!sim?.set_street(m.a, m.b, m.kind)) throw new Error("no street there");
+        const streets = sim.streets();
+        post({ type: "streets", streets }, [streets.buffer]);
         break;
       }
       case "grow":
@@ -64,7 +71,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
       }
       case "policy":
         if (!sim?.set_policy(m.name, m.value)) throw new Error(`unknown policy ${m.name}`);
-        sendState(start, false);
+        post({ type: "policies", values: JSON.parse(sim.policies_json()) });
         break;
     }
   } catch (err) {

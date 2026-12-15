@@ -5,7 +5,8 @@ export type ToWorker =
   | { type: "grow"; days: number }
   | { type: "traffic" }
   | { type: "policy"; name: string; value: number }
-  | { type: "movers"; t: number };
+  | { type: "movers"; t: number }
+  | { type: "street"; a: number; b: number; kind: number };
 
 export interface Line {
   name: string;
@@ -49,6 +50,8 @@ export type FromWorker =
       /** Wall time the step took, for the status line. */
       ms: number;
     }
+  | { type: "streets"; streets: Uint32Array }
+  | { type: "policies"; values: Record<string, number> }
   | {
       type: "movers";
       t: number;

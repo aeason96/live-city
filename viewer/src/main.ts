@@ -36,6 +36,16 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     moversPending = false;
     return;
   }
+  if (m.type === "streets") {
+    view.setStreets(m.streets);
+    status.textContent = "Street rebuilt. Run a traffic day to see how people adapt.";
+    setBusy(false);
+    return;
+  }
+  if (m.type === "policies") {
+    showPolicies(m.values);
+    return;
+  }
   if (m.type === "static") {
     view.setStatic(m.positions, m.streets, m.lines);
     return;
@@ -131,6 +141,65 @@ requestAnimationFrame(tick);
 showClock();
 
 showTraffic.onchange = () => view.colorStreets(showTraffic.checked ? volume : undefined);
+
+// Street tool: pick a kind, then click streets to rebuild them.
+let buildKind = -1;
+const toolButtons = [...document.querySelectorAll<HTMLButtonElement>("#tools button")];
+for (const b of toolButtons) {
+  b.onclick = () => {
+    buildKind = Number(b.dataset.kind);
+    toolButtons.forEach((x) => x.classList.toggle("active", x === b));
+    document.body.classList.toggle("building", buildKind >= 0);
+  };
+}
+const canvas = $<HTMLCanvasElement>("view");
+let downAt: [number, number] | undefined;
+canvas.addEventListener("pointerdown", (e) => (downAt = [e.clientX, e.clientY]));
+canvas.addEventListener("pointerup", (e) => {
+  // A click, not the end of a drag.
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
+  if (buildKind < 0 || busy) return;
+  const street = view.pickStreet(e.clientX, e.clientY);
+  if (!street) return;
+  setBusy(true);
+  send({ type: "street", a: street[0], b: street[1], kind: buildKind });
+});
+
+// Policy levers: [key, label, min, max, step, format].
+const LEVERS: [string, string, number, number, number, (v: number) => string][] = [
+  ["transit_fare", "Transit fare", 0, 10, 0.5, (v) => `$${v.toFixed(2)}`],
+  ["parking_price", "Parking charge per trip", 0, 15, 0.5, (v) => `$${v.toFixed(2)}`],
+  ["fuel_tax_per_hour", "Fuel tax per driving hour", 0, 20, 1, (v) => `$${v.toFixed(0)}`],
+  ["max_floors", "Height limit", 1, 30, 1, (v) => `${v} floors`],
+  ["max_far", "Max floor area ratio", 0.5, 12, 0.5, (v) => v.toFixed(1)],
+  ["max_lot_coverage", "Max lot coverage", 0.2, 1, 0.05, (v) => `${Math.round(v * 100)}%`],
+  ["parking_per_home", "Parking spaces per home", 0, 3, 0.25, (v) => v.toFixed(2)],
+  ["parking_per_100m2_commercial", "Parking per 100 m² commercial", 0, 5, 0.25, (v) => v.toFixed(2)],
+  ["building_tax_rate", "Building tax (yearly)", 0, 0.05, 0.0025, (v) => `${(v * 100).toFixed(2)}%`],
+  ["land_tax_rate", "Land value tax (yearly)", 0, 0.1, 0.005, (v) => `${(v * 100).toFixed(1)}%`],
+];
+const policyList = $("policy-list");
+const outputs = new Map<string, [HTMLInputElement, HTMLOutputElement]>();
+for (const [key, label, min, max, stepSize, format] of LEVERS) {
+  const div = document.createElement("div");
+  div.className = "policy";
+  div.innerHTML = `<label>${label}<output></output></label><input type="range" min="${min}" max="${max}" step="${stepSize}" />`;
+  const input = div.querySelector("input")!;
+  const out = div.querySelector("output")!;
+  input.oninput = () => (out.textContent = format(Number(input.value)));
+  input.onchange = () => send({ type: "policy", name: key, value: Number(input.value) });
+  outputs.set(key, [input, out]);
+  policyList.appendChild(div);
+}
+function showPolicies(values: Record<string, number>) {
+  for (const [key, , , , , format] of LEVERS) {
+    const [input, out] = outputs.get(key)!;
+    const v = values[key];
+    if (v === undefined) continue;
+    input.value = String(v);
+    out.textContent = format(v);
+  }
+}
 
 const seed = Number(new URLSearchParams(location.search).get("seed") ?? 7);
 send({ type: "init", seed });

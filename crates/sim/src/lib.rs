@@ -8,7 +8,7 @@ use lc_economy::{BudgetInputs, Costs, DailyBudget, Policies};
 use lc_land::{AccessParams, BuildRules, Land, Location, Market, RoundReport, Use};
 use lc_movement::{CarJourney, Links};
 use lc_network::ChQuery;
-use lc_network::{ContractionHierarchy, Graph, Profile};
+use lc_network::{ContractionHierarchy, EdgeSpec, Graph, Modes, Profile};
 use lc_transit::Timetable;
 
 /// Simulated time, in milliseconds since the start of day 0.
@@ -74,6 +74,41 @@ struct StaticRouters {
 impl std::fmt::Debug for StaticRouters {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "StaticRouters({:x})", self.fingerprint)
+    }
+}
+
+/// What a street is built as. Speeds match the synthetic grid towns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreetKind {
+    /// Gone: nobody can use it (kept as an edge so indices stay stable).
+    Removed,
+    /// Walking and cycling only.
+    CarFree,
+    /// 30 km/h, one lane each way, open to all.
+    Local,
+    /// 50 km/h, two lanes each way, open to all.
+    Avenue,
+    /// 100 km/h, three lanes each way, cars only.
+    Expressway,
+}
+
+impl StreetKind {
+    pub fn modes(self) -> Modes {
+        let walk_bike = Modes::WALK | Modes::BIKE;
+        match self {
+            StreetKind::Removed => Modes::empty(),
+            StreetKind::CarFree => walk_bike,
+            StreetKind::Local | StreetKind::Avenue => walk_bike | Modes::CAR,
+            StreetKind::Expressway => Modes::CAR,
+        }
+    }
+
+    pub fn speed_mps(self) -> f32 {
+        match self {
+            StreetKind::Removed | StreetKind::CarFree | StreetKind::Local => 8.3,
+            StreetKind::Avenue => 13.9,
+            StreetKind::Expressway => 27.8,
+        }
     }
 }
 
@@ -504,6 +539,59 @@ impl City {
         h
     }
 
+    /// Rewrites streets in place. `change(from, to, edge)` returns the new
+    /// `(speed m/s, modes)` for an edge, or `None` to keep it. Edge order and
+    /// node positions are kept, so per-edge data stays valid; changed edges
+    /// forget what drivers learned about them.
+    pub fn rebuild_streets(
+        &mut self,
+        change: impl Fn(u32, u32, &lc_network::Edge) -> Option<(f32, Modes)>,
+    ) -> usize {
+        let g = &self.network;
+        let mut specs = Vec::with_capacity(g.edge_count());
+        let mut changed = Vec::new();
+        for u in 0..g.node_count() as u32 {
+            for i in g.edge_range(u) {
+                let e = g.edge(i);
+                let old_speed = e.length_m as f32 / (e.car_ms.max(1) as f32 / 1000.0);
+                let (speed_mps, modes) = match change(u, e.to, e) {
+                    Some(new) => {
+                        changed.push(i);
+                        new
+                    }
+                    None => (old_speed, e.modes),
+                };
+                specs.push(EdgeSpec {
+                    from: u,
+                    to: e.to,
+                    length_m: e.length_m as f32,
+                    speed_mps,
+                    modes,
+                });
+            }
+        }
+        let mut network = Graph::from_edges(g.node_count(), &specs);
+        if !g.positions().is_empty() {
+            network = network.with_positions(g.positions().to_vec());
+        }
+        self.network = network;
+        if self.car_weights.len() == self.network.edge_count() {
+            for &i in &changed {
+                self.car_weights[i] = self.network.edge(i).car_ms;
+            }
+        }
+        changed.len()
+    }
+
+    /// Sets the street between nodes `a` and `b` (both directions) to
+    /// `kind`. Returns false if no street joins them.
+    pub fn set_street(&mut self, a: u32, b: u32, kind: StreetKind) -> bool {
+        let n = self.rebuild_streets(|u, v, _| {
+            ((u, v) == (a, b) || (u, v) == (b, a)).then(|| (kind.speed_mps(), kind.modes()))
+        });
+        n > 0
+    }
+
     fn free_flow_weights(&self) -> Vec<u32> {
         self.network.edges().iter().map(|e| e.car_ms).collect()
     }
@@ -686,5 +774,52 @@ impl City {
 
     pub fn day(&self) -> u64 {
         self.now / MS_PER_DAY
+    }
+}
+
+#[cfg(test)]
+mod street_tests {
+    use super::*;
+
+    #[test]
+    fn set_street_changes_one_street_and_keeps_the_rest() {
+        let mut city = scenario::sandbox_town(1);
+        let (a, b) = (10 * 40 + 20, 11 * 40 + 20); // on the x = 20 avenue
+        let before: Vec<_> = city.network.edges().to_vec();
+        let positions = city.network.positions().to_vec();
+        city.car_weights = city.network.edges().iter().map(|e| e.car_ms + 7).collect();
+
+        assert!(city.set_street(a, b, StreetKind::CarFree));
+        let g = &city.network;
+        assert_eq!(g.positions(), positions.as_slice());
+        assert_eq!(g.edge_count(), before.len());
+        assert!(g.find_edge(a, b, Profile::Car, None).is_none());
+        assert!(g.find_edge(b, a, Profile::Car, None).is_none());
+        let walk = g.find_edge(a, b, Profile::Walk, None).unwrap();
+        let changed: Vec<usize> = (0..before.len())
+            .filter(|&i| g.edge(i) != &before[i])
+            .collect();
+        assert_eq!(changed.len(), 2, "only the two directions change");
+        assert!(changed.contains(&walk));
+        // Learned times survive everywhere else; the changed street resets.
+        for (i, old) in before.iter().enumerate() {
+            let expect = if changed.contains(&i) {
+                g.edge(i).car_ms
+            } else {
+                old.car_ms + 7
+            };
+            assert_eq!(city.car_weights[i], expect);
+        }
+
+        assert!(city.set_street(a, b, StreetKind::Avenue));
+        assert_eq!(
+            city.network.edges(),
+            before.as_slice(),
+            "back to the original avenue"
+        );
+        assert!(
+            !city.set_street(0, 1599, StreetKind::Local),
+            "no street joins far corners"
+        );
     }
 }

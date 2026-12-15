@@ -896,25 +896,12 @@ fn close_to_cars(city: &mut City, closed: impl Fn(u32, u32) -> bool) {
     });
 }
 
-/// Rewrites every edge's allowed modes. Learned driving times are reset.
+/// Rewrites every edge's allowed modes, keeping its speed.
 fn set_modes(city: &mut City, modes_of: impl Fn(u32, u32, Modes) -> Modes) {
-    let g = &city.network;
-    let mut specs = Vec::with_capacity(g.edge_count());
-    for u in 0..g.node_count() as u32 {
-        for i in g.edge_range(u) {
-            let e = g.edge(i);
-            let modes = modes_of(u, e.to, e.modes);
-            specs.push(EdgeSpec {
-                from: u,
-                to: e.to,
-                length_m: e.length_m as f32,
-                speed_mps: e.length_m as f32 / (e.car_ms.max(1) as f32 / 1000.0),
-                modes,
-            });
-        }
-    }
-    city.network = Graph::from_edges(g.node_count(), &specs);
-    city.car_weights.clear();
+    city.rebuild_streets(|a, b, e| {
+        let modes = modes_of(a, b, e.modes);
+        (modes != e.modes).then(|| (e.length_m as f32 / (e.car_ms.max(1) as f32 / 1000.0), modes))
+    });
 }
 
 /// The grid town split by a river along row 20: cars cross only on one
