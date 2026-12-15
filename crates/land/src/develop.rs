@@ -208,15 +208,32 @@ pub struct Template {
     pub upper: Use,
     pub min_floors: u8,
     pub max_floors: u8,
+    /// A detached house: one or two homes standing in a yard (see
+    /// [`DETACHED_COVERAGE`]), built cheaply in timber frame.
+    pub detached: bool,
 }
 
-pub const TEMPLATES: [Template; 7] = [
+/// Share of its lot a detached house covers: the rest is front yard,
+/// garden and driveway.
+pub const DETACHED_COVERAGE: f32 = 0.3;
+/// Most floor area a detached house has: two homes' worth.
+pub const DETACHED_MAX_M2: f32 = 180.0;
+/// Building cost of a timber-frame house relative to flats per m² (before
+/// flats' extra cost per storey): no lifts, shared stairs or fire
+/// separation, and light foundations. Where rents are too low for flats
+/// to pay, or tenants' cars would need more parking than a lot can hold,
+/// a house can still pay; where rents are high, flats earn far more from
+/// the same lot. So houses fill the cheaper land at the edge of town.
+pub const DETACHED_COST_FACTOR: f32 = 0.9;
+
+pub const TEMPLATES: [Template; 8] = [
     // Flats.
     Template {
         ground: Use::Housing,
         upper: Use::Housing,
         min_floors: 1,
         max_floors: 30,
+        detached: false,
     },
     // Shop with flats above: the classic main street building.
     Template {
@@ -224,6 +241,7 @@ pub const TEMPLATES: [Template; 7] = [
         upper: Use::Housing,
         min_floors: 2,
         max_floors: 30,
+        detached: false,
     },
     // A single-storey shop.
     Template {
@@ -231,6 +249,7 @@ pub const TEMPLATES: [Template; 7] = [
         upper: Use::Retail,
         min_floors: 1,
         max_floors: 1,
+        detached: false,
     },
     // Offices over shops.
     Template {
@@ -238,6 +257,7 @@ pub const TEMPLATES: [Template; 7] = [
         upper: Use::Office,
         min_floors: 2,
         max_floors: 30,
+        detached: false,
     },
     // Office building.
     Template {
@@ -245,6 +265,7 @@ pub const TEMPLATES: [Template; 7] = [
         upper: Use::Office,
         min_floors: 1,
         max_floors: 30,
+        detached: false,
     },
     // Workshop or light industry.
     Template {
@@ -252,6 +273,7 @@ pub const TEMPLATES: [Template; 7] = [
         upper: Use::Workshop,
         min_floors: 1,
         max_floors: 2,
+        detached: false,
     },
     // Live-work: workshop below, homes above.
     Template {
@@ -259,6 +281,15 @@ pub const TEMPLATES: [Template; 7] = [
         upper: Use::Housing,
         min_floors: 2,
         max_floors: 4,
+        detached: false,
+    },
+    // A detached house in its yard.
+    Template {
+        ground: Use::Housing,
+        upper: Use::Housing,
+        min_floors: 1,
+        max_floors: 2,
+        detached: true,
     },
 ];
 
@@ -311,7 +342,15 @@ pub fn price(
     }
     // Footprint shrinks if surface parking is needed; try surface parking
     // first and fall back to structured parking.
-    let max_fp = parcel_area * rules.max_lot_coverage;
+    let coverage = if t.detached {
+        rules.max_lot_coverage.min(DETACHED_COVERAGE)
+    } else {
+        rules.max_lot_coverage
+    };
+    let mut max_fp = parcel_area * coverage;
+    if t.detached {
+        max_fp = max_fp.min(DETACHED_MAX_M2 / floors as f32);
+    }
     let far_fp = parcel_area * rules.max_far / floors as f32;
     let mut best: Option<Proposal> = None;
     for structured in [false, true] {
@@ -349,7 +388,11 @@ pub fn price(
         // A building tax is a yearly charge proportional to value, so it
         // works like a higher capitalisation rate.
         let value = income / (market.cap_rate + market.building_tax_rate);
-        let cost_m2 = market.build_cost_m2 + market.build_cost_per_floor_m2 * floors as f32;
+        let cost_m2 = if t.detached {
+            market.build_cost_m2 * DETACHED_COST_FACTOR
+        } else {
+            market.build_cost_m2 + market.build_cost_per_floor_m2 * floors as f32
+        };
         let parking_cost = if structured {
             spaces * market.structured_parking_cost
         } else {
@@ -563,6 +606,29 @@ mod tests {
             margin: [0.0; 5],
             cars_per_household: 0.0,
         }
+    }
+
+    #[test]
+    fn houses_where_rents_are_low_flats_where_high() {
+        let (rules, market) = (BuildRules::default(), Market::default());
+        let homes_only = |r: f32| [r, 0.0, 0.0, 0.0, 0.0];
+        let area = 14.0 * 28.0;
+        // Rents that pay for a timber house but not for flats.
+        let house = best_proposal(area, &homes_only(120.0), &rules, &market).expect("a house pays");
+        let b = house.building;
+        assert!(
+            b.floors <= 2 && b.total_floor_m2() <= DETACHED_MAX_M2 + 0.1,
+            "{b:?}"
+        );
+        assert!(b.footprint_m2 <= DETACHED_COVERAGE * area + 0.1);
+        // Where rents are high, flats earn far more from the same lot.
+        let flats = best_proposal(area, &homes_only(300.0), &rules, &market)
+            .expect("flats pay")
+            .building;
+        assert!(
+            flats.floors > 2 && flats.total_floor_m2() > 5.0 * DETACHED_MAX_M2,
+            "{flats:?}"
+        );
     }
 
     #[test]
