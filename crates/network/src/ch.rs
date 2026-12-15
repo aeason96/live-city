@@ -349,8 +349,8 @@ impl<'a> ChQuery<'a> {
 
     fn reset(&mut self) {
         for &t in &self.touched {
-            for side in 0..2 {
-                self.dist[side][t as usize] = INF;
+            for dist in &mut self.dist {
+                dist[t as usize] = INF;
             }
         }
         self.touched.clear();
