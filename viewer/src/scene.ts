@@ -53,6 +53,8 @@ export class CityScene {
     this.controls.minDistance = 100;
     this.controls.maxDistance = 12000;
     this.controls.enableDamping = true;
+    this.controls.screenSpacePanning = false; // pan along the ground
+    this.setBuilding(false);
 
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8d8a7a, 1.6));
     const sun = (this.sun = new THREE.DirectionalLight(0xfff4e0, 2.2));
@@ -73,6 +75,49 @@ export class CityScene {
       this.controls.update();
       this.renderer.render(this.scene, this.camera);
     });
+  }
+
+  /**
+   * Mouse buttons: right-drag always pans and middle-drag turns. Left-drag
+   * also pans while just looking, and is free for clicks while building.
+   */
+  setBuilding(building: boolean) {
+    this.controls.mouseButtons = {
+      LEFT: building ? null : THREE.MOUSE.PAN,
+      MIDDLE: THREE.MOUSE.ROTATE,
+      RIGHT: THREE.MOUSE.PAN,
+    };
+  }
+
+  /**
+   * Moves the view from held keys: `forward`/`right` in -1..1 slide over
+   * the ground, `turn` in -1..1 orbits, `zoom` in -1..1 moves closer or
+   * further. Speed scales with height so it feels the same at any zoom.
+   */
+  nudge(dt: number, forward: number, right: number, turn: number, zoom: number) {
+    const cam = this.camera.position;
+    const target = this.controls.target;
+    const offset = cam.clone().sub(target);
+    if (forward || right) {
+      const ahead = new THREE.Vector3(-offset.x, 0, -offset.z).normalize();
+      const side = new THREE.Vector3(-ahead.z, 0, ahead.x);
+      const speed = Math.max(150, offset.length()) * 0.5 * dt;
+      const move = ahead.multiplyScalar(forward * speed).add(side.multiplyScalar(right * speed));
+      cam.add(move);
+      target.add(move);
+    }
+    if (turn) {
+      offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), turn * 1.6 * dt);
+      cam.copy(target).add(offset);
+    }
+    if (zoom) {
+      const len = THREE.MathUtils.clamp(
+        offset.length() * Math.exp(-zoom * 1.5 * dt),
+        this.controls.minDistance,
+        this.controls.maxDistance,
+      );
+      cam.copy(target).add(offset.setLength(len));
+    }
   }
 
   resize() {

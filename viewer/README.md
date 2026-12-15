@@ -29,7 +29,7 @@ npm run wasm      # build the simulation for the browser
 npm run dev       # open the printed localhost URL
 ```
 
-Drag to pan, right-drag to rotate, scroll to zoom. **Grow** advances one
+Move the map with WASD or the arrow keys, or drag (right-drag while a build tool is active). Q/E or middle-drag turn it; scroll or R/F zoom. **Grow** advances one
 day at a time (developers build, people move in). **Run a traffic day** plans
 everyone's trips and drives them; streets are then coloured by car volume
 (grey = unused, green to red = busiest). Add `?seed=N` to the URL for a
