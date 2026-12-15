@@ -71,6 +71,15 @@ assert.ok(valley.street_bridges().some((b) => b === 1), "streets across the rive
 for (let d = 0; d < 5; d++) valley.grow_day();
 assert.ok(valley.households() > 0, "people move into the valley");
 
+// A generated demo town on lakes: editable streets, lines, and growth.
+const lakeTown = Sim.demo_land(5, 3);
+assert.ok(lakeTown.editable());
+assert.ok(lakeTown.streets().length / 4 > 300, "the town has streets");
+assert.ok(JSON.parse(lakeTown.drawn_lines_json()).length >= 2, "and trams or buses");
+assert.ok(!lakeTown.can_undo(), "the ready-made town is not undoable");
+for (let d = 0; d < 3; d++) lakeTown.grow_day();
+assert.ok(lakeTown.households() > 0, "people move into the lakeside town");
+
 console.log(
   `ok: ${sim.households()} households, ${buildings.length / 12} buildings, ` +
     `10 growth days in ${growMs.toFixed(0)} ms, traffic day in ${trafficMs.toFixed(0)} ms ` +

@@ -151,7 +151,7 @@ impl City {
 
     /// Rebuilds the network from the street map, lays out lots along the
     /// streets, and rebuilds the timetable.
-    fn rebuild_network(&mut self) {
+    pub(crate) fn rebuild_network(&mut self) {
         if let Some(map) = &self.street_map {
             self.network = map.to_graph();
         }

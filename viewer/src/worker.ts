@@ -67,7 +67,12 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     switch (m.type) {
       case "init":
         sim?.free();
-        sim = m.blank ? Sim.blank_land(m.seed, m.landform ?? 0) : new Sim(m.seed);
+        sim =
+          m.kind === "blank"
+            ? Sim.blank_land(m.seed, m.landform ?? 0)
+            : m.kind === "demo"
+              ? Sim.demo_land(m.seed, m.landform ?? 0)
+              : new Sim(m.seed);
         sendNetwork(false);
         post({ type: "policies", values: JSON.parse(sim.policies_json()) });
         sendState(start, false);

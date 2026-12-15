@@ -33,6 +33,12 @@ npm run wasm      # build the simulation for the browser
 npm run dev       # open the printed localhost URL
 ```
 
+**Land** picks the ground for a new map: flat, rolling hills, a river
+valley, lakes, highlands or a coast; 🎲 makes new land of the same kind.
+**Demo town** lays out a new town fitted to that land each time it is
+pressed. `?demo` opens a generated town, `?demo=classic` the old flat grid
+town, and `?land=N` picks the land (0 flat to 5 coast).
+
 Move the map with WASD or the arrow keys, or drag (right-drag while a build tool is active). Q/E or middle-drag turn it; scroll or R/F zoom. **Grow** advances one
 day at a time (developers build, people move in). **Run a traffic day** plans
 everyone's trips and drives them; streets are then coloured by car volume

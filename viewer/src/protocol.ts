@@ -4,8 +4,9 @@ export type ToWorker =
   | {
       type: "init";
       seed: number;
-      blank: boolean;
-      /** Land for a blank map: 0 flat, 1 hills, 2 river valley, 3 lakes, 4 highlands, 5 coast. */
+      /** A blank map, a town generated on the land, or the classic flat demo grid. */
+      kind: "blank" | "demo" | "classic";
+      /** Land for a blank map or generated town: 0 flat, 1 hills, 2 river valley, 3 lakes, 4 highlands, 5 coast. */
       landform?: number;
     }
   | { type: "draw"; from: [number, number]; to: [number, number]; kind: number }
