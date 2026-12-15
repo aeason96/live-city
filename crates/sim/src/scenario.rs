@@ -81,6 +81,7 @@ pub fn all() -> Vec<Scenario> {
         height_limit(),
         city_grows(),
         towns_build_what_they_can_fill(),
+        houses_fill_the_edge(),
         sprawl_costs_more(),
         land_value_tax(),
         parking_price_rise(),
@@ -172,6 +173,59 @@ fn towns_build_what_they_can_fill() -> Scenario {
             }
             if g("mean_m_from_centre") > 800.0 {
                 return Err(format!("buildings average {:.0} m from the centre", g("mean_m_from_centre")));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn houses_fill_the_edge() -> Scenario {
+    Scenario {
+        name: "detached_houses_fill_the_edge",
+        description: "The sandbox town grown for 80 days: detached houses (one or two homes in a yard) make up most buildings more than 900 m from the centre, where rents are too low for flats to pay, and almost none within 300 m of it, where flats earn far more from the same lot.",
+        seed: 81,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = sandbox_town(city.seed);
+            for _ in 0..80 {
+                c.grow_day(0.1);
+            }
+            let centre = 20.0 * 100.0;
+            let (mut inner, mut outer) = ((0.0, 0.0), (0.0, 0.0));
+            for b in &c.land.buildings {
+                let p = c.land.parcels[b.parcel as usize].front[0];
+                let r = (p[0] - centre).hypot(p[1] - centre);
+                let house = b.floors <= 2
+                    && b.floor_m2[lc_land::Use::Housing.index()] == b.total_floor_m2()
+                    && b.total_floor_m2() <= lc_land::develop::DETACHED_MAX_M2 + 1.0;
+                let h = if house { 1.0 } else { 0.0 };
+                if r < 300.0 {
+                    inner = (inner.0 + h, inner.1 + 1.0);
+                } else if r > 900.0 {
+                    outer = (outer.0 + h, outer.1 + 1.0);
+                }
+            }
+            let mut m = Metrics::default();
+            m.set("households", c.population.household_count() as f64);
+            m.set("buildings_within_300m", inner.1);
+            m.set("house_share_within_300m", inner.0 / f64::max(inner.1, 1.0));
+            m.set("buildings_beyond_900m", outer.1);
+            m.set("house_share_beyond_900m", outer.0 / f64::max(outer.1, 1.0));
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("buildings_within_300m") < 20.0 || g("buildings_beyond_900m") < 20.0 {
+                return Err("the town did not reach both its centre and its edge".into());
+            }
+            let (inner, outer) = (g("house_share_within_300m"), g("house_share_beyond_900m"));
+            if inner > 0.1 || outer < 0.5 {
+                return Err(format!(
+                    "houses are {:.0}% of central buildings and {:.0}% of those at the edge",
+                    inner * 100.0,
+                    outer * 100.0
+                ));
             }
             Ok(())
         },
