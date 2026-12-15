@@ -1,4 +1,5 @@
 import { CityScene } from "./scene";
+import { Editor } from "./editor";
 import type { FromWorker, ToWorker } from "./protocol";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -10,6 +11,12 @@ const play = $<HTMLButtonElement>("play");
 const trafficBtn = $<HTMLButtonElement>("traffic");
 const showTraffic = $<HTMLInputElement>("show-traffic");
 const status = $("status");
+const editor = new Editor(view, $<HTMLCanvasElement>("view"), (m) => {
+  if (busy) return false;
+  setBusy(true);
+  send(m);
+  return true;
+});
 const fmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
 let playing = false;
@@ -36,18 +43,25 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     moversPending = false;
     return;
   }
-  if (m.type === "streets") {
-    view.setStreets(m.streets);
-    status.textContent = "Street rebuilt. Run a traffic day to see how people adapt.";
+  if (m.type === "network") {
+    if (!m.edit) view.setWorld(m.worldSize);
+    if (m.edit) {
+      // Edge numbers changed: the last traffic day no longer applies.
+      volume = undefined;
+      showTraffic.checked = false;
+      replayBox.disabled = true;
+      replaying = false;
+      replayPlay.textContent = "▶";
+      view.setMovers(new Float32Array(), new Float32Array());
+      $("congestion").textContent = "–";
+    }
+    view.setNetwork(m.positions, m.streets, m.lines);
+    editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable);
     setBusy(false);
     return;
   }
   if (m.type === "policies") {
     showPolicies(m.values);
-    return;
-  }
-  if (m.type === "static") {
-    view.setStatic(m.positions, m.streets, m.lines);
     return;
   }
   $("day").textContent = String(m.day);
@@ -67,7 +81,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     replayBox.disabled = false;
     requestMovers();
   } else {
-    status.textContent = `Day ${m.day} simulated in ${(m.ms / 1000).toFixed(1)} s`;
+    if (m.day > 0) status.textContent = `Day ${m.day} simulated in ${(m.ms / 1000).toFixed(1)} s`;
   }
   setBusy(false);
   if (playing) step();
@@ -142,29 +156,6 @@ showClock();
 
 showTraffic.onchange = () => view.colorStreets(showTraffic.checked ? volume : undefined);
 
-// Street tool: pick a kind, then click streets to rebuild them.
-let buildKind = -1;
-const toolButtons = [...document.querySelectorAll<HTMLButtonElement>("#tools button")];
-for (const b of toolButtons) {
-  b.onclick = () => {
-    buildKind = Number(b.dataset.kind);
-    toolButtons.forEach((x) => x.classList.toggle("active", x === b));
-    document.body.classList.toggle("building", buildKind >= 0);
-  };
-}
-const canvas = $<HTMLCanvasElement>("view");
-let downAt: [number, number] | undefined;
-canvas.addEventListener("pointerdown", (e) => (downAt = [e.clientX, e.clientY]));
-canvas.addEventListener("pointerup", (e) => {
-  // A click, not the end of a drag.
-  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
-  if (buildKind < 0 || busy) return;
-  const street = view.pickStreet(e.clientX, e.clientY);
-  if (!street) return;
-  setBusy(true);
-  send({ type: "street", a: street[0], b: street[1], kind: buildKind });
-});
-
 // Policy levers: [key, label, min, max, step, format].
 const LEVERS: [string, string, number, number, number, (v: number) => string][] = [
   ["transit_fare", "Transit fare", 0, 10, 0.5, (v) => `$${v.toFixed(2)}`],
@@ -201,8 +192,21 @@ function showPolicies(values: Record<string, number>) {
   }
 }
 
-const seed = Number(new URLSearchParams(location.search).get("seed") ?? 7);
-send({ type: "init", seed });
+const params = new URLSearchParams(location.search);
+const seed = Number(params.get("seed") ?? 7);
+function newCity(blank: boolean) {
+  playing = false;
+  play.textContent = "▶ Grow";
+  setBusy(true);
+  editor.reset();
+  status.textContent = blank
+    ? "A blank map. Draw some streets, then press Grow and watch people move in."
+    : "The demo town. Press Grow to watch it fill up.";
+  send({ type: "init", seed, blank });
+}
+$("new-blank").onclick = () => newCity(true);
+$("new-demo").onclick = () => newCity(false);
+newCity(params.get("demo") === null);
 // Debug hook for automated screenshots: window.liveCity.grow(n).
 (window as unknown as { liveCity: object }).liveCity = {
   grow: (days: number) => {
@@ -210,6 +214,7 @@ send({ type: "init", seed });
     send({ type: "grow", days });
   },
   traffic: () => trafficBtn.click(),
+  editor,
   at: (hours: number) => {
     clock = hours * 3600;
     showClock();

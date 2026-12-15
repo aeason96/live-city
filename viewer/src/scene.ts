@@ -13,7 +13,6 @@ const STREET_COLOR = [0xd9cfb8, 0x8a8f94, 0x6c7176, 0x4f5459, 0xa9bf8f].map((c) 
 
 // Housing, retail, office, workshop, civic.
 const USE_COLOR = [0xe8d2a6, 0xe07a4f, 0x6f8fc9, 0x9a8f80, 0x7fb07a].map((c) => new THREE.Color(c));
-const LINE_COLOR: Record<string, number> = { tram: 0xc0392b, bus: 0x2e86c1, metro: 0x8e44ad, rail: 0x2c3e50 };
 
 /** Converts simulation metres (x east, y north) to scene coordinates. */
 function toScene(x: number, y: number, centre: THREE.Vector2): [number, number] {
@@ -32,6 +31,10 @@ export class CityScene {
   private streets?: THREE.Mesh;
   private streetRecords?: Uint32Array;
   private buildings?: THREE.InstancedMesh;
+  private grid?: THREE.GridHelper;
+  private sun: THREE.DirectionalLight;
+  private lines = new THREE.Group();
+  private preview = new THREE.Group();
   private cars = movers(20000, [14, 5, 6], 0xf4f1ea);
   private transit = movers(400, [34, 6, 7], 0xffffff);
 
@@ -52,7 +55,7 @@ export class CityScene {
     this.controls.enableDamping = true;
 
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8d8a7a, 1.6));
-    const sun = new THREE.DirectionalLight(0xfff4e0, 2.2);
+    const sun = (this.sun = new THREE.DirectionalLight(0xfff4e0, 2.2));
     sun.position.set(-1500, 3000, 1200);
     sun.castShadow = true;
     sun.shadow.mapSize.set(4096, 4096);
@@ -62,7 +65,7 @@ export class CityScene {
     s.far = 8000;
     this.scene.add(sun);
 
-    this.scene.add(this.cars, this.transit);
+    this.scene.add(this.cars, this.transit, this.lines, this.preview);
 
     window.addEventListener("resize", () => this.resize());
     this.resize();
@@ -79,51 +82,100 @@ export class CityScene {
     this.camera.updateProjectionMatrix();
   }
 
-  /** Builds the parts that do not change as the city grows. */
-  setStatic(positions: Float32Array, streets: Uint32Array, lines: Line[]) {
-    let maxX = 0;
-    let maxY = 0;
-    for (let i = 0; i < positions.length; i += 2) {
-      maxX = Math.max(maxX, positions[i]);
-      maxY = Math.max(maxY, positions[i + 1]);
+  /** Sets up the ground for a square world of `size` metres. */
+  setWorld(size: number) {
+    this.centre.set(size / 2, size / 2);
+    if (this.ground) {
+      this.scene.remove(this.ground, this.grid!);
+      this.ground.geometry.dispose();
     }
-    this.centre.set(maxX / 2, maxY / 2);
-    const pos = (n: number) => toScene(positions[2 * n], positions[2 * n + 1], this.centre);
-
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(maxX + 2000, maxY + 2000),
+    const side = size + 2000;
+    this.ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(side, side),
       new THREE.MeshLambertMaterial({ color: 0xa9bf8f }),
     );
-    ground.rotation.x = -Math.PI / 2;
-    ground.receiveShadow = true;
-    this.scene.add(ground);
+    this.ground.rotation.x = -Math.PI / 2;
+    this.ground.receiveShadow = true;
+    // Faint 100 m grid, for judging distances while drawing.
+    const cells = Math.round(side / 100);
+    this.grid = new THREE.GridHelper(cells * 100, cells, 0x8fa676, 0x9db384);
+    this.grid.position.y = 0.05;
+    this.scene.add(this.ground, this.grid);
+    const sc = this.sun.shadow.camera;
+    sc.left = sc.bottom = -size / 2 - 300;
+    sc.right = sc.top = size / 2 + 300;
+    sc.updateProjectionMatrix();
+    const d = Math.min(size, 4000);
+    this.camera.position.set(-0.2 * d, 0.55 * d, 0.75 * d);
+    this.controls.target.set(0, 0, 0);
+    this.setBuildings(new Float32Array());
+    this.setMovers(new Float32Array(), new Float32Array());
+  }
 
-    this.ground = ground;
+  /** Redraws streets and transit lines, e.g. after an edit. */
+  setNetwork(positions: Float32Array, streets: Uint32Array, lines: Line[]) {
     this.positions = positions;
     this.setStreets(streets);
-
+    const pos = (n: number) => toScene(positions[2 * n], positions[2 * n + 1], this.centre);
+    clearGroup(this.lines);
     // Each frequency line is one route per direction: draw each name once.
     const seen = new Set<string>();
+    const stopGeo = new THREE.CylinderGeometry(9, 9, 2, 16);
     for (const line of lines) {
       if (seen.has(line.name)) continue;
       seen.add(line.name);
       const n = line.nodes.length;
+      const color = lineColor(line.name, line.vehicle);
       const geo = ribbons(n - 1, (i) => {
         const [ax, az] = pos(line.nodes[i]);
-        const [bx, bz] = pos(line.nodes[(i + 1) % n]);
+        const [bx, bz] = pos(line.nodes[i + 1]);
         return { ax, az, bx, bz, width: 5, y: 0.6 };
       });
-      const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: LINE_COLOR[line.vehicle] }));
-      this.scene.add(mesh);
-      const stopGeo = new THREE.CylinderGeometry(9, 9, 2, 16);
-      const stopMat = new THREE.MeshLambertMaterial({ color: LINE_COLOR[line.vehicle] });
+      const mat = new THREE.MeshLambertMaterial({ color });
+      this.lines.add(new THREE.Mesh(geo, mat));
       for (const node of line.nodes) {
-        const stop = new THREE.Mesh(stopGeo, stopMat);
+        const stop = new THREE.Mesh(stopGeo, mat);
         const [x, z] = pos(node);
         stop.position.set(x, 1, z);
-        this.scene.add(stop);
+        this.lines.add(stop);
       }
     }
+  }
+
+  /** Where a screen point hits the ground, in simulation metres. */
+  groundPoint(clientX: number, clientY: number): [number, number] | undefined {
+    if (!this.ground) return undefined;
+    const ndc = new THREE.Vector2((clientX / window.innerWidth) * 2 - 1, -(clientY / window.innerHeight) * 2 + 1);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(ndc, this.camera);
+    const hit = ray.intersectObject(this.ground)[0];
+    if (!hit) return undefined;
+    return [hit.point.x + this.centre.x, -hit.point.z + this.centre.y];
+  }
+
+  /**
+   * Shows a drawing in progress: a polyline through `points` (metres) and
+   * a dot on each of `dots`.
+   */
+  setPreview(points: [number, number][], dots: [number, number][], color: number, width: number) {
+    clearGroup(this.preview);
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.75, depthTest: false });
+    if (points.length >= 2) {
+      const geo = ribbons(points.length - 1, (i) => {
+        const [ax, az] = toScene(points[i][0], points[i][1], this.centre);
+        const [bx, bz] = toScene(points[i + 1][0], points[i + 1][1], this.centre);
+        return { ax, az, bx, bz, width, y: 1.5 };
+      });
+      this.preview.add(new THREE.Mesh(geo, mat));
+    }
+    const dotGeo = new THREE.CylinderGeometry(Math.max(8, width), Math.max(8, width), 3, 20);
+    for (const [x, y] of dots) {
+      const dot = new THREE.Mesh(dotGeo, mat);
+      const [sx, sz] = toScene(x, y, this.centre);
+      dot.position.set(sx, 2, sz);
+      this.preview.add(dot);
+    }
+    for (const child of this.preview.children) child.renderOrder = 10;
   }
 
   /** Rebuilds the street surface, e.g. after a street was changed. */
@@ -155,15 +207,10 @@ export class CityScene {
   pickStreet(clientX: number, clientY: number): [number, number] | undefined {
     const recs = this.streetRecords;
     const positions = this.positions;
-    if (!recs || !positions || !this.ground) return undefined;
-    const ndc = new THREE.Vector2((clientX / window.innerWidth) * 2 - 1, -(clientY / window.innerHeight) * 2 + 1);
-    const ray = new THREE.Raycaster();
-    ray.setFromCamera(ndc, this.camera);
-    const hit = ray.intersectObject(this.ground)[0];
-    if (!hit) return undefined;
-    // Back to simulation metres.
-    const px = hit.point.x + this.centre.x;
-    const py = -hit.point.z + this.centre.y;
+    if (!recs || !positions) return undefined;
+    const p = this.groundPoint(clientX, clientY);
+    if (!p) return undefined;
+    const [px, py] = p;
     let best: [number, number] | undefined;
     let bestD = 40;
     for (let i = 0; i < recs.length; i += 4) {
@@ -259,6 +306,28 @@ function dominantUseColor(rec: Float32Array, offset: number, out: THREE.Color): 
   out.set(0, 0, 0);
   for (let u = 0; u < 5; u++) out.add(USE_COLOR[u].clone().multiplyScalar(rec[offset + u] / Math.max(total, 1)));
   return out.lerp(USE_COLOR[best], 0.5);
+}
+
+/** Removes and frees everything in a group. */
+function clearGroup(g: THREE.Group) {
+  for (const c of [...g.children]) {
+    g.remove(c);
+    if (c instanceof THREE.Mesh) c.geometry.dispose();
+  }
+}
+
+const LINE_PALETTE: Record<string, number[]> = {
+  tram: [0xc0392b, 0xd35400, 0xa93226, 0xe74c3c],
+  bus: [0x2e86c1, 0x1abc9c, 0x2471a3, 0x5dade2],
+  metro: [0x8e44ad, 0x6c3483, 0xa569bd, 0x4a235a],
+  rail: [0x2c3e50],
+};
+
+/** A colour per line: by vehicle, varied by the number in its name. */
+export function lineColor(name: string, vehicle: string): number {
+  const palette = LINE_PALETTE[vehicle] ?? LINE_PALETTE.rail;
+  const n = Number(name.match(/\d+/)?.[0] ?? 0);
+  return palette[n % palette.length];
 }
 
 function distToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
