@@ -105,9 +105,34 @@ pub struct Location {
     /// Premium the least accessible land already has, by use: rents count
     /// only access above it. See [`Location::with_margin`].
     pub margin: [f32; 5],
+    /// Cars per household, citywide.
+    pub cars_per_household: f32,
 }
 
 impl Location {
+    /// How much a car owner at `node` depends on the car: the share of
+    /// their job access that only the car gives, 0..1. Zero where walking
+    /// and transit reach as much as driving.
+    pub fn car_dependence(&self, node: usize) -> f32 {
+        let (t, c) = (self.transit_jobs[node], self.car_jobs[node]);
+        if c <= 0.0 {
+            return 0.0;
+        }
+        ((c - t) / c).clamp(0.0, 1.0)
+    }
+
+    /// Parking the market provides at `node` without any rule: spaces per
+    /// home for residents' cars, and per 100 m² of shops, offices and
+    /// workshops for workers and customers who drive. Both scale with
+    /// how much people here depend on the car.
+    pub fn market_parking(&self, node: usize) -> (f32, f32) {
+        let d = self.car_dependence(node);
+        (
+            self.cars_per_household * d,
+            MAX_COMMERCIAL_PARKING * self.car_share * d,
+        )
+    }
+
     /// Jobs within reach of a typical adult at `node`: those with a car
     /// use whichever is better, the rest walk and ride transit.
     pub fn household_jobs(&self, node: usize) -> f32 {
@@ -115,6 +140,10 @@ impl Location {
         (1.0 - self.car_share) * t + self.car_share * t.max(c)
     }
 }
+
+/// Spaces per 100 m² of commercial floor where everyone drives: about the
+/// 3 to 4 per 1,000 ft² that car-oriented suburbs provide.
+pub const MAX_COMMERCIAL_PARKING: f32 = 3.5;
 
 /// Rent every location earns whatever its access: what the use is worth
 /// on the least accessible land the city would still build on.
@@ -359,6 +388,18 @@ fn site_costs(mut prop: Proposal, land: &Land, p: usize, market: &Market) -> Pro
     prop
 }
 
+/// The rules a project at `node` effectively builds to: the policy, with
+/// parking raised to what tenants who drive will demand. A parking
+/// minimum only bites where it asks for more than the market would build.
+pub fn rules_at(rules: &BuildRules, loc: &Location, node: usize) -> BuildRules {
+    let (home, commercial) = loc.market_parking(node);
+    BuildRules {
+        parking_per_home: rules.parking_per_home.max(home),
+        parking_per_100m2_commercial: rules.parking_per_100m2_commercial.max(commercial),
+        ..*rules
+    }
+}
+
 /// The most profitable project the rules allow on a parcel of `area` m².
 pub fn best_proposal(
     area: f32,
@@ -449,6 +490,7 @@ pub fn develop(
                 rent[u] = base[u] * scarce[u];
             }
             let area = land.parcels[p].area_m2;
+            let rules = &rules_at(rules, loc, land.parcels[p].node as usize);
             let best =
                 best_proposal(area, &rent, rules, market).map(|b| site_costs(b, land, p, market));
             let score = best.map_or(f32::MIN, |b| (b.value - b.cost) / area.max(1.0));
@@ -467,8 +509,9 @@ pub fn develop(
             rent[u] = base[u] * scarce[u];
         }
         let area = land.parcels[p].area_m2;
+        let site_rules = rules_at(rules, loc, land.parcels[p].node as usize);
         let Some(mut prop) =
-            best_proposal(area, &rent, rules, market).map(|b| site_costs(b, land, p, market))
+            best_proposal(area, &rent, &site_rules, market).map(|b| site_costs(b, land, p, market))
         else {
             continue;
         };
@@ -518,6 +561,7 @@ mod tests {
             walk_retail: vec![v; n],
             car_share: 0.7,
             margin: [0.0; 5],
+            cars_per_household: 0.0,
         }
     }
 
@@ -552,6 +596,27 @@ mod tests {
         develop(&mut land, &loc, &rules, &market, 1.0, 0, 1);
         assert!(!land.buildings.is_empty());
         assert!(land.buildings.iter().all(|b| b.floors <= 3));
+    }
+
+    #[test]
+    fn parking_follows_car_dependence() {
+        let mut loc = flat_location(3, 1.0);
+        loc.cars_per_household = 1.2;
+        // Node 0: walking and transit reach as much as driving.
+        // Node 1: the car reaches twice as much. Node 2: no cars at all.
+        loc.car_jobs = vec![1.0, 2.0, 0.0];
+        loc.transit_jobs = vec![1.0, 1.0, 1.0];
+        assert_eq!(loc.market_parking(0), (0.0, 0.0));
+        assert_eq!(loc.market_parking(2), (0.0, 0.0));
+        let (home, shop) = loc.market_parking(1);
+        assert!((home - 0.6).abs() < 1e-6 && shop > 0.0);
+        // A minimum above the market binds; one below it does not.
+        let strict = BuildRules {
+            parking_per_home: 1.0,
+            ..BuildRules::default()
+        };
+        assert_eq!(rules_at(&strict, &loc, 1).parking_per_home, 1.0);
+        assert!((rules_at(&BuildRules::default(), &loc, 1).parking_per_home - 0.6).abs() < 1e-6);
     }
 
     #[test]

@@ -23,6 +23,9 @@ pub type SimTime = u64;
 pub const MS_PER_SECOND: SimTime = 1_000;
 pub const MS_PER_DAY: SimTime = 24 * 60 * 60 * MS_PER_SECOND;
 
+/// A household reconsiders its cars on average once every this many days.
+pub const RECONSIDER_CARS_EVERY: u64 = 50;
+
 /// Fixed movement tick. All simulation steps advance by exactly this much.
 pub const TICK_MS: SimTime = MS_PER_SECOND;
 
@@ -361,6 +364,15 @@ impl City {
         access::TripCosts::new(&self.choice, vot)
     }
 
+    /// Cars per household, citywide.
+    pub fn cars_per_household(&self) -> f32 {
+        let cars = &self.population.hh_cars;
+        if cars.is_empty() {
+            return access::DEFAULT_CARS_PER_HOUSEHOLD;
+        }
+        cars.iter().map(|&c| c as f32).sum::<f32>() / cars.len() as f32
+    }
+
     /// Share of adults who have a household car to drive: a household
     /// with one car and two adults leaves one of them travelling without.
     pub fn car_share(&self) -> f32 {
@@ -398,6 +410,7 @@ impl City {
             walk_retail: scale(walk_retail, access::REF_RETAIL_M2),
             car_share: self.car_share(),
             margin: [0.0; 5],
+            cars_per_household: self.cars_per_household(),
         }
         .with_margin(self.land.parcels.iter().map(|p| p.node as usize))
     }
@@ -517,6 +530,7 @@ impl City {
         if arrivals == 0 {
             return 0;
         }
+        self.reconsider_cars(&loc);
         // Newcomers prefer homes with good access to jobs.
         let spec = lc_agents::PopulationSpec {
             households: arrivals,
@@ -533,11 +547,42 @@ impl City {
                 .map(|(i, j)| (i as u32, *j))
                 .collect(),
             schools: self.schools(),
+            car_need: (0..self.network.node_count())
+                .map(|i| loc.car_dependence(i))
+                .collect(),
         };
         let seed = self.seed ^ 0x6A09_E667 ^ self.day().wrapping_mul(0xBB67_AE85_84CA_A73B);
         let newcomers = lc_agents::generate(&spec, seed);
         self.population.extend(newcomers);
         arrivals
+    }
+
+    /// Each day a few households (about one in fifty: when a car wears
+    /// out, a job changes, a child arrives) decide afresh how many cars to
+    /// own, given how much their home needs one. A new tram line or a
+    /// parking charge thins car ownership along it over the months after.
+    pub fn reconsider_cars(&mut self, loc: &Location) {
+        let day = self.day();
+        let pop = &mut self.population;
+        let mut size = vec![0u32; pop.household_count()];
+        for &h in &pop.p_household {
+            size[h as usize] += 1;
+        }
+        for (h, &members) in size.iter().enumerate() {
+            // Each household's own stream: independent of thread count and
+            // of how many households there are.
+            let mut rng = lc_network::rng::Rng::new(
+                self.seed
+                    ^ 0xCA25_0000
+                    ^ day.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ (h as u64).wrapping_mul(0xD1B5_4A32_D192_ED03),
+            );
+            if rng.below(RECONSIDER_CARS_EVERY) != 0 {
+                continue;
+            }
+            let need = loc.car_dependence(pop.hh_home[h] as usize);
+            pop.hh_cars[h] = lc_agents::cars_for(pop.hh_income[h], members, need, &mut rng);
+        }
     }
 
     /// School places: civic buildings, else wherever schools already are.
