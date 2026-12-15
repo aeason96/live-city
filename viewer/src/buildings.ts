@@ -1,15 +1,22 @@
-// Buildings drawn so their use is plain to see: homes as detached houses
-// with yards, rows of houses or blocks of flats with balconies (by how many
-// households they hold), shops with glass fronts and
-// awnings, glass offices, workshops with sawtooth roofs, and civic
-// buildings with green copper roofs. A home or office over shops gets a
-// shop front on its ground floor.
+// Buildings drawn so their use is plain to see. Each building takes a
+// form from its main use and how many homes it holds (house, row of
+// houses, flats, shop, office, workshop, civic), then one of that form's
+// styles after real architecture (see STYLES and styles.ts), picked from
+// its lot. A home or office over shops gets a shop front on its ground
+// floor.
 //
 // Each building stands on its lot: its front wall on the lot's front line,
 // right behind the sidewalk, as wide as the lot, so neighbours stand wall
-// to wall along the street. Detached houses stand back behind a yard. Draws the records it is given; no rules here.
+// to wall along the street. Detached houses stand back behind a yard.
+// Draws the records it is given; no rules here.
 import * as THREE from "three";
-import { MeshBuilder, hash01, pick, type V3 } from "./mesh";
+import { MeshBuilder, hash01, pick } from "./mesh";
+import {
+  AWNING, BAY, CHIMNEY, CIVIC_WALL, COPPER, DOOR, DRIVE, ENTRANCE, FACADES, FLAT_ROOFS, FLAT_WALL, Frame, GARAGE_DOOR, GLAZING, HEDGE,
+  HOUSE_ROOF, HOUSE_WALL, LAWN, OFFICE_WALL, PAVING, PLINTH, SHED_ROOF, SHED_WALL, SHOP_STOREY_M, SHOP_WALL, STOREY_M,
+  door, flatRoof, gable, hipRoof, patch, roofUnits, type Facade, type Lot, type Parts,
+} from "./kit";
+import * as S from "./styles";
 
 /**
  * Floats per building record: lot front edge x0, y0, x1, y1 (metres), lot
@@ -18,38 +25,12 @@ import { MeshBuilder, hash01, pick, type V3 } from "./mesh";
 export const STRIDE = 13;
 /** Index of the day a building went up, within its record. */
 export const BUILT_DAY = 12;
-const STOREY_M = 3.2;
-const SHOP_STOREY_M = 4.2;
-
 const HOUSING = 0;
 const RETAIL = 1;
 const OFFICE = 2;
 const WORKSHOP = 3;
 const CIVIC = 4;
 
-const hex = (cs: number[]) => cs.map((c) => new THREE.Color(c));
-const HOUSE_WALL = hex([0xf1e6d2, 0xe9d6b6, 0xf4f0e8, 0xdcc0a0, 0xc98c6c, 0xe3d3bb, 0xd6dccf, 0xe8c9a8]);
-const HOUSE_ROOF = hex([0x8e4b3a, 0x6f4a3c, 0x59606a, 0x9c5d44, 0x4f5358]);
-const FLAT_WALL = hex([0xd8c4a8, 0xc39f83, 0xb2664c, 0xe6dccb, 0xa97b69, 0xcfc8bc, 0xe2cfa5, 0xbfa58c]);
-const SHOP_WALL = hex([0xf3e7d1, 0xece4d6, 0xf4d8b2, 0xe0e6e9]);
-const AWNING = hex([0xb83a2e, 0x227a4a, 0x2a6aa0, 0xd08a1c, 0x7b3f8e, 0x2b8a8a]);
-const OFFICE_WALL = hex([0xd0dce8, 0xbccbdb, 0xdfe3e8, 0xc4d6d6]);
-const SHED_WALL = hex([0xbab4a7, 0xa9adab, 0xc4b79c, 0x9fa9a2, 0xb9a48c]);
-const CIVIC_WALL = new THREE.Color(0xece6d8);
-const COPPER = new THREE.Color(0x5c9a85);
-const FLAT_ROOFS = hex([0x85878a, 0x9a968f, 0x74777a, 0xa6a39b]);
-const ROOF_UNIT = new THREE.Color(0xa3a6a9);
-const GLAZING = new THREE.Color(0x4d6170);
-const SHED_ROOF = new THREE.Color(0x8e9396);
-const CHIMNEY = new THREE.Color(0x8c6a58);
-const PLINTH = new THREE.Color(0xa59c8c);
-const DOOR = hex([0x3b2a20, 0x7a2e2a, 0x23395b, 0x2f4f3a, 0xe8e2d4, 0x5a5f66, 0x8a5a2b]);
-const LAWN = hex([0x7e9f5a, 0x8aa863, 0x73955a]);
-const HEDGE = new THREE.Color(0x4f6e3c);
-const DRIVE = new THREE.Color(0x77736c);
-const PAVING = new THREE.Color(0xc9c2b4);
-const GARAGE_DOOR = new THREE.Color(0xdcdad4);
-const ENTRANCE = new THREE.Color(0x2b3640);
 /** Floor m² of one home, as the simulation counts them (land::Use::Housing). */
 const HOME_M2 = 75;
 
@@ -66,78 +47,60 @@ export const PALETTES: Record<string, THREE.Color[]> = {
   "Civic walls and copper": [CIVIC_WALL, COPPER],
   "Front doors": DOOR,
   Lawns: LAWN,
+  ...S.STYLE_PALETTES,
 };
 
-type Facade = "house" | "flat" | "office" | "shop" | "shed" | "plain";
-type Parts = Record<Facade, MeshBuilder>;
+/** The shape a building takes, from its main use and how many homes it holds. */
+export type Form = "house" | "row" | "flats" | "shop" | "office" | "workshop" | "civic";
 
-/** Window bay width (m) for each facade texture. */
-const BAY: Record<Facade, number> = { house: 3.2, flat: 3.6, office: 3, shop: 5, shed: 4, plain: 0 };
+/** A way of drawing one form, after a real architectural style. */
+export interface Style {
+  id: string;
+  name: string;
+  form: Form;
+  /** Whether it suits a building this many floors high and this wide (default: always). */
+  fits?: (floors: number, w: number) => boolean;
+  build: (L: Lot) => void;
+}
 
 /**
- * A building's own frame on its lot: u runs along the street from the
- * lot's front corner, v runs back from the street, y is up.
+ * Every style, by form. A building gets one of the styles of its form
+ * that fit it, picked from its lot so it never changes.
  */
-class Frame {
-  constructor(
-    private ox: number,
-    private oz: number,
-    private ux: number,
-    private uz: number,
-    private vx: number,
-    private vz: number,
-  ) {}
+export const STYLES: Style[] = [
+  { id: "cottage", name: "Cottage", form: "house", build: (L) => detached(L.parts, L.f, L.w, L.lotDepth, L.footprint, L.floors, L.t) },
+  { id: "craftsman", name: "Craftsman bungalow", form: "house", build: S.craftsman },
+  { id: "modern-house", name: "Modern house", form: "house", build: S.modernHouse },
+  { id: "terrace", name: "Terraced houses", form: "row", build: (L) => townhouse(L.parts, L.f, L.w, L.d, L.floors, L.row, L.t) },
+  { id: "brownstone", name: "Brownstones", form: "row", fits: (n, w) => n >= 2 && w >= 5, build: S.brownstone },
+  { id: "canal-house", name: "Canal houses", form: "row", fits: (n) => n >= 2, build: S.canalHouse },
+  { id: "block", name: "Balcony block", form: "flats", build: (L) => flats(L.parts, L.f, L.w, L.d, L.floors, L.shopsBelow, L.t) },
+  { id: "haussmann", name: "Haussmann block", form: "flats", fits: (n) => n >= 4 && n <= 9, build: S.haussmann },
+  { id: "modernist", name: "Modernist slab", form: "flats", fits: (n, w) => n >= 4 && n <= 16 && w >= 12, build: S.modernist },
+  { id: "res-tower", name: "Residential tower", form: "flats", fits: (n, w) => n >= 10 && w >= 16, build: S.residentialTower },
+  { id: "high-street", name: "High-street shop", form: "shop", build: (L) => shop(L.parts, L.f, L.w, L.d, L.floors, L.t) },
+  { id: "false-front", name: "Main-street false front", form: "shop", fits: (n) => n <= 3, build: S.falseFront },
+  { id: "pavilion", name: "Glass pavilion", form: "shop", fits: (n) => n === 1, build: S.pavilion },
+  { id: "glass-box", name: "Glass office", form: "office", build: (L) => glassOffice(L) },
+  { id: "art-deco", name: "Art Deco tower", form: "office", fits: (n) => n >= 6, build: S.artDeco },
+  { id: "brutalist", name: "Brutalist block", form: "office", fits: (n, w) => n >= 3 && n <= 14 && w >= 12, build: S.brutalist },
+  { id: "crown-tower", name: "Crowned glass tower", form: "office", fits: (n, w) => n >= 12 && w >= 16, build: S.crownTower },
+  { id: "sawtooth", name: "Sawtooth workshop", form: "workshop", build: (L) => workshop(L.parts, L.f, L.w, L.d, L.floors, L.t) },
+  { id: "hangar", name: "Barrel-vault hangar", form: "workshop", fits: (n, w) => n <= 2 && w >= 12, build: S.hangar },
+  { id: "mill", name: "Brick mill", form: "workshop", build: S.mill },
+  { id: "copper-roof", name: "Copper-roofed hall", form: "civic", build: (L) => civic(L.parts, L.f, L.w, L.d, L.floors) },
+  { id: "temple-front", name: "Classical temple front", form: "civic", fits: (_n, w) => w >= 16, build: S.templeFront },
+  { id: "domed-hall", name: "Domed hall", form: "civic", fits: (_n, w) => w >= 16, build: S.domedHall },
+  { id: "contemporary-civic", name: "Contemporary civic", form: "civic", fits: (_n, w) => w >= 16, build: S.contemporaryCivic },
+];
 
-  /** The same lot seen from its other end: u runs back from `w` to 0. */
-  mirrored(w: number): Frame {
-    const [ox, , oz] = this.at(w, 0);
-    return new Frame(ox, oz, -this.ux, -this.uz, this.vx, this.vz);
-  }
-
-  at(u: number, v: number, y = 0): V3 {
-    return [this.ox + this.ux * u + this.vx * v, y, this.oz + this.uz * u + this.vz * v];
-  }
-
-  /** A scene direction from a direction in the frame. */
-  dir(du: number, dv: number, dy = 0): V3 {
-    return [this.ux * du + this.vx * dv, dy, this.uz * du + this.vz * dv];
-  }
-
-  /**
-   * A wall from (u0, v0) to (u1, v1) between heights y0 and y1, facing
-   * `out` (a direction in the frame), with windows from its facade.
-   */
-  wall(b: MeshBuilder, u0: number, v0: number, u1: number, v1: number, y0: number, y1: number, color: THREE.Color, out: [number, number], bay = 0, storey = 0) {
-    let [a, c] = [this.at(u0, v0), this.at(u1, v1)];
-    const o = this.dir(out[0], out[1]);
-    // MeshBuilder.wall faces (-dz, dx) of its direction; swap ends if needed.
-    if (-(c[2] - a[2]) * o[0] + (c[0] - a[0]) * o[2] < 0) [a, c] = [c, a];
-    b.wall(a[0], a[2], c[0], c[2], y0, y1, color, bay, storey);
-  }
-
-  /** The four walls of a box from u0..u1 and v0..v1. */
-  walls(b: MeshBuilder, u0: number, v0: number, u1: number, v1: number, y0: number, y1: number, color: THREE.Color, bay = 0, storey = 0, front?: MeshBuilder, frontColor?: THREE.Color) {
-    // The street-facing wall can use its own facade (a shop front).
-    this.wall(front ?? b, u0, v0, u1, v0, y0, y1, frontColor ?? color, [0, -1], front ? BAY.shop : bay, front ? SHOP_STOREY_M : storey);
-    this.wall(b, u1, v0, u1, v1, y0, y1, color, [1, 0], bay, storey);
-    this.wall(b, u1, v1, u0, v1, y0, y1, color, [0, 1], bay, storey);
-    this.wall(b, u0, v1, u0, v0, y0, y1, color, [-1, 0], bay, storey);
-  }
-
-  /** A flat roof or floor over u0..u1, v0..v1 at height y. */
-  top(b: MeshBuilder, u0: number, v0: number, u1: number, v1: number, y: number, color: THREE.Color) {
-    b.face([this.at(u0, v0, y), this.at(u1, v0, y), this.at(u1, v1, y), this.at(u0, v1, y)], color, [0, 1, 0]);
-  }
-
-  box(b: MeshBuilder, u0: number, v0: number, u1: number, v1: number, y0: number, y1: number, color: THREE.Color) {
-    this.walls(b, u0, v0, u1, v1, y0, y1, color);
-    this.top(b, u0, v0, u1, v1, y1, color);
-  }
-
-  /** A polygon of points in the frame, facing `out` (in the frame, with y). */
-  face(b: MeshBuilder, pts: [number, number, number][], color: THREE.Color, out: [number, number, number]) {
-    b.face(pts.map(([u, v, y]) => this.at(u, v, y)), color, this.dir(out[0], out[1], out[2]));
-  }
+/** The style for a building of `form`: `forced` if it names one of that form, else one picked from the lot. */
+function styleFor(form: Form, L: Lot, forced?: string): Style {
+  const own = STYLES.filter((s) => s.form === form);
+  const chosen = forced && own.find((s) => s.id === forced);
+  if (chosen) return chosen;
+  const fit = own.filter((s) => !s.fits || s.fits(L.floors, L.w / Math.max(1, form === "row" ? L.row : 1)));
+  return pick(fit.length ? fit : own, hash01(L.t, 77));
 }
 
 /**
@@ -148,15 +111,9 @@ export function buildBuildings(
   records: Float32Array,
   toScene: (x: number, y: number) => [number, number],
   ground: (x: number, y: number) => number = () => 0,
+  style?: string,
 ): THREE.Group {
-  const parts: Parts = {
-    house: new MeshBuilder(),
-    flat: new MeshBuilder(),
-    office: new MeshBuilder(),
-    shop: new MeshBuilder(),
-    shed: new MeshBuilder(),
-    plain: new MeshBuilder(),
-  };
+  const parts = Object.fromEntries(FACADES.map((k) => [k, new MeshBuilder()])) as Parts;
   const count = Math.floor(records.length / STRIDE);
   for (let i = 0; i < count; i++) {
     const r = i * STRIDE;
@@ -181,7 +138,7 @@ export function buildBuildings(
     const foot = Math.min(at(0, 0), at(width, 0), at(0, depth), at(width, depth));
     for (const b of Object.values(parts)) b.lift = base;
     if (base - foot > 0.3) f.walls(parts.plain, 0, 0, width, depth, foot - base - 0.5, 0, PLINTH);
-    building(parts, f, width, depth, floors, uses, hash01(x0, y0), lotDepth, footprint);
+    building(parts, f, width, depth, floors, uses, hash01(x0, y0), lotDepth, footprint, style);
   }
   const group = new THREE.Group();
   for (const facade of Object.keys(parts) as Facade[]) {
@@ -195,83 +152,49 @@ export function buildBuildings(
   return group;
 }
 
-function building(parts: Parts, f: Frame, w: number, d: number, floors: number, uses: number[], t: number, lotDepth: number, footprint: number) {
+function building(parts: Parts, f: Frame, w: number, d: number, floors: number, uses: number[], t: number, lotDepth: number, footprint: number, style?: string) {
   const total = uses.reduce((a, b) => a + b, 0) || 1;
   const main = uses.indexOf(Math.max(...uses));
   // Shops on the ground floor of a taller home or office building: at
   // least a fifth of a ground floor's space is retail.
   const shopsBelow = main !== RETAIL && floors >= 2 && uses[RETAIL] >= 0.2 * w * d && uses[RETAIL] / total < 0.6;
-  const k = (n: number) => hash01(t * 1000, n);
-
+  // How homes are arranged follows how many there are: one or two make a
+  // house, a few side by side a row with a door each, more a block of flats.
+  const homes = uses[HOUSING] / HOME_M2;
+  const row = Math.max(1, Math.min(Math.floor(w / 4.5), Math.round(homes)));
+  const L: Lot = { parts, f, w, d, lotDepth, footprint, floors, t, shopsBelow, homes, row };
+  let form: Form;
   switch (main) {
-    case HOUSING: {
-      // How the homes are arranged follows how many there are: one or two
-      // make a detached house, a few side by side a row of houses with a
-      // door each, more a block of flats with a shared entrance.
-      const homes = uses[HOUSING] / HOME_M2;
-      const row = Math.max(1, Math.min(Math.floor(w / 4.5), Math.round(homes)));
-      if (!shopsBelow && floors <= 2 && homes <= 2.5 && w >= 10) detached(parts, f, w, lotDepth, footprint, floors, t);
-      else if (!shopsBelow && floors <= 3 && homes / row <= 1.6) townhouse(parts, f, w, d, floors, row, t);
-      else flats(parts, f, w, d, floors, shopsBelow, t);
+    case HOUSING:
+      if (!shopsBelow && floors <= 2 && homes <= 2.5 && w >= 10) form = "house";
+      else if (!shopsBelow && floors <= 3 && homes / row <= 1.6) form = "row";
+      else form = "flats";
       break;
-    }
     case RETAIL:
-      shop(parts, f, w, d, floors, t);
+      form = "shop";
       break;
-    case OFFICE: {
-      const wall = pick(OFFICE_WALL, k(1));
-      const base = shopsBelow ? shopFront(parts, f, w, d, t, wall) : 0;
-      const top = base + (floors - (shopsBelow ? 1 : 0)) * STOREY_M;
-      f.walls(parts.office, 0, 0, w, d, base, top, wall, BAY.office, STOREY_M);
-      f.top(parts.plain, 0, 0, w, d, top, flatRoof(t));
-      roofUnits(parts.plain, f, w, d, top, k(2));
+    case OFFICE:
+      form = "office";
       break;
-    }
     case WORKSHOP:
-      workshop(parts, f, w, d, floors, t);
+      form = "workshop";
       break;
     case CIVIC:
     default:
-      civic(parts, f, w, d, floors);
+      form = "civic";
   }
+  styleFor(form, L, style).build(L);
 }
 
-/**
- * A pitched roof over u0..u1, v0..v1 from height `top`, with gable ends.
- * Its ridge runs along the street (`alongU`) or back from it. Returns the
- * ridge height.
- */
-function gable(parts: Parts, f: Frame, u0: number, v0: number, u1: number, v1: number, top: number, roof: THREE.Color, wall: THREE.Color, alongU: boolean, pitch = 0.35): number {
-  const o = 0.3;
-  const b = parts.plain;
-  if (alongU) {
-    const vm = (v0 + v1) / 2;
-    const ridge = top + Math.min((v1 - v0) * pitch, 4.5);
-    f.face(b, [[u0 - o, v0 - o, top], [u1 + o, v0 - o, top], [u1 + o, vm, ridge], [u0 - o, vm, ridge]], roof, [0, -1, 1]);
-    f.face(b, [[u0 - o, v1 + o, top], [u1 + o, v1 + o, top], [u1 + o, vm, ridge], [u0 - o, vm, ridge]], roof, [0, 1, 1]);
-    f.face(b, [[u0, v0, top], [u0, v1, top], [u0, vm, ridge]], wall, [-1, 0, 0]);
-    f.face(b, [[u1, v0, top], [u1, v1, top], [u1, vm, ridge]], wall, [1, 0, 0]);
-    return ridge;
-  }
-  const um = (u0 + u1) / 2;
-  const ridge = top + Math.min((u1 - u0) * pitch, 4.5);
-  f.face(b, [[u0 - o, v0 - o, top], [u0 - o, v1 + o, top], [um, v1 + o, ridge], [um, v0 - o, ridge]], roof, [-1, 0, 1]);
-  f.face(b, [[u1 + o, v0 - o, top], [u1 + o, v1 + o, top], [um, v1 + o, ridge], [um, v0 - o, ridge]], roof, [1, 0, 1]);
-  f.face(b, [[u0, v0, top], [u1, v0, top], [um, v0, ridge]], wall, [0, -1, 0]);
-  f.face(b, [[u0, v1, top], [u1, v1, top], [um, v1, ridge]], wall, [0, 1, 0]);
-  return ridge;
-}
-
-/** A door in the street-facing wall at v, centred on u, with a step. */
-function door(parts: Parts, f: Frame, u: number, v: number, width: number, height: number, color: THREE.Color) {
-  const h = width / 2;
-  f.face(parts.plain, [[u - h, v - 0.06, 0.15], [u + h, v - 0.06, 0.15], [u + h, v - 0.06, height], [u - h, v - 0.06, height]], color, [0, -1, 0]);
-  f.box(parts.plain, u - h - 0.25, v - 0.6, u + h + 0.25, v, 0, 0.15, PAVING);
-}
-
-/** A flat patch of ground (lawn, drive, path) just above the lot. */
-function patch(parts: Parts, f: Frame, u0: number, v0: number, u1: number, v1: number, y: number, color: THREE.Color) {
-  if (u1 - u0 > 0.05 && v1 - v0 > 0.05) f.top(parts.plain, u0, v0, u1, v1, y, color);
+/** A glass office: curtain walls, a flat roof with plant boxes. */
+function glassOffice(L: Lot) {
+  const { parts, f, w, d, floors, t, shopsBelow } = L;
+  const wall = pick(OFFICE_WALL, hash01(t * 1000, 1));
+  const base = shopsBelow ? shopFront(parts, f, w, d, t, wall) : 0;
+  const top = base + (floors - (shopsBelow ? 1 : 0)) * STOREY_M;
+  f.walls(parts.office, 0, 0, w, d, base, top, wall, BAY.office, STOREY_M);
+  f.top(parts.plain, 0, 0, w, d, top, flatRoof(t));
+  roofUnits(parts.plain, f, w, d, top, hash01(t * 1000, 2));
 }
 
 /**
@@ -437,33 +360,6 @@ function civic(parts: Parts, f: Frame, w: number, d: number, floors: number) {
   const top = floors * storey;
   f.walls(parts.flat, 0, 0, w, d, 0, top, CIVIC_WALL, BAY.flat, storey);
   hipRoof(parts.plain, f, w, d, top, Math.min(w, d) * 0.35, COPPER);
-}
-
-/** A hipped roof `h` high over the whole of a w by d block. */
-function hipRoof(b: MeshBuilder, f: Frame, w: number, d: number, top: number, h: number, color: THREE.Color) {
-  const inset = Math.min(w, d) / 2;
-  const ra: [number, number] = [Math.min(inset, w / 2), d / 2];
-  const rb: [number, number] = [Math.max(w - inset, w / 2), d / 2];
-  f.face(b, [[0, 0, top], [w, 0, top], [rb[0], rb[1], top + h], [ra[0], ra[1], top + h]], color, [0, -1, 1]);
-  f.face(b, [[w, d, top], [0, d, top], [ra[0], ra[1], top + h], [rb[0], rb[1], top + h]], color, [0, 1, 1]);
-  f.face(b, [[0, d, top], [0, 0, top], [ra[0], ra[1], top + h]], color, [-1, 0, 1]);
-  f.face(b, [[w, 0, top], [w, d, top], [rb[0], rb[1], top + h]], color, [1, 0, 1]);
-}
-
-/** A flat roof's colour, varied per building. */
-function flatRoof(t: number): THREE.Color {
-  return pick(FLAT_ROOFS, hash01(t, 11));
-}
-
-/** A few plant boxes on a flat roof. */
-function roofUnits(b: MeshBuilder, f: Frame, w: number, d: number, y: number, t: number) {
-  const n = Math.floor(t * 3);
-  for (let k = 0; k < n; k++) {
-    const s = Math.min(1 + 2 * hash01(t, k, 1), w / 4, d / 4);
-    const u = s + 1 + hash01(t, k, 2) * Math.max(0, w - 2 * s - 2);
-    const v = s + 1 + hash01(t, k, 3) * Math.max(0, d - 2 * s - 2);
-    f.box(b, u - s, v - s, u + s, v + s, y, y + 1.2 + hash01(t, k, 4), ROOF_UNIT);
-  }
 }
 
 const SCAFFOLD = new THREE.Color(0xb8bec4);
@@ -651,6 +547,61 @@ function facadeTexture(facade: Facade): THREE.Texture {
       }
       // A high strip window.
       glass(0, 12, S, 14);
+      break;
+    case "brick": {
+      // Courses of brick, a white-framed sash window and a stone lintel.
+      g.fillStyle = "#e4e4e4";
+      for (let y = 4; y < S; y += 8) g.fillRect(0, y, S, 1);
+      for (let y = 0; y < S; y += 8) for (let x = (y / 8) % 2 ? 0 : 8; x < S; x += 16) g.fillRect(x, y, 1, 8);
+      g.fillStyle = "#f6f4ee";
+      g.fillRect(34, 22, 60, 76);
+      glass(40, 28, 48, 66);
+      g.fillStyle = "#f6f4ee";
+      g.fillRect(40, 58, 48, 4);
+      g.fillStyle = "#d8d2c4";
+      g.fillRect(30, 14, 68, 9);
+      break;
+    }
+    case "stone":
+      // Tall French window with an iron railing, carved band at the floor.
+      glass(42, 12, 44, 92);
+      g.fillStyle = "#f2efe8";
+      g.fillRect(62, 12, 4, 92);
+      g.fillStyle = "#2a2b2d";
+      g.fillRect(38, 86, 52, 3);
+      for (let x = 40; x < 90; x += 6) g.fillRect(x, 86, 2, 18);
+      g.fillStyle = "#e6e0d2";
+      g.fillRect(0, 118, S, 10);
+      break;
+    case "ribbon":
+      // A continuous band of glass across the whole bay.
+      glass(0, 34, S, 58);
+      g.fillStyle = "#e9e9e9";
+      for (let x = 0; x < S; x += 32) g.fillRect(x, 34, 3, 58);
+      break;
+    case "deco":
+      // Tall narrow window between strong piers, a dark spandrel below.
+      glass(30, 10, 68, 92);
+      g.fillStyle = "#6b6358";
+      g.fillRect(30, 102, 68, 20);
+      g.fillStyle = "#ffffff";
+      g.fillRect(0, 0, 22, S);
+      g.fillRect(106, 0, 22, S);
+      break;
+    case "brut":
+      // A deep-set window: a shadowed reveal around the glass.
+      g.fillStyle = "#d9d9d9";
+      for (let y = 0; y < S; y += 10) g.fillRect(0, y, S, 1); // board marks
+      g.fillStyle = "#5e5e5e";
+      g.fillRect(18, 18, 92, 72);
+      glass(26, 26, 76, 60);
+      break;
+    case "glass":
+      // Floor-to-ceiling glazing with thin mullions.
+      glass(0, 0, S, S);
+      g.fillStyle = "#cfd6dc";
+      g.fillRect(0, 0, 3, S);
+      g.fillRect(0, 122, S, 6);
       break;
   }
   const tex = new THREE.CanvasTexture(canvas);
