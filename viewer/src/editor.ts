@@ -101,6 +101,7 @@ export class Editor {
     if (b.dataset.vehicle) this.vehicle = Number(b.dataset.vehicle);
     for (const x of document.querySelectorAll("#tools button[data-tool]")) x.classList.toggle("active", x === b);
     document.body.classList.toggle("building", this.tool !== "look");
+    this.view.setBuilding(this.tool !== "look");
     $("snap-box").hidden = this.tool !== "road";
     $("headway-box").hidden = this.tool !== "line";
     this.hint();
@@ -111,14 +112,14 @@ export class Editor {
     const editableHint = "Drawing new streets needs a blank map: press New blank map.";
     switch (this.tool) {
       case "look":
-        h.textContent = "Drag to pan, right-drag to turn, scroll to zoom.";
+        h.textContent = "Drag or WASD to move, Q/E or middle-drag to turn, scroll or R/F to zoom.";
         break;
       case "road":
         h.textContent = !this.editable
           ? "Click a street to rebuild it as this kind. " + editableHint
           : this.start
-            ? "Click to place the next point. Right-click or Esc to stop."
-            : "Click to start a street. Drawing over a street rebuilds it as this kind.";
+            ? "Click to place the next point. Right-click or Esc to stop. Right-drag or WASD moves the map."
+            : "Click to start a street. Right-drag or WASD moves the map.";
         break;
       case "bulldoze":
         h.textContent = "Click a street to remove it.";

@@ -141,9 +141,38 @@ slider.oninput = () => {
   requestMovers();
 };
 
+// Keyboard camera: WASD or arrows move, Q/E turn, R/F zoom.
+const held = new Set<string>();
+const typing = () => {
+  const el = document.activeElement;
+  return el instanceof HTMLInputElement && el.type !== "range" ? true : el instanceof HTMLTextAreaElement;
+};
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || typing()) return;
+  const k = e.key.toLowerCase();
+  if (["w", "a", "s", "d", "q", "e", "r", "f", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
+    held.add(k);
+    // Keys move the map, not a focused slider or list.
+    e.preventDefault();
+  }
+});
+window.addEventListener("keyup", (e) => held.delete(e.key.toLowerCase()));
+window.addEventListener("blur", () => held.clear());
+const axis = (plus: string[], minus: string[]) =>
+  (plus.some((k) => held.has(k)) ? 1 : 0) - (minus.some((k) => held.has(k)) ? 1 : 0);
+
 function tick(now: number) {
   const dt = (now - lastFrame) / 1000;
   lastFrame = now;
+  if (held.size) {
+    view.nudge(
+      Math.min(0.1, dt),
+      axis(["w", "arrowup"], ["s", "arrowdown"]),
+      axis(["d", "arrowright"], ["a", "arrowleft"]),
+      axis(["e"], ["q"]),
+      axis(["r"], ["f"]),
+    );
+  }
   if (replaying) {
     clock = (clock + dt * Number(speed.value)) % 86400;
     showClock();
