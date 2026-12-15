@@ -14,8 +14,10 @@ use wasm_bindgen::prelude::*;
 
 /// Floats per building record in [`Sim::buildings`].
 pub const BUILDING_STRIDE: usize = 9;
-/// Floats per car record in [`Sim::cars_at`].
+/// Floats per mover position: `[x, y, dir_x, dir_y]`.
 pub const MOVER_STRIDE: usize = 4;
+/// Floats per car record in [`Sim::cars_at`]: a mover plus the car's id.
+pub const CAR_STRIDE: usize = MOVER_STRIDE + 1;
 /// Values per street record in [`Sim::streets`].
 pub const STREET_STRIDE: usize = 4;
 
@@ -290,18 +292,19 @@ impl Sim {
     }
 
     /// Cars on the road at `t_ms` (ms since midnight) during the last
-    /// traffic day, [`MOVER_STRIDE`] floats each: `[x, y, dir_x, dir_y]`,
-    /// where `dir` is the unit direction of travel. Empty before the first
-    /// traffic day.
+    /// traffic day, [`CAR_STRIDE`] floats each: `[x, y, dir_x, dir_y, id]`,
+    /// where `dir` is the unit direction of travel and `id` stays the same
+    /// for one car all day. Empty before the first traffic day.
     pub fn cars_at(&self, t_ms: f64) -> Vec<f32> {
         let Some(drive) = &self.city.last_drive else {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for (link, frac) in drive.cars_at(t_ms.max(0.0) as u64) {
+        for (journey, link, frac) in drive.cars_at(t_ms.max(0.0) as u64) {
             let a = self.edge_from[link as usize];
             let b = self.city.network.edge(link as usize).to;
             self.push_mover(&mut out, a, b, frac);
+            out.push(journey as f32);
         }
         out
     }
@@ -536,7 +539,7 @@ mod tests {
             peak.len(),
             night.len()
         );
-        assert!(on_map(&peak, MOVER_STRIDE));
+        assert!(on_map(&peak, CAR_STRIDE));
         let transit = sim.transit_at(8.0 * 3.6e6);
         assert!(!transit.is_empty() && on_map(&transit, MOVER_STRIDE + 1));
         assert!(sim.transit_at(2.0 * 3.6e6).is_empty(), "no service at 2 am");
