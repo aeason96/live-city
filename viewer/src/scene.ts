@@ -155,6 +155,11 @@ export class CityScene {
     this.setMovers(new Float32Array(), new Float32Array());
   }
 
+  /** Shows or hides the transit lines drawn along the streets. */
+  showLines(on: boolean) {
+    this.lines.visible = on;
+  }
+
   /** Redraws streets and transit lines, e.g. after an edit. */
   setNetwork(positions: Float32Array, streets: Uint32Array, lines: Line[]) {
     this.positions = positions;
