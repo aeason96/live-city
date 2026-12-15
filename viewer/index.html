@@ -89,12 +89,19 @@
         <button id="show-lines" class="layer" aria-pressed="true" title="Show or hide the transit lines drawn along the streets">Transit lines</button>
       </div>
       <div class="row options">
-        <label id="snap-box">Snap <select id="snap">
+        <span id="shape-box" class="segmented" hidden>
+          <button data-shape="straight" class="active" title="Straight streets, one after another (1)">Straight</button>
+          <button data-shape="curve" title="A curve: start, bend point, end; the next curve carries on smoothly (2)">Curve</button>
+          <button data-shape="freeform" title="A smooth road through every point you click (3)">Freeform</button>
+          <button data-shape="circle" title="A ring road: centre, then radius. Streets it crosses meet it at junctions (4)">Circle</button>
+        </span>
+        <span id="snap-box"><label>Snap <select id="snap">
           <option value="0">off</option>
           <option value="10">10 m</option>
           <option value="50" selected>50 m</option>
           <option value="100">100 m</option>
         </select></label>
+          <label title="Directions snap to 15 degree steps from the street you start on"><input type="checkbox" id="angles" checked /> 15° guides</label></span>
         <label id="headway-box" hidden>Every <select id="headway">
           <option value="3">3 min</option>
           <option value="5">5 min</option>
@@ -105,6 +112,7 @@
         <button id="finish" hidden>Finish line</button>
         <button id="stop-road" hidden>Stop</button>
         <span id="hint">Pick a tool to start building.</span>
+        <span id="measure"></span>
       </div>
     </div>
     <div id="side">

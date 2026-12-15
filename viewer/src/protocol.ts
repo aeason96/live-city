@@ -9,7 +9,13 @@ export type ToWorker =
       /** Land for a blank map or generated town: 0 flat, 1 hills, 2 river valley, 3 lakes, 4 highlands, 5 coast. */
       landform?: number;
     }
-  | { type: "draw"; from: [number, number]; to: [number, number]; kind: number }
+  /**
+   * A road of `kind`. `shape` and `points` as in the simulation's
+   * `Sim.draw_shape`: 0 straight [x1, y1, x2, y2], 1 curve
+   * [x1, y1, bend x, bend y, x2, y2], 2 freeform [x1, y1, x2, y2, ...],
+   * 3 circle [cx, cy, radius].
+   */
+  | { type: "drawShape"; shape: number; points: number[]; kind: number }
   | { type: "undo" }
   | { type: "addLine"; vehicle: number; stops: number[]; headway: number }
   | { type: "removeLine"; index: number }

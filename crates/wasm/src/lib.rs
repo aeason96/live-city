@@ -8,9 +8,15 @@
 use lc_land::parcels::USES;
 use lc_sim::foot::FootMode;
 use lc_sim::scenario::sandbox_town;
-use lc_sim::{City, Landform, StreetKind, Terrain};
+use lc_sim::{City, Landform, Shape, StreetKind, Terrain};
 use lc_transit::Vehicle;
 use wasm_bindgen::prelude::*;
+
+/// Road shapes for [`Sim::draw_shape`].
+pub const SHAPE_STRAIGHT: u32 = 0;
+pub const SHAPE_BEND: u32 = 1;
+pub const SHAPE_FREEFORM: u32 = 2;
+pub const SHAPE_CIRCLE: u32 = 3;
 
 /// Floats per building record in [`Sim::buildings`].
 pub const BUILDING_STRIDE: usize = 13;
@@ -164,6 +170,49 @@ impl Sim {
             return false;
         };
         let drawn = !self.city.draw_street([x1, y1], [x2, y2], kind).is_empty();
+        self.refresh();
+        drawn
+    }
+
+    /// Draws a road of `kind` (a `STREET_*` constant other than removed)
+    /// shaped by `shape` (a `SHAPE_*` constant) from `points`, flat
+    /// metres:
+    ///
+    /// - `SHAPE_STRAIGHT`: `[x1, y1, x2, y2]`;
+    /// - `SHAPE_BEND`: `[x1, y1, cx, cy, x2, y2]`, leaving the start
+    ///   towards the control point `c` and reaching the end from it;
+    /// - `SHAPE_FREEFORM`: `[x1, y1, x2, y2, ...]`, a smooth road through
+    ///   every point;
+    /// - `SHAPE_CIRCLE`: `[cx, cy, radius]`.
+    ///
+    /// Curves become chains of short streets that follow them, so routes,
+    /// lots and traffic see the curve's true length. Ends snap like
+    /// [`Sim::draw_street`]. Returns false if nothing was drawn.
+    pub fn draw_shape(&mut self, shape: u32, points: &[f32], kind: u32) -> bool {
+        let Some(kind) = street_kind(kind).filter(|&k| k != StreetKind::Removed) else {
+            return false;
+        };
+        let pt = |i: usize| [points[2 * i], points[2 * i + 1]];
+        let shape = match (shape, points.len()) {
+            (SHAPE_STRAIGHT, 4) => Shape::Straight {
+                from: pt(0),
+                to: pt(1),
+            },
+            (SHAPE_BEND, 6) => Shape::Bend {
+                from: pt(0),
+                control: pt(1),
+                to: pt(2),
+            },
+            (SHAPE_FREEFORM, n) if n >= 4 && n % 2 == 0 => {
+                Shape::Freeform((0..n / 2).map(pt).collect())
+            }
+            (SHAPE_CIRCLE, 3) => Shape::Circle {
+                centre: pt(0),
+                radius: points[2],
+            },
+            _ => return false,
+        };
+        let drawn = !self.city.draw_shape(&shape, kind).is_empty();
         self.refresh();
         drawn
     }
@@ -734,6 +783,36 @@ mod tests {
         sim.set_policy("max_floors", 12.0);
         let json = sim.policies_json();
         assert!(json.contains("\"max_floors\":12") && json.contains("\"transit_fare\":2"));
+    }
+
+    #[test]
+    fn curved_roads_from_the_viewer() {
+        let mut sim = Sim::blank(4);
+        assert!(sim.draw_shape(SHAPE_CIRCLE, &[0.0, 0.0, 120.0], STREET_LOCAL));
+        let ring_nodes = sim.node_positions().len() / 2;
+        assert!(ring_nodes >= 20, "{ring_nodes} nodes round the ring");
+        assert!(sim.draw_shape(
+            SHAPE_BEND,
+            &[-300.0, 0.0, -200.0, 150.0, -120.0, 0.0],
+            STREET_AVENUE
+        ));
+        assert!(sim.draw_shape(
+            SHAPE_FREEFORM,
+            &[0.0, -300.0, 80.0, -200.0, 0.0, -120.0],
+            STREET_CAR_FREE
+        ));
+        assert!(sim.draw_shape(SHAPE_STRAIGHT, &[300.0, 0.0, 400.0, 0.0], STREET_LOCAL));
+        assert!(
+            !sim.draw_shape(SHAPE_CIRCLE, &[0.0, 0.0, 2.0], STREET_LOCAL),
+            "too small"
+        );
+        assert!(
+            !sim.draw_shape(SHAPE_BEND, &[0.0, 0.0], STREET_LOCAL),
+            "too few points"
+        );
+        assert!(!sim.draw_shape(9, &[0.0, 0.0, 1.0, 1.0], STREET_LOCAL));
+        assert!(!sim.draw_shape(SHAPE_CIRCLE, &[0.0, 0.0, 50.0], STREET_REMOVED));
+        assert!(sim.undo());
     }
 
     #[test]

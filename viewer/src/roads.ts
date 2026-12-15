@@ -141,8 +141,11 @@ export class Roads {
 
       const [dx, dz] = [(bx - ax) / len, (bz - az) / len];
       const [nx, nz] = [-dz, dx];
-      const t0 = (radius.get(a) ?? 0) + 0.5;
-      const t1 = len - (radius.get(b) ?? 0) - 0.5;
+      // Lane lines stop short of junctions but run straight on through
+      // the joints of a curve (nodes where just two streets meet).
+      const inset = (n: number) => (degree(n) === 2 ? 0 : (radius.get(n) ?? 0) + 0.5);
+      const t0 = inset(a);
+      const t1 = len - inset(b);
       const at = (t: number, off: number): [number, number] => [ax + dx * t + nx * off, az + dz * t + nz * off];
 
       if (t1 > t0) {
@@ -176,8 +179,9 @@ export class Roads {
       // Two-way streets are listed twice; plant only from the lower id.
       if ((kind === CAR_FREE || kind === AVENUE) && a < b && !bridges?.[i]) {
         const off = kind === CAR_FREE ? half + 2 : half + sw - 1;
-        const s0 = (sideRadius.get(a) ?? 0) + 4;
-        const s1 = len - (sideRadius.get(b) ?? 0) - 4;
+        const treeInset = (n: number) => (degree(n) === 2 ? 4 : (sideRadius.get(n) ?? 0) + 4);
+        const s0 = treeInset(a);
+        const s1 = len - treeInset(b);
         for (let t = s0; t <= s1; t += 14) {
           for (const sgn of [-1, 1]) {
             const [px, pz] = at(t, sgn * off);

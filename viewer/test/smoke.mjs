@@ -59,6 +59,13 @@ assert.ok(blank.add_line(1, new Uint32Array([west, east]), 5));
 for (let d = 0; d < 5; d++) blank.grow_day();
 assert.ok(blank.households() > 0, "people move into the drawn town");
 assert.ok(blank.undo() && blank.can_undo());
+// Curves: a ring road round the grid and a bend off it.
+const nodesBefore = blank.node_positions().length;
+assert.ok(blank.draw_shape(3, new Float32Array([300, 300, 450]), 1), "a circle");
+assert.ok(blank.draw_shape(1, new Float32Array([750, 300, 900, 300, 900, 450]), 2), "a curve");
+assert.ok(blank.node_positions().length > nodesBefore + 2 * 30, "curves become many short streets");
+assert.ok(!blank.draw_shape(3, new Float32Array([0, 0, 1]), 1), "too small a circle");
+blank.grow_day();
 
 // Generated land: a river valley. Streets that cross the river become
 // bridges, nodes carry heights, and nothing is built in the water.

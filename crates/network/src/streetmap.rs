@@ -235,6 +235,62 @@ impl StreetMap {
         if a == b {
             return Vec::new();
         }
+        let path = self.draw_between(a, b, kind);
+        self.planarize();
+        path
+    }
+
+    /// Draws a road of `kind` along a polyline (metres), such as a curve
+    /// from [`crate::curve::Shape::vertices`]. The two ends snap like
+    /// [`StreetMap::draw`]; points in between stay where they are, joining
+    /// an existing node only if one is within [`JOIN_M`]. With `closed` the
+    /// last point is the first node again (a ring). Every piece crosses
+    /// and splits streets like a straight road. Returns the nodes along the
+    /// road in order, or an empty list if it collapses to one node.
+    pub fn draw_path(
+        &mut self,
+        points: &[[f32; 2]],
+        closed: bool,
+        kind: StreetKind,
+    ) -> Vec<NodeId> {
+        let n = points.len();
+        if n < 2 || (closed && n < 4) {
+            return Vec::new();
+        }
+        let first = self.snap_or_add(points[0]);
+        let mut nodes = vec![first];
+        for &p in &points[1..n - 1] {
+            let node = match self.nearest_node(p, JOIN_M) {
+                Some(m) => m,
+                None => self.add_node(p),
+            };
+            nodes.push(node);
+        }
+        nodes.push(if closed {
+            first
+        } else {
+            self.snap_or_add(points[n - 1])
+        });
+        nodes.dedup();
+        if nodes.len() < 2 || (nodes.len() == 2 && nodes[0] == nodes[1]) {
+            return Vec::new();
+        }
+        let mut path = vec![nodes[0]];
+        for w in nodes.windows(2) {
+            if w[0] == w[1] {
+                continue;
+            }
+            let piece = self.draw_between(w[0], w[1], kind);
+            path.extend_from_slice(&piece[1..]);
+        }
+        self.planarize();
+        path
+    }
+
+    /// Links node `a` to node `b` with a straight road: splits every
+    /// street it crosses, joins nodes it passes over, cuts it into blocks.
+    /// Does not run [`StreetMap::planarize`].
+    fn draw_between(&mut self, a: NodeId, b: NodeId, kind: StreetKind) -> Vec<NodeId> {
         let (pa, pb) = (self.pos(a), self.pos(b));
 
         // Junctions along the way: existing streets the road crosses
@@ -309,7 +365,6 @@ impl StreetMap {
             path.push(n1);
             (t0, n0) = (t1, n1);
         }
-        self.planarize();
         path
     }
 
@@ -462,6 +517,142 @@ mod tests {
         assert!(m.set_kind(1, 0, StreetKind::Removed));
         assert!(m.streets.is_empty());
         assert!(!m.set_kind(0, 1, L));
+    }
+
+    #[test]
+    fn a_circle_is_a_closed_ring_of_true_length() {
+        use crate::curve::{polyline_length, Shape};
+        let mut m = StreetMap::new();
+        let ring = Shape::Circle {
+            centre: [0.0, 0.0],
+            radius: 60.0,
+        }
+        .vertices();
+        let path = m.draw_path(&ring, true, L);
+        assert_eq!(path.first(), path.last(), "the ring closes on itself");
+        assert_eq!(m.streets.len(), ring.len() - 1);
+        assert_eq!(m.nodes.len(), ring.len() - 1);
+        // Every node joins exactly two streets: no stray dead ends.
+        for n in 0..m.nodes.len() as NodeId {
+            let deg = m.streets.iter().filter(|s| s.a == n || s.b == n).count();
+            assert_eq!(deg, 2);
+        }
+        // Walking right round is the ring's length, near 2πr.
+        let g = m.to_graph();
+        let total: f32 = m.streets.iter().map(|s| m.length(s)).sum();
+        assert!((total - polyline_length(&ring)).abs() < 0.01);
+        assert!((total / (2.0 * std::f32::consts::PI * 60.0) - 1.0).abs() < 0.003);
+        let opposite = path[path.len() / 2];
+        let ms = dijkstra(&g, path[0], Profile::Walk)[opposite as usize].unwrap();
+        let metres = ms as f32 / 1000.0 * crate::WALK_SPEED_MPS;
+        assert!(
+            (metres - total / 2.0).abs() < 0.03 * total,
+            "{metres} vs half of {total}"
+        );
+    }
+
+    #[test]
+    fn a_curve_across_streets_makes_junctions() {
+        use crate::curve::Shape;
+        let mut m = StreetMap::new();
+        // Three parallel streets running north, 100 m apart.
+        for x in [100.0, 200.0, 300.0] {
+            m.draw([x, -200.0], [x, 400.0], L);
+        }
+        let streets_before = m.streets.len();
+        // A bend from the west sweeping north-east across all three.
+        let bend = Shape::Bend {
+            from: [0.0, 0.0],
+            control: [250.0, 0.0],
+            to: [400.0, 300.0],
+        };
+        let path = m.draw_path(&bend.vertices(), false, StreetKind::Avenue);
+        // Each crossing is a junction of four streets on the new road.
+        let crossings = path
+            .iter()
+            .filter(|&&n| m.streets.iter().filter(|s| s.a == n || s.b == n).count() == 4)
+            .count();
+        assert_eq!(crossings, 3);
+        assert!(m.streets.len() > streets_before + 3);
+        let g = m.to_graph();
+        let d = dijkstra(&g, path[0], Profile::Walk);
+        assert!(d.iter().enumerate().all(|(i, x)| x.is_some()
+            || !m
+                .streets
+                .iter()
+                .any(|s| s.a as usize == i || s.b as usize == i)));
+    }
+
+    #[test]
+    fn a_curve_ends_snap_like_a_straight_road() {
+        use crate::curve::Shape;
+        let mut m = StreetMap::new();
+        m.draw([0.0, 0.0], [200.0, 0.0], L);
+        let bend = Shape::Bend {
+            from: [5.0, 4.0],
+            control: [100.0, 150.0],
+            to: [196.0, -3.0],
+        };
+        let path = m.draw_path(&bend.vertices(), false, L);
+        assert_eq!(path[0], 0);
+        let far = m.nearest_node([200.0, 0.0], 0.1).unwrap();
+        assert_eq!(
+            *path.last().unwrap(),
+            far,
+            "joins the far end of the street"
+        );
+    }
+
+    /// Property test: random curves and circles keep the map planar, with
+    /// no piece longer than a block and no duplicated street.
+    #[test]
+    fn random_curves_keep_the_map_clean() {
+        use crate::curve::Shape;
+        for seed in 0..30 {
+            let mut rng = Rng::new(seed);
+            let mut m = StreetMap::new();
+            let mut pt = || [rng.below(800) as f32, rng.below(800) as f32];
+            for k in 0..14 {
+                let shape = match k % 3 {
+                    0 => Shape::Bend {
+                        from: pt(),
+                        control: pt(),
+                        to: pt(),
+                    },
+                    1 => Shape::Freeform(vec![pt(), pt(), pt(), pt()]),
+                    _ => {
+                        let c = pt();
+                        Shape::Circle {
+                            centre: c,
+                            radius: 20.0 + (c[0] % 150.0),
+                        }
+                    }
+                };
+                m.draw_path(&shape.vertices(), shape.is_closed(), L);
+            }
+            for (i, s) in m.streets.iter().enumerate() {
+                assert_ne!(s.a, s.b);
+                let len = m.length(s);
+                assert!(
+                    len <= MAX_BLOCK_M + 1e-2,
+                    "seed {seed}: street {i} is {len} m"
+                );
+                for t in &m.streets[i + 1..] {
+                    let same = (s.a, s.b) == (t.a, t.b) || (s.a, s.b) == (t.b, t.a);
+                    assert!(!same, "seed {seed}: duplicate street");
+                    if ![s.a, s.b].iter().any(|n| [t.a, t.b].contains(n)) {
+                        if let Some((u, v)) =
+                            crossing(m.pos(s.a), m.pos(s.b), m.pos(t.a), m.pos(t.b))
+                        {
+                            assert!(
+                                u.min(1.0 - u) < 1e-2 || v.min(1.0 - v) < 1e-2,
+                                "seed {seed}: streets cross without a junction"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Property test: whatever is drawn, the map stays planar (streets

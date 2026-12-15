@@ -8,6 +8,7 @@
 //! is reset because edge order changes.
 
 use crate::{City, StreetKind, StreetMap, Terrain};
+use lc_network::curve::Shape;
 use lc_network::{dijkstra, Graph, NodeId, Profile};
 use lc_transit::{Timetable, Vehicle};
 
@@ -68,6 +69,28 @@ impl City {
         let mut path = Vec::new();
         self.edit_map(|m| {
             path = m.draw(from, to, kind);
+            !path.is_empty()
+        });
+        path
+    }
+
+    /// Draws a road of `kind` shaped as `shape`: straight, a bend, a
+    /// freeform curve or a circle. A curve becomes a chain of short
+    /// streets that follows it (see [`lc_network::curve`]), so its length,
+    /// lots and routes are the curve's own. Returns the nodes along it in
+    /// order (a circle starts and ends at the same node), or an empty
+    /// list if nothing was drawn. One undo step.
+    pub fn draw_shape(&mut self, shape: &Shape, kind: StreetKind) -> Vec<NodeId> {
+        if let Shape::Straight { from, to } = *shape {
+            return self.draw_street(from, to, kind);
+        }
+        let points = shape.vertices();
+        if points.len() < 2 {
+            return Vec::new();
+        }
+        let mut path = Vec::new();
+        self.edit_map(|m| {
+            path = m.draw_path(&points, shape.is_closed(), kind);
             !path.is_empty()
         });
         path
@@ -319,6 +342,78 @@ mod tests {
         assert!(!city.land.buildings.is_empty());
         let stats = city.run_traffic_day().clone();
         assert!(stats.car_trips > 0);
+    }
+
+    #[test]
+    fn curved_streets_get_lots_on_both_sides() {
+        let mut city = City::blank(1, 1_000);
+        let ring = city.draw_shape(
+            &Shape::Circle {
+                centre: [0.0, 0.0],
+                radius: 200.0,
+            },
+            StreetKind::Local,
+        );
+        assert_eq!(ring.first(), ring.last());
+        let on_ring = |n: NodeId| ring.contains(&n);
+        let lots = &city.land.parcels;
+        let r = |p: [f32; 2]| p[0].hypot(p[1]);
+        let outside = lots.iter().filter(|p| r(p.front[0]) > 200.0).count();
+        let inside = lots.len() - outside;
+        // 1,257 m of ring: about 85 lots a side if straight; the inside
+        // loses a few to the tighter curve.
+        assert!(outside >= 70, "{outside} lots outside");
+        assert!(inside >= 55, "{inside} lots inside");
+        for p in lots {
+            assert!(on_ring(p.street[0]) && on_ring(p.street[1]));
+            // Lots start behind the sidewalk, never on the carriageway.
+            let gap = (r(p.front[0]) - 200.0).abs();
+            assert!(
+                gap > 6.0 && gap < 8.0,
+                "lot front {gap} m from the centre line"
+            );
+        }
+        // Undo takes the whole circle away in one step.
+        assert!(city.undo());
+        assert!(city.street_map.as_ref().unwrap().streets.is_empty());
+    }
+
+    #[test]
+    fn cars_and_walkers_use_curves_at_their_true_length() {
+        let mut city = City::blank(3, 1_000);
+        // Two towns 600 m apart joined only by a half-circle avenue.
+        let bend = city.draw_shape(
+            &Shape::Bend {
+                from: [0.0, 0.0],
+                control: [300.0, 400.0],
+                to: [600.0, 0.0],
+            },
+            StreetKind::Avenue,
+        );
+        let (a, b) = (bend[0], *bend.last().unwrap());
+        let length: f32 = {
+            let m = city.street_map.as_ref().unwrap();
+            m.streets.iter().map(|s| m.length(s)).sum()
+        };
+        // The curve's own length, measured finely: the streets lose under
+        // 0.3% of it to their chords.
+        let at = |t: f32| {
+            let u = 1.0 - t;
+            [600.0 * t * t + 2.0 * u * t * 300.0, 2.0 * u * t * 400.0]
+        };
+        let arc: f32 = (0..10_000)
+            .map(|k| {
+                let (p, q) = (at(k as f32 / 1e4), at((k + 1) as f32 / 1e4));
+                (q[0] - p[0]).hypot(q[1] - p[1])
+            })
+            .sum();
+        assert!(length < arc && length > 0.997 * arc, "{length} vs {arc}");
+        assert!(length > 1.2 * 600.0, "the bend is longer than the span");
+        let walk = street_distance_m(&city.network, a, b).unwrap();
+        assert!((walk - length).abs() < 1.0, "{walk} vs {length}");
+        let car_ms = lc_network::dijkstra(&city.network, a, Profile::Car)[b as usize].unwrap();
+        let expected = length / StreetKind::Avenue.speed_mps() * 1000.0;
+        assert!((car_ms as f32 - expected).abs() < 0.01 * expected);
     }
 
     #[test]

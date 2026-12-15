@@ -39,6 +39,14 @@ valley, lakes, highlands or a coast; 🎲 makes new land of the same kind.
 pressed. `?demo` opens a generated town, `?demo=classic` the old flat grid
 town, and `?land=N` picks the land (0 flat to 5 coast).
 
+**Drawing roads** on a blank map: pick a street kind, then a shape
+(keys 1 to 4): **Straight** streets one after another; **Curve** (start,
+bend point, end; the next curve carries on smoothly from the last);
+**Freeform** (click points, then Enter, Build road or click the last
+point again); **Circle** (centre, then radius). Clicks snap to junctions,
+then to points on streets, then to 15° guides from the street you start
+on, then to the grid. The length or radius shows beside the hint.
+
 Move the map with WASD or the arrow keys, or drag (right-drag while a build tool is active). Q/E or middle-drag turn it; scroll or R/F zoom. **Grow** advances one
 day at a time (developers build, people move in). **Run a traffic day** plans
 everyone's trips and drives them; streets are then coloured by car volume
