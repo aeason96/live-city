@@ -2,7 +2,7 @@
 // expressways and street trees. Draws the street records it is given and
 // contains no simulation rules.
 import * as THREE from "three";
-import { MeshBuilder, hash01 } from "./mesh";
+import { MeshBuilder, hash01, liftGeometry } from "./mesh";
 
 const CAR_FREE = 0;
 const LOCAL = 1;
@@ -78,9 +78,16 @@ export class Roads {
   /** First vertex, vertex count and the incident streets of each junction disc. */
   private discs: { first: number; count: number; streets: number[]; paved: boolean }[] = [];
 
+  /**
+   * `lift(x, z)` is the street's height at a scene point (zero on flat
+   * land); `bridges` flags each street record that crosses water.
+   */
   constructor(
     private readonly streets: Uint32Array,
     pos: (n: number) => [number, number],
+    lift: (x: number, z: number) => number = () => 0,
+    bridges?: Uint8Array,
+    bed: (x: number, z: number) => number = () => 0,
   ) {
     const count = streets.length / 4;
     const live = (i: number) =>
@@ -167,7 +174,7 @@ export class Roads {
 
       // Street trees: along both sides of car-free streets and avenues.
       // Two-way streets are listed twice; plant only from the lower id.
-      if ((kind === CAR_FREE || kind === AVENUE) && a < b) {
+      if ((kind === CAR_FREE || kind === AVENUE) && a < b && !bridges?.[i]) {
         const off = kind === CAR_FREE ? half + 2 : half + sw - 1;
         const s0 = (sideRadius.get(a) ?? 0) + 4;
         const s1 = len - (sideRadius.get(b) ?? 0) - 4;
@@ -192,21 +199,37 @@ export class Roads {
       this.discs.push({ first, count: 20, streets: list, paved });
     }
 
-    const add = (b: MeshBuilder, mat: THREE.Material, shadows = true) => {
+    // Bridges: a deck slab with parapets, on piers down to the bed.
+    const deck = new MeshBuilder();
+    if (bridges) {
+      for (let i = 0; i < count; i++) {
+        if (!bridges[i] || !live(i)) continue;
+        const [a, b, kind] = [streets[4 * i], streets[4 * i + 1], streets[4 * i + 2]];
+        bridge(deck, pos(a), pos(b), CARRIAGEWAY_M[kind] / 2 + SIDEWALK_M[kind] + 0.5, lift, bed);
+      }
+    }
+
+    const add = (b: MeshBuilder, mat: THREE.Material, shadows = true, draped = true) => {
       if (b.vertexCount === 0) return undefined;
-      const mesh = new THREE.Mesh(b.geometry(), mat);
+      const geo = b.geometry();
+      if (draped) liftGeometry(geo, lift);
+      const mesh = new THREE.Mesh(geo, mat);
       mesh.receiveShadow = shadows;
       this.group.add(mesh);
       return mesh;
     };
     add(side, surface(1));
-    this.road = new THREE.Mesh(road.geometry(), surface(2));
+    const deckMesh = add(deck, new THREE.MeshLambertMaterial({ vertexColors: true }), true, false);
+    if (deckMesh) deckMesh.castShadow = true;
+    const roadGeo = road.geometry();
+    liftGeometry(roadGeo, lift);
+    this.road = new THREE.Mesh(roadGeo, surface(2));
     this.road.receiveShadow = true;
     this.group.add(this.road);
     add(mark, surface(3));
     const wall = add(barrier, surface(4));
     if (wall) wall.castShadow = true;
-    if (trees.length) this.group.add(streetTrees(trees));
+    if (trees.length) this.group.add(streetTrees(trees, lift));
   }
 
   /**
@@ -266,7 +289,7 @@ export class Roads {
 }
 
 /** Instanced trees: a trunk and a rounded crown, sized and tinted by `t`. */
-function streetTrees(spots: [number, number, number][]): THREE.InstancedMesh {
+function streetTrees(spots: [number, number, number][], lift: (x: number, z: number) => number): THREE.InstancedMesh {
   const b = new MeshBuilder();
   const trunk = new THREE.Color(0x6b5340);
   b.walls(-0.3, -0.3, 0.3, 0.3, 0, 3, trunk);
@@ -291,11 +314,65 @@ function streetTrees(spots: [number, number, number][]): THREE.InstancedMesh {
   spots.forEach(([x, z, t], i) => {
     const s = 0.8 + 0.4 * t;
     q.setFromAxisAngle(up, t * Math.PI);
-    m.compose(new THREE.Vector3(x, 0, z), q, new THREE.Vector3(s, s, s));
+    m.compose(new THREE.Vector3(x, lift(x, z), z), q, new THREE.Vector3(s, s, s));
     mesh.setMatrixAt(i, m);
     mesh.setColorAt(i, c.setHSL(0.24 + 0.08 * t, 0.45, 0.32 + 0.08 * t));
   });
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
+}
+
+const DECK = new THREE.Color(0xb9b4aa);
+const PIER = new THREE.Color(0xa49f95);
+
+/**
+ * A bridge between scene points a and b, `half` metres either side of the
+ * centre line: the slab under the road, parapets, and a pier every 30 m.
+ */
+function bridge(
+  b: MeshBuilder,
+  [ax, az]: [number, number],
+  [bx, bz]: [number, number],
+  half: number,
+  lift: (x: number, z: number) => number,
+  bed: (x: number, z: number) => number,
+) {
+  const len = Math.hypot(bx - ax, bz - az);
+  if (len < 0.5) return;
+  const [dx, dz] = [(bx - ax) / len, (bz - az) / len];
+  const [nx, nz] = [-dz * half, dx * half];
+  const [ha, hb] = [lift(ax, az), lift(bx, bz)];
+  const P = (x: number, y: number, z: number): [number, number, number] => [x, y, z];
+  const slab = 1.4;
+  for (const s of [1, -1]) {
+    const [pax, paz, pbx, pbz] = [ax + s * nx, az + s * nz, bx + s * nx, bz + s * nz];
+    // Side of the slab, and a parapet above the sidewalk.
+    b.face([P(pax, ha - slab, paz), P(pbx, hb - slab, pbz), P(pbx, hb + 1.1, pbz), P(pax, ha + 1.1, paz)], DECK, [s * nx, 0, s * nz]);
+    const [qax, qaz, qbx, qbz] = [ax + s * (nx - 0.3 * (nx / half)), az + s * (nz - 0.3 * (nz / half)), bx + s * (nx - 0.3 * (nx / half)), bz + s * (nz - 0.3 * (nz / half))];
+    b.face([P(qax, ha, qaz), P(qbx, hb, qbz), P(qbx, hb + 1.1, qbz), P(qax, ha + 1.1, qaz)], DECK, [-s * nx, 0, -s * nz]);
+    b.face([P(pax, ha + 1.1, paz), P(pbx, hb + 1.1, pbz), P(qbx, hb + 1.1, qbz), P(qax, ha + 1.1, qaz)], DECK, [0, 1, 0]);
+  }
+  b.face(
+    [P(ax + nx, ha - slab, az + nz), P(bx + nx, hb - slab, bz + nz), P(bx - nx, hb - slab, bz - nz), P(ax - nx, ha - slab, az - nz)],
+    PIER,
+    [0, -1, 0],
+  );
+  const piers = Math.floor(len / 30);
+  for (let k = 1; k <= piers; k++) {
+    const t = k / (piers + 1);
+    const [x, z] = [ax + (bx - ax) * t, az + (bz - az) * t];
+    const top = ha + (hb - ha) * t - slab;
+    const foot = bed(x, z) - 1;
+    if (top - foot < 2) continue;
+    // A wall-like pier across the bridge, 2.4 m thick along it.
+    const w = Math.min(half * 0.7, 6) / half;
+    const corner = (u: number, v: number): [number, number] => [x + dx * 1.2 * u + nx * w * v, z + dz * 1.2 * u + nz * w * v];
+    const ring = [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)];
+    for (let e = 0; e < 4; e++) {
+      const [p, q] = [ring[e], ring[(e + 1) % 4]];
+      const [mx, mz] = [(p[0] + q[0]) / 2 - x, (p[1] + q[1]) / 2 - z];
+      b.face([P(p[0], foot, p[1]), P(q[0], foot, q[1]), P(q[0], top, q[1]), P(p[0], top, p[1])], PIER, [mx, 0, mz]);
+    }
+  }
 }

@@ -12,7 +12,7 @@
     <div id="topbar">
       <button id="open-hud" aria-label="City panel" aria-expanded="false">☰ City</button>
       <span id="mini">Day 0</span>
-      <button id="play-mini" aria-label="Grow">▶</button>
+      <button id="play-mini" aria-label="Run">▶</button>
       <button id="open-side" aria-expanded="false">Policies</button>
     </div>
     <div id="hud">
@@ -20,6 +20,17 @@
       <div class="buttons">
         <button id="new-blank" title="Start again on an empty map">New blank map</button>
         <button id="new-demo" title="Load the ready-made demo town">Demo town</button>
+      </div>
+      <div class="land">
+        <label>Land <select id="landform" title="The land a new blank map is drawn on">
+          <option value="0">Flat</option>
+          <option value="1">Rolling hills</option>
+          <option value="2" selected>River valley</option>
+          <option value="3">Lakes</option>
+          <option value="4">Highlands</option>
+          <option value="5">Coast</option>
+        </select></label>
+        <button id="reroll" title="New land of the same kind">🎲 New land</button>
       </div>
       <dl>
         <dt>Day</dt><dd id="day">0</dd>

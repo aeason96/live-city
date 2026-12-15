@@ -9,7 +9,7 @@ scenario metrics, not by eye. Read `docs/design.md` before starting work.
 
 | Path | What it is |
 | --- | --- |
-| `crates/network` | Multimodal sparse graph (CSR), contraction hierarchies (`ch.rs`), seeded RNG, synthetic test cities. `dijkstra` is the reference oracle. |
+| `crates/network` | Multimodal sparse graph (CSR), contraction hierarchies (`ch.rs`), terrain (`terrain.rs`: hills, lakes, rivers), seeded RNG, synthetic test cities. `dijkstra` is the reference oracle. |
 | `crates/transit` | Lines, timetables, timetable router (RAPTOR / CSA). |
 | `crates/agents` | Households, firms, activity chains, destination/time/mode choice. |
 | `crates/movement` | Mesoscopic queue model: free-flow time, flow capacity, storage and spillback per link. |

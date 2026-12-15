@@ -59,6 +59,9 @@ pub struct Parcel {
     /// The street it faces, by its end nodes; both are `node` for parcels
     /// without a street layout.
     pub street: [NodeId; 2],
+    /// How steep the ground under it is, rise over run: hillside lots need
+    /// retaining walls and stepped foundations. Zero on flat land.
+    pub grade: f32,
 }
 
 /// A building: a footprint, a height and floor space per use.
@@ -112,6 +115,7 @@ impl Land {
             front: [[0.0; 2]; 2],
             depth_m: 0.0,
             street: [node, node],
+            grade: 0.0,
         });
         self.occupant.push(None);
         self.neighbours.push([None, None]);

@@ -12,6 +12,7 @@ pub mod ch;
 pub mod rng;
 pub mod streetmap;
 pub mod synthetic;
+pub mod terrain;
 
 pub use ch::{ChQuery, ContractionHierarchy, Route};
 
@@ -135,6 +136,25 @@ fn ms(length_m: f32, speed_mps: f32) -> u32 {
     ((length_m / speed_mps) * 1000.0).round() as u32
 }
 
+/// How much longer walking takes on a `grade` (rise over run, negative
+/// downhill) than on the flat: Tobler's hiking function, fastest on a
+/// gentle 5% descent. 10% uphill takes about 1.4 times as long.
+pub fn walk_grade_factor(grade: f32) -> f32 {
+    (3.5 * ((grade + 0.05).abs() - 0.05)).exp()
+}
+
+/// How much longer cycling takes on a `grade` than on the flat: each 1% of
+/// climb adds 15%, about what an everyday rider putting out 150 W loses
+/// (a 10% hill cuts 16 km/h to 6.5 km/h); downhill is faster, by at most
+/// a third, as riders brake for safety.
+pub fn bike_grade_factor(grade: f32) -> f32 {
+    if grade >= 0.0 {
+        1.0 + 15.0 * grade
+    } else {
+        (1.0 / (1.0 - 3.0 * grade)).max(0.75)
+    }
+}
+
 /// Directed graph in CSR form.
 #[derive(Clone, Debug, Default)]
 pub struct Graph {
@@ -200,6 +220,30 @@ impl Graph {
     pub fn with_positions(mut self, positions: Vec<[f32; 2]>) -> Graph {
         assert_eq!(positions.len(), self.node_count());
         self.positions = positions;
+        self
+    }
+
+    /// Adjusts walking and cycling times for the slope of each edge, given
+    /// the height of every node (metres). Uphill is slower on foot and much
+    /// slower by bike; downhill a bike rolls faster. Driving times stay:
+    /// city streets are not steep enough to slow a car. See
+    /// [`walk_grade_factor`] and [`bike_grade_factor`].
+    ///
+    /// # Panics
+    /// Panics if `heights.len()` differs from the node count.
+    pub fn with_grades(mut self, heights: &[f32]) -> Graph {
+        assert_eq!(heights.len(), self.node_count());
+        for u in 0..self.node_count() {
+            for i in self.offsets[u] as usize..self.offsets[u + 1] as usize {
+                let e = &mut self.edges[i];
+                if e.length_m == 0 {
+                    continue;
+                }
+                let grade = (heights[e.to as usize] - heights[u]) / e.length_m as f32;
+                e.walk_ms = (e.walk_ms as f32 * walk_grade_factor(grade)).round() as u32;
+                e.bike_ms = (e.bike_ms as f32 * bike_grade_factor(grade)).round() as u32;
+            }
+        }
         self
     }
 
@@ -297,6 +341,34 @@ mod tests {
             speed_mps,
             modes,
         }
+    }
+
+    #[test]
+    fn hills_slow_walkers_and_cyclists_but_not_cars() {
+        let all = Modes::WALK | Modes::BIKE | Modes::CAR;
+        let specs = [edge(0, 1, 100.0, 13.9, all), edge(1, 0, 100.0, 13.9, all)];
+        let flat = Graph::from_edges(2, &specs);
+        // 10 m up over 100 m: a 10% climb from node 0 to node 1.
+        let hill = Graph::from_edges(2, &specs).with_grades(&[0.0, 10.0]);
+        let (f_up, h_up) = (flat.edge(0), hill.edge(0));
+        let h_down = hill.edge(1);
+        assert_eq!(h_up.car_ms, f_up.car_ms);
+        assert!(h_up.walk_ms as f32 > 1.35 * f_up.walk_ms as f32);
+        assert_eq!(h_up.bike_ms * 2, f_up.bike_ms * 5);
+        assert!(
+            h_down.bike_ms < f_up.bike_ms && h_down.bike_ms as f32 >= 0.74 * f_up.bike_ms as f32
+        );
+        // Walking is fastest on a gentle descent.
+        assert!(
+            walk_grade_factor(-0.05) < 1.0 && walk_grade_factor(-0.05) < walk_grade_factor(-0.15)
+        );
+        assert_eq!(walk_grade_factor(0.0), 1.0);
+        assert_eq!(
+            Graph::from_edges(2, &specs)
+                .with_grades(&[5.0, 5.0])
+                .edges(),
+            flat.edges()
+        );
     }
 
     #[test]
