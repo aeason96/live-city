@@ -106,6 +106,8 @@ export class Land {
   readonly group = new THREE.Group();
   readonly ground: THREE.Mesh;
   private water?: THREE.Mesh;
+  /** The 100 m grid texture, made the first time it is shown. */
+  private grid?: THREE.Texture;
   private ox: number;
   private oy: number;
   private cell: number;
@@ -179,7 +181,7 @@ export class Land {
     geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
     geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
     geo.setIndex(this.gridIndex(() => true));
-    this.ground = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, map: gridTexture() }));
+    this.ground = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true }));
     this.ground.receiveShadow = true;
     this.group.add(this.ground);
     this.update();
@@ -188,6 +190,16 @@ export class Land {
       this.water = this.waterMesh();
       this.group.add(this.water);
     }
+  }
+
+  /** Shows or hides the faint 100 m grid on the ground (off unless drawing roads). */
+  showGrid(on: boolean) {
+    const mat = this.ground.material as THREE.MeshLambertMaterial;
+    if (on && !this.grid) this.grid = gridTexture();
+    const map = on ? this.grid! : null;
+    if (mat.map === map) return;
+    mat.map = map;
+    mat.needsUpdate = true;
   }
 
   /** Ground height at (x, y) in simulation metres, as drawn. */
@@ -391,6 +403,7 @@ export class Land {
         (o.material as THREE.Material).dispose();
       }
     });
+    this.grid?.dispose();
   }
 }
 
