@@ -99,12 +99,13 @@ pub struct RecordedDrive {
 impl RecordedDrive {
     /// Every car on the road at time `t` (ms since midnight of that day):
     /// the link it is on and how far along it, 0..1.
-    pub fn cars_at(&self, t: lc_movement::Time) -> Vec<(u32, f32)> {
+    pub fn cars_at(&self, t: lc_movement::Time) -> Vec<(u32, u32, f32)> {
         self.journeys
             .iter()
             .enumerate()
             .filter_map(|(j, journey)| {
                 lc_movement::car_position(&self.links, journey, self.trace.exits(j), t)
+                    .map(|(link, frac)| (j as u32, link, frac))
             })
             .collect()
     }

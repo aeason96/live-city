@@ -39,7 +39,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   }
   if (m.type === "movers") {
     view.setMovers(m.cars, m.transit);
-    $("movers").textContent = `${fmt.format(m.cars.length / 4)} cars`;
+    $("movers").textContent = `${fmt.format(m.cars.length / 5)} cars`;
     moversPending = false;
     return;
   }
