@@ -8,6 +8,12 @@
 //! but obviously correct, and every faster router (contraction hierarchies,
 //! RAPTOR) must be tested against it.
 
+pub mod ch;
+pub mod rng;
+pub mod synthetic;
+
+pub use ch::{ChQuery, ContractionHierarchy, Route};
+
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 

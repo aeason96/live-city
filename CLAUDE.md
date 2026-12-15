@@ -9,7 +9,7 @@ scenario metrics, not by eye. Read `docs/design.md` before starting work.
 
 | Path | What it is |
 | --- | --- |
-| `crates/network` | Multimodal sparse graph (CSR), routing. `dijkstra` is the reference oracle. |
+| `crates/network` | Multimodal sparse graph (CSR), contraction hierarchies (`ch.rs`), seeded RNG, synthetic test cities. `dijkstra` is the reference oracle. |
 | `crates/transit` | Lines, timetables, timetable router (RAPTOR / CSA). |
 | `crates/agents` | Households, firms, activity chains, destination/time/mode choice. |
 | `crates/movement` | Mesoscopic queue model, congestion, day-to-day replanning. |
@@ -30,6 +30,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p lc-runner -- run-all          # all scenarios
 cargo run -p lc-runner -- run <scenario>   # one scenario, metrics as JSON
+cargo run --release -p lc-runner -- bench-routing   # routing benchmark, 100k-node grid
 ```
 
 All four must pass before you open a PR. CI runs the same.
@@ -38,7 +39,8 @@ All four must pass before you open a PR. CI runs the same.
 
 - **Determinism.** No wall-clock time, no unseeded randomness, no iteration
   over `HashMap` where order affects results. Use the city `seed`.
-  Integer milliseconds for time.
+  Integer milliseconds for time. All randomness goes through
+  `lc_network::rng::Rng`.
 - **Fixed tick.** Movement advances by `TICK_MS`. Planning happens per
   simulated day.
 - **Data-oriented.** Flat `Vec`s / struct-of-arrays, indices not pointers.
