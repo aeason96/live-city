@@ -1,7 +1,11 @@
 // Messages between the page and the simulation worker.
 
 export type ToWorker =
-  | { type: "init"; seed: number }
+  | { type: "init"; seed: number; blank: boolean }
+  | { type: "draw"; from: [number, number]; to: [number, number]; kind: number }
+  | { type: "undo" }
+  | { type: "addLine"; vehicle: number; stops: number[]; headway: number }
+  | { type: "removeLine"; index: number }
   | { type: "grow"; days: number }
   | { type: "traffic" }
   | { type: "policy"; name: string; value: number }
@@ -12,6 +16,14 @@ export interface Line {
   name: string;
   vehicle: "bus" | "tram" | "metro" | "rail";
   nodes: number[];
+}
+
+/** A line as the player drew it. */
+export interface DrawnLine {
+  name: string;
+  vehicle: "bus" | "tram" | "metro";
+  stops: number[];
+  headway_min: number;
 }
 
 export interface TrafficStats {
@@ -30,12 +42,19 @@ export interface Budget {
 
 export type FromWorker =
   | {
-      type: "static";
+      /** The whole network, sent at start and after every edit. */
+      type: "network";
       /** Node coordinates in metres, [x0, y0, x1, y1, ...]. */
       positions: Float32Array;
       /** [from, to, kind, edge] per street segment. */
       streets: Uint32Array;
       lines: Line[];
+      drawn: DrawnLine[];
+      canUndo: boolean;
+      editable: boolean;
+      worldSize: number;
+      /** True when this follows an edit (not a new city). */
+      edit: boolean;
     }
   | {
       type: "state";
@@ -50,7 +69,6 @@ export type FromWorker =
       /** Wall time the step took, for the status line. */
       ms: number;
     }
-  | { type: "streets"; streets: Uint32Array }
   | { type: "policies"; values: Record<string, number> }
   | {
       type: "movers";
