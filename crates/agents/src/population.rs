@@ -129,6 +129,7 @@ impl Population {
 /// Where people can live, work and study, with capacity weights. Until land
 /// development exists these come from scenario setup; later they come from
 /// buildings.
+#[derive(Clone, Debug, Default)]
 pub struct PopulationSpec {
     /// Total households to create.
     pub households: u32,
@@ -138,6 +139,32 @@ pub struct PopulationSpec {
     pub jobs: Vec<(NodeId, f32)>,
     /// `(node, weight)`: relative school capacity.
     pub schools: Vec<(NodeId, f32)>,
+    /// How much a household living at each node needs a car, 0..1 (see
+    /// [`cars_for`]), indexed by node. Empty: 0.5 everywhere.
+    pub car_need: Vec<f32>,
+}
+
+/// How strongly car need moves the odds of owning each car: from a place
+/// where nothing needs a car to one where everything does, the odds rise
+/// about 20-fold. Studies of car ownership find density and transit
+/// access among the strongest predictors after income.
+pub const CAR_NEED_EFFECT: f64 = 3.0;
+
+/// How many cars a household chooses to own: one chance per car it could
+/// use (one per three members, rounded up), each more likely with income,
+/// household size and how much its home needs a car (`need`, 0..1; 0.5 is
+/// a typical place).
+pub fn cars_for(income: f32, size: u32, need: f32, rng: &mut Rng) -> u8 {
+    let base = (0.35 + income as f64 / 200_000.0 + 0.05 * size as f64).min(0.95);
+    let odds = base / (1.0 - base) * (CAR_NEED_EFFECT * (need as f64 - 0.5)).exp();
+    let chance = odds / (1.0 + odds);
+    let mut cars = 0u8;
+    for _ in 0..(1 + size / 3) {
+        if rng.unit_f64() < chance {
+            cars += 1;
+        }
+    }
+    cars
 }
 
 /// Picks a node with probability proportional to its weight.
@@ -191,19 +218,12 @@ pub fn generate(spec: &PopulationSpec, seed: u64) -> Population {
         // Log-normal-ish income: median around 60k.
         let z: f64 = (0..6).map(|_| rng.unit_f64()).sum::<f64>() - 3.0;
         let income = (60_000.0 * (0.6 * z).exp()) as f32;
-        // Car ownership rises with income and household size.
-        let car_chance = (0.35 + income as f64 / 200_000.0 + 0.05 * size as f64).min(0.95);
-        let mut cars = 0u8;
-        for _ in 0..(1 + size / 3) {
-            if rng.unit_f64() < car_chance {
-                cars += 1;
-            }
-        }
-        let h = pop.push_household(Household {
-            home: homes.pick(&mut rng),
-            income,
-            cars,
-        });
+        // Car ownership rises with income, household size and how much
+        // the home's location needs a car.
+        let home = homes.pick(&mut rng);
+        let need = spec.car_need.get(home as usize).copied().unwrap_or(0.5);
+        let cars = cars_for(income, size, need, &mut rng);
+        let h = pop.push_household(Household { home, income, cars });
 
         for member in 0..size {
             let age: u8 = if member < 2 {
@@ -256,6 +276,7 @@ mod tests {
             homes: (0..50).map(|n| (n, 1.0)).collect(),
             jobs: (50..60).map(|n| (n, 2.0)).collect(),
             schools: vec![(60, 1.0)],
+            car_need: Vec::new(),
         }
     }
 
@@ -294,6 +315,22 @@ mod tests {
         let car_free = pop.hh_cars.iter().filter(|c| **c == 0).count() as f64;
         let share = car_free / pop.household_count() as f64;
         assert!((0.1..0.5).contains(&share), "car-free share {share}");
+    }
+
+    #[test]
+    fn car_need_drives_ownership() {
+        let mean = |need: f32| {
+            let mut rng = Rng::new(9);
+            (0..4000)
+                .map(|_| cars_for(60_000.0, 2, need, &mut rng) as f64)
+                .sum::<f64>()
+                / 4000.0
+        };
+        let (low, mid, high) = (mean(0.0), mean(0.5), mean(1.0));
+        assert!(low < 0.6 * mid && mid < high, "{low} {mid} {high}");
+        // A typical place keeps the original calibration: about 0.8 per
+        // two-person household at the median income.
+        assert!((0.7..0.9).contains(&mid), "{mid}");
     }
 
     #[test]
