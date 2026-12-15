@@ -139,6 +139,9 @@ fn ms(length_m: f32, speed_mps: f32) -> u32 {
 pub struct Graph {
     offsets: Vec<u32>,
     edges: Vec<Edge>,
+    /// Optional node coordinates in metres (x east, y north), for drawing
+    /// and spatial queries. Routing never reads them.
+    positions: Vec<[f32; 2]>,
 }
 
 impl Graph {
@@ -182,7 +185,26 @@ impl Graph {
             };
             *slot += 1;
         }
-        Graph { offsets, edges }
+        Graph {
+            offsets,
+            edges,
+            positions: Vec::new(),
+        }
+    }
+
+    /// Attaches node coordinates in metres, one per node.
+    ///
+    /// # Panics
+    /// Panics if `positions.len()` differs from the node count.
+    pub fn with_positions(mut self, positions: Vec<[f32; 2]>) -> Graph {
+        assert_eq!(positions.len(), self.node_count());
+        self.positions = positions;
+        self
+    }
+
+    /// Node coordinates in metres, or an empty slice if the graph has none.
+    pub fn positions(&self) -> &[[f32; 2]] {
+        &self.positions
     }
 
     pub fn node_count(&self) -> usize {

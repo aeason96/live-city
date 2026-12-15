@@ -58,7 +58,10 @@ pub fn grid_city(width: u32, height: u32, seed: u64) -> Graph {
             }
         }
     }
-    Graph::from_edges((width * height) as usize, &specs)
+    let positions = (0..width * height)
+        .map(|n| [(n % width) as f32 * 100.0, (n / width) as f32 * 100.0])
+        .collect();
+    Graph::from_edges((width * height) as usize, &specs).with_positions(positions)
 }
 
 /// A random sparse directed graph for property tests.
@@ -81,4 +84,24 @@ pub fn random_graph(nodes: u32, edges: u32, seed: u64) -> Graph {
         })
         .collect();
     Graph::from_edges(nodes as usize, &specs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_positions_match_edge_lengths() {
+        let g = grid_city(7, 5, 3);
+        let pos = g.positions();
+        assert_eq!(pos.len(), g.node_count());
+        for a in 0..g.node_count() {
+            for e in g.out_edges(a as NodeId) {
+                let [ax, ay] = pos[a];
+                let [bx, by] = pos[e.to as usize];
+                let d = ((ax - bx).powi(2) + (ay - by).powi(2)).sqrt();
+                assert_eq!(d.round() as u32, e.length_m);
+            }
+        }
+    }
 }

@@ -2,3 +2,5 @@
 /viewer/node_modules
 /viewer/dist
 *.metrics.json
+/viewer/pkg
+/viewer/pkg-node
