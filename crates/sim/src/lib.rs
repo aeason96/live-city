@@ -2,6 +2,7 @@
 //! exposes the scenario harness used by tests, the CLI runner and CI.
 
 pub mod access;
+pub mod demo;
 pub mod editor;
 pub mod scenario;
 
@@ -86,6 +87,9 @@ pub struct City {
     /// slope between nodes.
     pub node_heights: Vec<f32>,
 }
+
+/// Steepest approach ramp to a bridge, rise over run.
+pub const MAX_RAMP_GRADE: f32 = 0.06;
 
 /// Lots steeper than this (rise over run) are left as open hillside.
 pub const MAX_BUILD_GRADE: f32 = 0.3;
@@ -670,12 +674,35 @@ impl City {
             self.node_heights.clear();
             return;
         };
-        self.node_heights = self
-            .network
-            .positions()
-            .iter()
-            .map(|&p| t.street_level_at(p))
-            .collect();
+        let pos = self.network.positions();
+        let mut h: Vec<f32> = pos.iter().map(|&p| t.street_level_at(p)).collect();
+        // Bridge approaches: a deck stands well above its banks, so the
+        // street climbs to it on an embankment no steeper than
+        // MAX_RAMP_GRADE. Starting from the nodes over water, lower ends of
+        // steep edges are raised until every approach is gentle.
+        let mut ramp: Vec<bool> = pos.iter().map(|&p| t.is_water(p)).collect();
+        for _ in 0..64 {
+            let mut changed = false;
+            for u in 0..self.network.node_count() {
+                for e in self.network.out_edges(u as u32) {
+                    let v = e.to as usize;
+                    if !(ramp[u] || ramp[v]) {
+                        continue;
+                    }
+                    let limit = MAX_RAMP_GRADE * e.length_m.max(1) as f32;
+                    let (lo, hi) = if h[u] < h[v] { (u, v) } else { (v, u) };
+                    if h[hi] - h[lo] > limit + 1e-3 {
+                        h[lo] = h[hi] - limit;
+                        ramp[lo] = true;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.node_heights = h;
         let g = std::mem::take(&mut self.network);
         self.network = g.with_grades(&self.node_heights);
     }

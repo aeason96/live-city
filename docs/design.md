@@ -56,6 +56,12 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   upkeep (about 8 times a road's per lane-km) for all of it.
 - Slopes change travel: walking follows Tobler's hiking function and each
   1% of climb adds about 15% to cycling time; driving is unaffected.
+- Bridge approaches climb on embankments no steeper than 6%.
+- The viewer's demo town is generated on the chosen land (`lc_sim::demo`):
+  a street grid at a seeded angle around the flattest dry spot, streets
+  only where the grade is at most 12%, avenues bridging water up to 300 m,
+  one connected piece, trams and buses on the avenues. The classic flat
+  grid town stays for tests and benchmarks.
 - No lot is laid out on water or on ground steeper than 30%. Developers pay
   1% more construction cost per 1% of grade under the lot.
 

@@ -94,6 +94,7 @@ pub fn all() -> Vec<Scenario> {
         lake_stays_open(),
         hills_cut_cycling(),
         builders_prefer_flat_ground(),
+        demo_towns_grow_on_any_land(),
     ]
 }
 
@@ -636,6 +637,65 @@ fn builders_prefer_flat_ground() -> Scenario {
             let (flat, hill) = (g("flat_east_over_west"), g("hillside_east_over_west"));
             if hill > 0.8 * flat {
                 return Err(format!("east/west floor space on the hillside {hill:.2} vs flat {flat:.2}"));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn demo_towns_grow_on_any_land() -> Scenario {
+    Scenario {
+        name: "demo_towns_grow_on_any_land",
+        description: "A generated demo town on a river valley, lakes, highlands or a coast is one connected town that grows people and buildings within 25 days, with no building on the water and some trips by tram or bus.",
+        seed: 61,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_network::terrain::Landform;
+            let mut m = Metrics::default();
+            for (k, form) in [Landform::RiverValley, Landform::Lakes, Landform::Highlands, Landform::Coast]
+                .into_iter()
+                .enumerate()
+            {
+                let label = format!("{form:?}").to_lowercase();
+                let mut c = crate::demo::demo_town(city.seed + k as u64, form, 6_000.0, 1_000.0);
+                for _ in 0..25 {
+                    c.grow_day(0.2);
+                }
+                c.plan_trips();
+                let t = c.terrain.as_ref().unwrap();
+                let wet = c
+                    .land
+                    .buildings
+                    .iter()
+                    .filter(|b| {
+                        let p = &c.land.parcels[b.parcel as usize];
+                        let lot = lc_land::Lot { node: p.node, street: p.street, front: p.front, depth_m: p.depth_m };
+                        lot.corners().iter().any(|&q| t.is_water(q))
+                    })
+                    .count();
+                let transit = c.trips.iter().filter(|t| t.mode == TravelMode::Transit).count();
+                m.set(&format!("{label}_streets"), c.street_map.as_ref().unwrap().streets.len() as f64);
+                m.set(&format!("{label}_lines"), c.lines.len() as f64);
+                m.set(&format!("{label}_households"), c.population.household_count() as f64);
+                m.set(&format!("{label}_buildings"), c.land.buildings.len() as f64);
+                m.set(&format!("{label}_buildings_on_water"), wet as f64);
+                m.set(&format!("{label}_transit_share"), transit as f64 / c.trips.len().max(1) as f64);
+            }
+            m
+        },
+        check: |m| {
+            for label in ["rivervalley", "lakes", "highlands", "coast"] {
+                let g = |k: &str| m.get(&format!("{label}_{k}")).unwrap();
+                if g("households") < 500.0 || g("buildings") < 100.0 {
+                    return Err(format!("the {label} town barely grew: {} households", g("households")));
+                }
+                if g("buildings_on_water") > 0.0 {
+                    return Err(format!("{} buildings stand in the water in the {label} town", g("buildings_on_water")));
+                }
+                if g("lines") < 2.0 || g("transit_share") < 0.002 {
+                    return Err(format!("the {label} town's trams and buses carry almost nobody"));
+                }
             }
             Ok(())
         },
