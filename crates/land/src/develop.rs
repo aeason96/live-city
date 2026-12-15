@@ -62,7 +62,7 @@ impl Default for Market {
     fn default() -> Self {
         Market {
             demand_m2: [0.0; 5],
-            scarcity_elasticity: 1.0,
+            scarcity_elasticity: 2.0,
             build_cost_m2: 1_800.0,
             build_cost_per_floor_m2: 60.0,
             structured_parking_cost: 30_000.0,
@@ -91,13 +91,13 @@ pub fn location_rent(loc: &Location, parcel: usize) -> [f32; 5] {
     let cj = loc.car_jobs[parcel];
     let wp = loc.walk_people[parcel];
     let wr = loc.walk_retail[parcel];
-    let housing = 120.0 + 140.0 * wj.max(cj * 0.8) + 120.0 * wr;
+    let housing = 70.0 + 80.0 * wj.max(cj * 0.8) + 60.0 * wr;
     // Shops live on foot traffic.
-    let retail = 40.0 + 520.0 * wp;
+    let retail = 30.0 + 300.0 * wp;
     // Offices want access to a large labour pool and to each other.
-    let office = 60.0 + 260.0 * wj + 140.0 * cj;
+    let office = 40.0 + 150.0 * wj + 80.0 * cj;
     // Workshops want road access and cheap land.
-    let workshop = 80.0 + 90.0 * cj;
+    let workshop = 50.0 + 60.0 * cj;
     [housing, retail, office, workshop, 0.0]
 }
 
@@ -237,7 +237,9 @@ pub fn price(
         let mut floor = [0.0f32; 5];
         floor[t.ground.index()] += fp;
         floor[t.upper.index()] += fp * (floors - 1) as f32;
-        let total: f32 = floor.iter().sum();
+        // Sheds are far cheaper to build than flats or offices.
+        let cost_factor = [1.0f32, 1.0, 1.1, 0.55, 1.0];
+        let weighted: f32 = floor.iter().zip(cost_factor).map(|(a, f)| a * f).sum();
         let income: f32 = floor.iter().zip(rent).map(|(a, r)| a * r).sum::<f32>() * 0.7;
         let value = income / market.cap_rate;
         let cost_m2 = market.build_cost_m2 + market.build_cost_per_floor_m2 * floors as f32;
@@ -246,7 +248,7 @@ pub fn price(
         } else {
             0.0
         };
-        let cost = total * cost_m2 + parking_cost;
+        let cost = weighted * cost_m2 + parking_cost;
         let p = Proposal {
             building: Building {
                 parcel: 0,
