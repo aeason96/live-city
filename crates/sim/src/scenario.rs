@@ -89,6 +89,7 @@ pub fn all() -> Vec<Scenario> {
         drawn_tram_frequency(),
         buildings_line_the_streets(),
         tram_raises_nearby_rents(),
+        car_dependence_builds_parking(),
     ]
 }
 
@@ -809,6 +810,88 @@ fn tram_raises_nearby_rents() -> Scenario {
             }
             if !(0.99..1.01).contains(&far_access) || !(0.995..1.005).contains(&far_rent) {
                 return Err(format!("far from the tram, access moved {far_access:.3}x and rents {far_rent:.3}x"));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// Built form after `days` of growth: parking spaces and lot area per
+/// household, and floors per building.
+fn built_form(city: &City) -> (f64, f64, f64) {
+    let land = &city.land;
+    let hh = city.population.household_count().max(1) as f64;
+    let parking: f64 = land.buildings.iter().map(|b| b.parking as f64).sum();
+    let lot_area: f64 = land
+        .buildings
+        .iter()
+        .map(|b| land.parcels[b.parcel as usize].area_m2 as f64)
+        .sum();
+    let floors: f64 = land.buildings.iter().map(|b| b.floors as f64).sum();
+    (
+        parking / hh,
+        lot_area / hh,
+        floors / land.buildings.len().max(1) as f64,
+    )
+}
+
+fn car_dependence_builds_parking() -> Scenario {
+    Scenario {
+        name: "car_dependent_streets_build_parking",
+        description: "The sandbox town (three seeds) grown for 40 days twice: with ordinary streets, developers build the parking that tenants who depend on their cars demand, so buildings are lower and use more land per household than on the same streets closed to cars, where nobody builds parking.",
+        seed: 5,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            // Summed over three seeds, so the gap is the streets' doing,
+            // not one town's luck.
+            let grown = |car_free: bool| {
+                let mut sum = (0.0, 0.0, 0.0);
+                for seed in city.seed..city.seed + 3 {
+                    let mut c = sandbox_town(seed);
+                    if car_free {
+                        close_to_cars(&mut c, |_, _| true);
+                    }
+                    for _ in 0..40 {
+                        c.grow_day(0.1);
+                    }
+                    let (p, l, f) = built_form(&c);
+                    sum = (sum.0 + p / 3.0, sum.1 + l / 3.0, sum.2 + f / 3.0);
+                }
+                sum
+            };
+            let (p_car, land_car, floors_car) = grown(false);
+            let (p_free, land_free, floors_free) = grown(true);
+            let mut m = Metrics::default();
+            m.set("parking_per_household_streets", p_car);
+            m.set("parking_per_household_car_free", p_free);
+            m.set("lot_m2_per_household_streets", land_car);
+            m.set("lot_m2_per_household_car_free", land_free);
+            m.set("floors_streets", floors_car);
+            m.set("floors_car_free", floors_free);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("parking_per_household_streets") < 0.15 {
+                return Err(format!(
+                    "car-dependent streets built only {:.2} spaces per household",
+                    g("parking_per_household_streets")
+                ));
+            }
+            if g("parking_per_household_car_free") > 0.0 {
+                return Err("car-free streets built parking".into());
+            }
+            let land = g("lot_m2_per_household_streets") / g("lot_m2_per_household_car_free");
+            if land < 1.05 {
+                return Err(format!("parking used only {:.2}x the land per household", land));
+            }
+            if g("floors_streets") >= g("floors_car_free") {
+                return Err(format!(
+                    "buildings with parking are no lower: {:.2} vs {:.2} floors",
+                    g("floors_streets"),
+                    g("floors_car_free")
+                ));
             }
             Ok(())
         },

@@ -35,6 +35,8 @@ pub const REF_PEOPLE: f32 = 2_000.0;
 pub const REF_RETAIL_M2: f32 = 10_000.0;
 /// Share of adults with a car to drive before anyone has moved in.
 pub const DEFAULT_CAR_SHARE: f32 = 0.6;
+/// Cars per household before anyone has moved in.
+pub const DEFAULT_CARS_PER_HOUSEHOLD: f32 = 1.0;
 /// Household income assumed before anyone has moved in.
 pub const DEFAULT_INCOME: f64 = 60_000.0;
 
