@@ -100,9 +100,34 @@ pub struct Location {
     /// Premium the least accessible land already has, by use: rents count
     /// only access above it. See [`Location::with_margin`].
     pub margin: [f32; 5],
+    /// Cars per household, citywide.
+    pub cars_per_household: f32,
 }
 
 impl Location {
+    /// How much a car owner at `node` depends on the car: the share of
+    /// their job access that only the car gives, 0..1. Zero where walking
+    /// and transit reach as much as driving.
+    pub fn car_dependence(&self, node: usize) -> f32 {
+        let (t, c) = (self.transit_jobs[node], self.car_jobs[node]);
+        if c <= 0.0 {
+            return 0.0;
+        }
+        ((c - t) / c).clamp(0.0, 1.0)
+    }
+
+    /// Parking the market provides at `node` without any rule: spaces per
+    /// home for residents' cars, and per 100 m² of shops, offices and
+    /// workshops for workers and customers who drive. Both scale with
+    /// how much people here depend on the car.
+    pub fn market_parking(&self, node: usize) -> (f32, f32) {
+        let d = self.car_dependence(node);
+        (
+            self.cars_per_household * d,
+            MAX_COMMERCIAL_PARKING * self.car_share * d,
+        )
+    }
+
     /// Jobs within reach of a typical adult at `node`: those with a car
     /// use whichever is better, the rest walk and ride transit.
     pub fn household_jobs(&self, node: usize) -> f32 {
@@ -110,6 +135,10 @@ impl Location {
         (1.0 - self.car_share) * t + self.car_share * t.max(c)
     }
 }
+
+/// Spaces per 100 m² of commercial floor where everyone drives: about the
+/// 3 to 4 per 1,000 ft² that car-oriented suburbs provide.
+pub const MAX_COMMERCIAL_PARKING: f32 = 3.5;
 
 /// Rent every location earns whatever its access: what the use is worth
 /// on the least accessible land the city would still build on.
@@ -168,21 +197,38 @@ pub fn location_rent(loc: &Location, node: usize) -> [f32; 5] {
 }
 
 /// A project type: which use goes on the ground floor and which above.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Template {
     pub ground: Use,
     pub upper: Use,
     pub min_floors: u8,
     pub max_floors: u8,
+    /// Largest share of the lot this type covers (yards, setbacks).
+    pub max_coverage: f32,
+    /// Construction cost relative to a block of flats or offices.
+    pub cost_factor: f32,
 }
 
-pub const TEMPLATES: [Template; 7] = [
+pub const TEMPLATES: [Template; 8] = [
+    // A house with a yard: timber frame, no lifts or stair cores, so
+    // much cheaper to build, but it covers little of its lot. It pays
+    // where rents are too low for flats, which is how suburbs happen.
+    Template {
+        ground: Use::Housing,
+        upper: Use::Housing,
+        min_floors: 1,
+        max_floors: 2,
+        max_coverage: 0.35,
+        cost_factor: 0.7,
+    },
     // Flats.
     Template {
         ground: Use::Housing,
         upper: Use::Housing,
         min_floors: 1,
         max_floors: 30,
+        max_coverage: 1.0,
+        cost_factor: 1.0,
     },
     // Shop with flats above: the classic main street building.
     Template {
@@ -190,6 +236,8 @@ pub const TEMPLATES: [Template; 7] = [
         upper: Use::Housing,
         min_floors: 2,
         max_floors: 30,
+        max_coverage: 1.0,
+        cost_factor: 1.0,
     },
     // A single-storey shop.
     Template {
@@ -197,6 +245,8 @@ pub const TEMPLATES: [Template; 7] = [
         upper: Use::Retail,
         min_floors: 1,
         max_floors: 1,
+        max_coverage: 1.0,
+        cost_factor: 1.0,
     },
     // Offices over shops.
     Template {
@@ -204,6 +254,8 @@ pub const TEMPLATES: [Template; 7] = [
         upper: Use::Office,
         min_floors: 2,
         max_floors: 30,
+        max_coverage: 1.0,
+        cost_factor: 1.0,
     },
     // Office building.
     Template {
@@ -211,6 +263,8 @@ pub const TEMPLATES: [Template; 7] = [
         upper: Use::Office,
         min_floors: 1,
         max_floors: 30,
+        max_coverage: 1.0,
+        cost_factor: 1.0,
     },
     // Workshop or light industry.
     Template {
@@ -218,6 +272,8 @@ pub const TEMPLATES: [Template; 7] = [
         upper: Use::Workshop,
         min_floors: 1,
         max_floors: 2,
+        max_coverage: 1.0,
+        cost_factor: 1.0,
     },
     // Live-work: workshop below, homes above.
     Template {
@@ -225,6 +281,8 @@ pub const TEMPLATES: [Template; 7] = [
         upper: Use::Housing,
         min_floors: 2,
         max_floors: 4,
+        max_coverage: 1.0,
+        cost_factor: 1.0,
     },
 ];
 
@@ -277,7 +335,7 @@ pub fn price(
     }
     // Footprint shrinks if surface parking is needed; try surface parking
     // first and fall back to structured parking.
-    let max_fp = parcel_area * rules.max_lot_coverage;
+    let max_fp = parcel_area * rules.max_lot_coverage.min(t.max_coverage);
     let far_fp = parcel_area * rules.max_far / floors as f32;
     let mut best: Option<Proposal> = None;
     for structured in [false, true] {
@@ -321,7 +379,7 @@ pub fn price(
         } else {
             0.0
         };
-        let cost = weighted * cost_m2 + parking_cost;
+        let cost = weighted * cost_m2 * t.cost_factor + parking_cost;
         let p = Proposal {
             building: Building {
                 parcel: 0,
@@ -350,6 +408,18 @@ fn pioneer(mut prop: Proposal, land: &Land, p: usize, market: &Market) -> Propos
         prop.cost *= 1.0 + market.pioneer_cost_share;
     }
     prop
+}
+
+/// The rules a project at `node` effectively builds to: the policy, with
+/// parking raised to what tenants who drive will demand. A parking
+/// minimum only bites where it asks for more than the market would build.
+pub fn rules_at(rules: &BuildRules, loc: &Location, node: usize) -> BuildRules {
+    let (home, commercial) = loc.market_parking(node);
+    BuildRules {
+        parking_per_home: rules.parking_per_home.max(home),
+        parking_per_100m2_commercial: rules.parking_per_100m2_commercial.max(commercial),
+        ..*rules
+    }
 }
 
 /// The most profitable project the rules allow on a parcel of `area` m².
@@ -442,6 +512,7 @@ pub fn develop(
                 rent[u] = base[u] * scarce[u];
             }
             let area = land.parcels[p].area_m2;
+            let rules = &rules_at(rules, loc, land.parcels[p].node as usize);
             let best =
                 best_proposal(area, &rent, rules, market).map(|b| pioneer(b, land, p, market));
             let score = best.map_or(f32::MIN, |b| (b.value - b.cost) / area.max(1.0));
@@ -460,8 +531,9 @@ pub fn develop(
             rent[u] = base[u] * scarce[u];
         }
         let area = land.parcels[p].area_m2;
+        let site_rules = rules_at(rules, loc, land.parcels[p].node as usize);
         let Some(mut prop) =
-            best_proposal(area, &rent, rules, market).map(|b| pioneer(b, land, p, market))
+            best_proposal(area, &rent, &site_rules, market).map(|b| pioneer(b, land, p, market))
         else {
             continue;
         };
@@ -511,6 +583,7 @@ mod tests {
             walk_retail: vec![v; n],
             car_share: 0.7,
             margin: [0.0; 5],
+            cars_per_household: 0.0,
         }
     }
 
