@@ -47,11 +47,16 @@ export class CityScene {
 
     this.camera = new THREE.PerspectiveCamera(45, 1, 20, 30000);
     this.camera.position.set(700, 1100, 1500);
+    // A mouse drag stops the moment its button is released; only touch
+    // keeps a short glide after the finger lifts, as phone maps do. This
+    // listener is added before the controls' own, so it decides first.
+    canvas.addEventListener("pointerdown", (e) => {
+      this.controls.enableDamping = e.pointerType === "touch";
+    });
     this.controls = new MapControls(this.camera, canvas);
     this.controls.maxPolarAngle = Math.PI * 0.45;
     this.controls.minDistance = 100;
     this.controls.maxDistance = 12000;
-    this.controls.enableDamping = true;
     this.controls.screenSpacePanning = false; // pan along the ground
     this.setBuilding(false);
 
