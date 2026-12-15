@@ -58,7 +58,7 @@ struct Work {
 }
 
 impl Work {
-    fn new(graph: &Graph, profile: Profile) -> Work {
+    fn new(graph: &Graph, profile: Profile, weights: Option<&[u32]>) -> Work {
         let n = graph.node_count();
         let mut w = Work {
             out: vec![Vec::new(); n],
@@ -69,9 +69,11 @@ impl Work {
             touched: Vec::new(),
         };
         for u in 0..n as NodeId {
-            for e in graph.out_edges(u) {
-                if let Some(t) = e.travel_ms(profile) {
+            for i in graph.edge_range(u) {
+                let e = graph.edge(i);
+                if let Some(free) = e.travel_ms(profile) {
                     if e.to != u {
+                        let t = weights.map_or(free, |ws| ws[i]);
                         w.add_edge(u, e.to, t, NO_VIA);
                     }
                 }
@@ -180,10 +182,30 @@ impl Work {
 }
 
 impl ContractionHierarchy {
-    /// Preprocesses `graph` for one travel profile.
+    /// Preprocesses `graph` for one travel profile at free-flow speeds.
     pub fn build(graph: &Graph, profile: Profile) -> ContractionHierarchy {
+        Self::build_inner(graph, profile, None)
+    }
+
+    /// Preprocesses with custom per-edge weights (ms, indexed by global edge
+    /// index), e.g. congested driving times. Edges the profile may not use
+    /// stay excluded whatever their weight.
+    pub fn build_with_weights(
+        graph: &Graph,
+        profile: Profile,
+        weights: &[u32],
+    ) -> ContractionHierarchy {
+        assert_eq!(weights.len(), graph.edge_count());
+        Self::build_inner(graph, profile, Some(weights))
+    }
+
+    fn build_inner(
+        graph: &Graph,
+        profile: Profile,
+        weights: Option<&[u32]>,
+    ) -> ContractionHierarchy {
         let n = graph.node_count();
-        let mut work = Work::new(graph, profile);
+        let mut work = Work::new(graph, profile, weights);
 
         let mut queue = BinaryHeap::new();
         for v in 0..n as NodeId {
@@ -513,6 +535,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn custom_weights_reroute() {
+        // Square 0-1-3 and 0-2-3; slowing 0->1 sends cars via 2.
+        let e = |from, to| crate::EdgeSpec {
+            from,
+            to,
+            length_m: 100.0,
+            speed_mps: 10.0,
+            modes: crate::Modes::CAR,
+        };
+        let g = Graph::from_edges(4, &[e(0, 1), e(1, 3), e(0, 2), e(2, 3)]);
+        let mut w: Vec<u32> = g.edges().iter().map(|e| e.car_ms).collect();
+        let slow = g.find_edge(0, 1, Profile::Car, None).unwrap();
+        w[slow] = 60_000;
+        let ch = ContractionHierarchy::build_with_weights(&g, Profile::Car, &w);
+        let r = ChQuery::new(&ch).route(0, 3).unwrap();
+        assert_eq!(r.nodes, vec![0, 2, 3]);
+        assert_eq!(r.travel_ms, 20_000);
     }
 
     #[test]

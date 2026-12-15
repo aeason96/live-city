@@ -12,10 +12,10 @@ scenario metrics, not by eye. Read `docs/design.md` before starting work.
 | `crates/network` | Multimodal sparse graph (CSR), contraction hierarchies (`ch.rs`), seeded RNG, synthetic test cities. `dijkstra` is the reference oracle. |
 | `crates/transit` | Lines, timetables, timetable router (RAPTOR / CSA). |
 | `crates/agents` | Households, firms, activity chains, destination/time/mode choice. |
-| `crates/movement` | Mesoscopic queue model, congestion, day-to-day replanning. |
+| `crates/movement` | Mesoscopic queue model: free-flow time, flow capacity, storage and spillback per link. |
 | `crates/land` | Parcels, accessibility, land value, developer agents. |
 | `crates/economy` | Budget, taxes, fares, policy parameters. |
-| `crates/sim` | `City` state, fixed-tick clock, scenario harness (`scenario.rs`). |
+| `crates/sim` | `City` state, trip planning, `run_traffic_day` with day-to-day learning (successive averages), scenario harness (`scenario.rs`). |
 | `crates/runner` | Headless CLI binary `live-city` (list / run / run-all). |
 | `viewer/` | Browser viewer (TypeScript + Three.js via WASM). Milestone 4. |
 
