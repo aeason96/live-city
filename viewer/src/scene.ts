@@ -23,6 +23,8 @@ export class CityScene {
   private positions?: Float32Array;
   private volume?: Uint32Array;
   private land?: Land;
+  /** Whether the ground grid is drawn: only while a road is being drawn. */
+  private gridOn = false;
   private levels = new StreetLevels(new Uint32Array(), new Float32Array(), new Float32Array());
   private bridges?: Uint8Array;
   private roads?: Roads;
@@ -143,6 +145,7 @@ export class CityScene {
       this.land.dispose();
     }
     this.land = new Land(terrain, size, (x, y) => toScene(x, y, this.centre));
+    this.land.showGrid(this.gridOn);
     this.scene.add(this.land.group);
     const sc = this.sun.shadow.camera;
     sc.left = sc.bottom = -size / 2 - 300;
@@ -154,6 +157,12 @@ export class CityScene {
     this.controls.target.set(0, mid, 0);
     this.setBuildings(new Float32Array());
     this.setMovers(new Float32Array(), new Float32Array());
+  }
+
+  /** Shows or hides the faint 100 m ground grid, a guide while drawing roads. */
+  showGrid(on: boolean) {
+    this.gridOn = on;
+    this.land?.showGrid(on);
   }
 
   /** Shows or hides the transit lines drawn along the streets. */
