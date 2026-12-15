@@ -1,12 +1,13 @@
-// Buildings drawn so their use is plain to see: townhouses with pitched
-// roofs or blocks of flats with balconies, shops with glass fronts and
+// Buildings drawn so their use is plain to see: homes as detached houses
+// with yards, rows of houses or blocks of flats with balconies (by how many
+// households they hold), shops with glass fronts and
 // awnings, glass offices, workshops with sawtooth roofs, and civic
 // buildings with green copper roofs. A home or office over shops gets a
 // shop front on its ground floor.
 //
 // Each building stands on its lot: its front wall on the lot's front line,
 // right behind the sidewalk, as wide as the lot, so neighbours stand wall
-// to wall along the street. Draws the records it is given; no rules here.
+// to wall along the street. Detached houses stand back behind a yard. Draws the records it is given; no rules here.
 import * as THREE from "three";
 import { MeshBuilder, hash01, pick, type V3 } from "./mesh";
 
@@ -42,6 +43,15 @@ const GLAZING = new THREE.Color(0x4d6170);
 const SHED_ROOF = new THREE.Color(0x8e9396);
 const CHIMNEY = new THREE.Color(0x8c6a58);
 const PLINTH = new THREE.Color(0xa59c8c);
+const DOOR = hex([0x3b2a20, 0x7a2e2a, 0x23395b, 0x2f4f3a, 0xe8e2d4, 0x5a5f66, 0x8a5a2b]);
+const LAWN = hex([0x7e9f5a, 0x8aa863, 0x73955a]);
+const HEDGE = new THREE.Color(0x4f6e3c);
+const DRIVE = new THREE.Color(0x77736c);
+const PAVING = new THREE.Color(0xc9c2b4);
+const GARAGE_DOOR = new THREE.Color(0xdcdad4);
+const ENTRANCE = new THREE.Color(0x2b3640);
+/** Floor m² of one home, as the simulation counts them (land::Use::Housing). */
+const HOME_M2 = 75;
 
 /** Every colour list buildings pick from, by what it colours. */
 export const PALETTES: Record<string, THREE.Color[]> = {
@@ -54,6 +64,8 @@ export const PALETTES: Record<string, THREE.Color[]> = {
   "Workshop walls": SHED_WALL,
   "Flat roofs": FLAT_ROOFS,
   "Civic walls and copper": [CIVIC_WALL, COPPER],
+  "Front doors": DOOR,
+  Lawns: LAWN,
 };
 
 type Facade = "house" | "flat" | "office" | "shop" | "shed" | "plain";
@@ -75,6 +87,12 @@ class Frame {
     private vx: number,
     private vz: number,
   ) {}
+
+  /** The same lot seen from its other end: u runs back from `w` to 0. */
+  mirrored(w: number): Frame {
+    const [ox, , oz] = this.at(w, 0);
+    return new Frame(ox, oz, -this.ux, -this.uz, this.vx, this.vz);
+  }
 
   at(u: number, v: number, y = 0): V3 {
     return [this.ox + this.ux * u + this.vx * v, y, this.oz + this.uz * u + this.vz * v];
@@ -163,7 +181,7 @@ export function buildBuildings(
     const foot = Math.min(at(0, 0), at(width, 0), at(0, depth), at(width, depth));
     for (const b of Object.values(parts)) b.lift = base;
     if (base - foot > 0.3) f.walls(parts.plain, 0, 0, width, depth, foot - base - 0.5, 0, PLINTH);
-    building(parts, f, width, depth, floors, uses, hash01(x0, y0));
+    building(parts, f, width, depth, floors, uses, hash01(x0, y0), lotDepth, footprint);
   }
   const group = new THREE.Group();
   for (const facade of Object.keys(parts) as Facade[]) {
@@ -177,20 +195,26 @@ export function buildBuildings(
   return group;
 }
 
-function building(parts: Parts, f: Frame, w: number, d: number, floors: number, uses: number[], t: number) {
+function building(parts: Parts, f: Frame, w: number, d: number, floors: number, uses: number[], t: number, lotDepth: number, footprint: number) {
   const total = uses.reduce((a, b) => a + b, 0) || 1;
   const main = uses.indexOf(Math.max(...uses));
   // Shops on the ground floor of a taller home or office building: at
   // least a fifth of a ground floor's space is retail.
-  const footprint = w * d;
-  const shopsBelow = main !== RETAIL && floors >= 2 && uses[RETAIL] >= 0.2 * footprint && uses[RETAIL] / total < 0.6;
+  const shopsBelow = main !== RETAIL && floors >= 2 && uses[RETAIL] >= 0.2 * w * d && uses[RETAIL] / total < 0.6;
   const k = (n: number) => hash01(t * 1000, n);
 
   switch (main) {
-    case HOUSING:
-      if (floors <= 3 && !shopsBelow) townhouse(parts, f, w, d, floors, t);
+    case HOUSING: {
+      // How the homes are arranged follows how many there are: one or two
+      // make a detached house, a few side by side a row of houses with a
+      // door each, more a block of flats with a shared entrance.
+      const homes = uses[HOUSING] / HOME_M2;
+      const row = Math.max(1, Math.min(Math.floor(w / 4.5), Math.round(homes)));
+      if (!shopsBelow && floors <= 2 && homes <= 2.5 && w >= 10) detached(parts, f, w, lotDepth, footprint, floors, t);
+      else if (!shopsBelow && floors <= 3 && homes / row <= 1.6) townhouse(parts, f, w, d, floors, row, t);
       else flats(parts, f, w, d, floors, shopsBelow, t);
       break;
+    }
     case RETAIL:
       shop(parts, f, w, d, floors, t);
       break;
@@ -213,11 +237,109 @@ function building(parts: Parts, f: Frame, w: number, d: number, floors: number, 
 }
 
 /**
- * A townhouse filling the lot's width, with a pitched roof whose ridge runs
- * along the street. Wide lots get two or three houses side by side.
+ * A pitched roof over u0..u1, v0..v1 from height `top`, with gable ends.
+ * Its ridge runs along the street (`alongU`) or back from it. Returns the
+ * ridge height.
  */
-function townhouse(parts: Parts, f: Frame, w: number, d: number, floors: number, t: number) {
-  const n = Math.max(1, Math.round(w / 8));
+function gable(parts: Parts, f: Frame, u0: number, v0: number, u1: number, v1: number, top: number, roof: THREE.Color, wall: THREE.Color, alongU: boolean, pitch = 0.35): number {
+  const o = 0.3;
+  const b = parts.plain;
+  if (alongU) {
+    const vm = (v0 + v1) / 2;
+    const ridge = top + Math.min((v1 - v0) * pitch, 4.5);
+    f.face(b, [[u0 - o, v0 - o, top], [u1 + o, v0 - o, top], [u1 + o, vm, ridge], [u0 - o, vm, ridge]], roof, [0, -1, 1]);
+    f.face(b, [[u0 - o, v1 + o, top], [u1 + o, v1 + o, top], [u1 + o, vm, ridge], [u0 - o, vm, ridge]], roof, [0, 1, 1]);
+    f.face(b, [[u0, v0, top], [u0, v1, top], [u0, vm, ridge]], wall, [-1, 0, 0]);
+    f.face(b, [[u1, v0, top], [u1, v1, top], [u1, vm, ridge]], wall, [1, 0, 0]);
+    return ridge;
+  }
+  const um = (u0 + u1) / 2;
+  const ridge = top + Math.min((u1 - u0) * pitch, 4.5);
+  f.face(b, [[u0 - o, v0 - o, top], [u0 - o, v1 + o, top], [um, v1 + o, ridge], [um, v0 - o, ridge]], roof, [-1, 0, 1]);
+  f.face(b, [[u1 + o, v0 - o, top], [u1 + o, v1 + o, top], [um, v1 + o, ridge], [um, v0 - o, ridge]], roof, [1, 0, 1]);
+  f.face(b, [[u0, v0, top], [u1, v0, top], [um, v0, ridge]], wall, [0, -1, 0]);
+  f.face(b, [[u0, v1, top], [u1, v1, top], [um, v1, ridge]], wall, [0, 1, 0]);
+  return ridge;
+}
+
+/** A door in the street-facing wall at v, centred on u, with a step. */
+function door(parts: Parts, f: Frame, u: number, v: number, width: number, height: number, color: THREE.Color) {
+  const h = width / 2;
+  f.face(parts.plain, [[u - h, v - 0.06, 0.15], [u + h, v - 0.06, 0.15], [u + h, v - 0.06, height], [u - h, v - 0.06, height]], color, [0, -1, 0]);
+  f.box(parts.plain, u - h - 0.25, v - 0.6, u + h + 0.25, v, 0, 0.15, PAVING);
+}
+
+/** A flat patch of ground (lawn, drive, path) just above the lot. */
+function patch(parts: Parts, f: Frame, u0: number, v0: number, u1: number, v1: number, y: number, color: THREE.Color) {
+  if (u1 - u0 > 0.05 && v1 - v0 > 0.05) f.top(parts.plain, u0, v0, u1, v1, y, color);
+}
+
+/**
+ * A detached house for one or two households, set back behind a front
+ * yard: a main block with its ridge along the street, often a wing with a
+ * gable to the street, a porch over the front door, a driveway down one
+ * side and on some a garage.
+ */
+function detached(parts: Parts, frame: Frame, w: number, lotD: number, fp: number, floors: number, t: number) {
+  const k = (n: number) => hash01(t * 1000, n);
+  // Lay it out with the drive on the left, then mirror half of them.
+  const f = k(1) < 0.5 ? frame : frame.mirrored(w);
+  const m = 0.8;
+  const drive = 3;
+  const hu0 = m + drive + 0.4;
+  const hw = Math.min(w - m - hu0, Math.max(6, Math.sqrt(fp * 1.4)));
+  const hu1 = hu0 + hw;
+  const hd = Math.min(Math.max(6, fp / hw), lotD * 0.5);
+  const v0 = Math.min(7, Math.max(3, lotD - hd - 8)); // front yard depth
+  const v1 = v0 + hd;
+  const top = floors * STOREY_M;
+  const wall = pick(HOUSE_WALL, k(2));
+  const roof = pick(HOUSE_ROOF, k(3));
+
+  // Ground: lawn, the drive and a path to the door.
+  patch(parts, f, 0, 0, w, v1 + 2, 0.03, pick(LAWN, k(4)));
+  const garage = k(5) < 0.55;
+  patch(parts, f, m, 0, m + drive, v0 + (garage ? 0.5 : 6), 0.06, DRIVE);
+
+  // Main block, ridge along the street.
+  f.walls(parts.house, hu0, v0, hu1, v1, 0, top, wall, BAY.house, STOREY_M);
+  const ridge = gable(parts, f, hu0, v0, hu1, v1, top, roof, wall, true);
+
+  // A wing stepping forward on the far side, gable to the street.
+  const wing = k(6) < 0.7 && hw >= 7.5;
+  const ww = hw * (0.38 + 0.12 * k(7));
+  if (wing) {
+    const wtop = floors === 2 && k(8) < 0.4 ? STOREY_M : top;
+    const wv0 = v0 - 1.8 - 1.2 * k(9);
+    f.walls(parts.house, hu1 - ww, wv0, hu1, v0 + hd * 0.6, 0, wtop, wall, BAY.house, STOREY_M);
+    gable(parts, f, hu1 - ww, wv0, hu1, v0 + hd * 0.6, wtop, roof, wall, false, 0.45);
+  }
+
+  // Front door under a porch roof, between the drive and the wing.
+  const du = hu0 + ((wing ? hu1 - ww : hu1) - hu0) * (wing ? 0.5 : 0.3 + 0.4 * k(10));
+  door(parts, f, du, v0, 1, 2.2, pick(DOOR, k(11)));
+  f.face(parts.plain, [[du - 1.2, v0, 2.7], [du + 1.2, v0, 2.7], [du + 1.2, v0 - 1.5, 2.45], [du - 1.2, v0 - 1.5, 2.45]], roof, [0, -1, 1]);
+  patch(parts, f, du - 0.6, 0, du + 0.6, v0 - 0.6, 0.06, PAVING);
+
+  if (garage) {
+    const gv1 = v0 + 6.5;
+    f.walls(parts.plain, m, v0 + 0.5, m + drive + 0.3, gv1, 0, 3, wall);
+    f.top(parts.plain, m - 0.2, v0 + 0.3, m + drive + 0.5, gv1, 3, flatRoof(t));
+    f.face(parts.plain, [[m + 0.3, v0 + 0.44, 0.05], [m + drive - 0.1, v0 + 0.44, 0.05], [m + drive - 0.1, v0 + 0.44, 2.3], [m + 0.3, v0 + 0.44, 2.3]], GARAGE_DOOR, [0, -1, 0]);
+  }
+  // A hedge along the street on some, with a gap for the path.
+  if (k(12) < 0.5) {
+    f.box(parts.plain, m + drive + 0.3, 0.3, du - 0.8, 0.9, 0, 0.9, HEDGE);
+    f.box(parts.plain, du + 0.8, 0.3, w - 0.3, 0.9, 0, 0.9, HEDGE);
+  }
+  if (k(13) < 0.4) f.box(parts.plain, hu0 + 0.8, v0 + hd * 0.6, hu0 + 1.6, v0 + hd * 0.6 + 0.8, top, ridge + 0.8, CHIMNEY);
+}
+
+/**
+ * A row of `n` houses side by side filling the lot's width, each with its
+ * own colours, roof and front door. Some turn a gable to the street.
+ */
+function townhouse(parts: Parts, f: Frame, w: number, d: number, floors: number, n: number, t: number) {
   const hw = w / n;
   for (let i = 0; i < n; i++) {
     const k = hash01(t * 1000, i);
@@ -228,24 +350,34 @@ function townhouse(parts: Parts, f: Frame, w: number, d: number, floors: number,
     const roof = pick(HOUSE_ROOF, hash01(k, 2));
     const hd = Math.min(d, 12);
     f.walls(parts.house, u0, 0, u1, hd, 0, top, wall, BAY.house, STOREY_M);
-    const ridge = top + Math.min(hd * 0.35, 4.5);
-    const o = 0.3;
-    // Front and back roof slopes, and the gable ends.
-    f.face(parts.plain, [[u0, -o, top], [u1, -o, top], [u1, hd / 2, ridge], [u0, hd / 2, ridge]], roof, [0, -1, 1]);
-    f.face(parts.plain, [[u0, hd + o, top], [u1, hd + o, top], [u1, hd / 2, ridge], [u0, hd / 2, ridge]], roof, [0, 1, 1]);
-    f.face(parts.plain, [[u0, 0, top], [u0, hd, top], [u0, hd / 2, ridge]], wall, [-1, 0, 0]);
-    f.face(parts.plain, [[u1, 0, top], [u1, hd, top], [u1, hd / 2, ridge]], wall, [1, 0, 0]);
-    // A chimney on some.
+    const front = hw >= 6 && hash01(k, 6) < 0.3;
+    const ridge = gable(parts, f, u0, 0, u1, hd, top, roof, wall, !front, front ? 0.5 : 0.35);
+    // The door to one side, alternating along the row.
+    const du = (i + hash01(k, 7)) % 2 < 1 ? u0 + Math.min(1.2, hw * 0.25) : u1 - Math.min(1.2, hw * 0.25);
+    door(parts, f, du, 0, 1, 2.2, pick(DOOR, hash01(k, 4)));
     if (hash01(k, 5) < 0.4) f.box(parts.plain, u1 - 1.6, hd * 0.3, u1 - 0.8, hd * 0.3 + 0.8, top, ridge + 1, CHIMNEY);
   }
 }
 
-/** A block of flats: balconied windows, a flat roof and roof plant. */
+/**
+ * A block of flats: balconied windows and a shared entrance. Up to three
+ * storeys it has a hipped roof; taller, a flat roof with a cornice and
+ * roof plant.
+ */
 function flats(parts: Parts, f: Frame, w: number, d: number, floors: number, shopsBelow: boolean, t: number) {
   const wall = pick(FLAT_WALL, hash01(t, 1));
   const base = shopsBelow ? shopFront(parts, f, w, d, t, wall) : 0;
   const top = base + (floors - (shopsBelow ? 1 : 0)) * STOREY_M;
   f.walls(parts.flat, 0, 0, w, d, base, top, wall, BAY.flat, STOREY_M);
+  if (!shopsBelow) {
+    const u = w * (0.3 + 0.4 * hash01(t, 7));
+    door(parts, f, u, 0, 1.8, 2.6, ENTRANCE);
+    f.box(parts.plain, u - 1.6, -1.4, u + 1.6, 0, 2.9, 3.1, wall.clone().multiplyScalar(0.8));
+  }
+  if (floors <= 3 && !shopsBelow) {
+    hipRoof(parts.plain, f, w, d, top, Math.min(w, d) * 0.3, pick(HOUSE_ROOF, hash01(t, 8)));
+    return;
+  }
   f.top(parts.plain, 0, 0, w, d, top, flatRoof(t));
   // A cornice so the roofline reads.
   f.walls(parts.plain, -0.2, -0.3, w + 0.2, d, top, top + 0.6, wall.clone().multiplyScalar(0.85));
@@ -304,14 +436,18 @@ function civic(parts: Parts, f: Frame, w: number, d: number, floors: number) {
   const storey = STOREY_M * 1.3;
   const top = floors * storey;
   f.walls(parts.flat, 0, 0, w, d, 0, top, CIVIC_WALL, BAY.flat, storey);
-  const h = Math.min(w, d) * 0.35;
+  hipRoof(parts.plain, f, w, d, top, Math.min(w, d) * 0.35, COPPER);
+}
+
+/** A hipped roof `h` high over the whole of a w by d block. */
+function hipRoof(b: MeshBuilder, f: Frame, w: number, d: number, top: number, h: number, color: THREE.Color) {
   const inset = Math.min(w, d) / 2;
-  const ridge: [number, number][] = [[Math.min(inset, w / 2), d / 2], [Math.max(w - inset, w / 2), d / 2]];
-  const [ra, rb] = ridge;
-  f.face(parts.plain, [[0, 0, top], [w, 0, top], [rb[0], rb[1], top + h], [ra[0], ra[1], top + h]], COPPER, [0, -1, 1]);
-  f.face(parts.plain, [[w, d, top], [0, d, top], [ra[0], ra[1], top + h], [rb[0], rb[1], top + h]], COPPER, [0, 1, 1]);
-  f.face(parts.plain, [[0, d, top], [0, 0, top], [ra[0], ra[1], top + h]], COPPER, [-1, 0, 1]);
-  f.face(parts.plain, [[w, 0, top], [w, d, top], [rb[0], rb[1], top + h]], COPPER, [1, 0, 1]);
+  const ra: [number, number] = [Math.min(inset, w / 2), d / 2];
+  const rb: [number, number] = [Math.max(w - inset, w / 2), d / 2];
+  f.face(b, [[0, 0, top], [w, 0, top], [rb[0], rb[1], top + h], [ra[0], ra[1], top + h]], color, [0, -1, 1]);
+  f.face(b, [[w, d, top], [0, d, top], [ra[0], ra[1], top + h], [rb[0], rb[1], top + h]], color, [0, 1, 1]);
+  f.face(b, [[0, d, top], [0, 0, top], [ra[0], ra[1], top + h]], color, [-1, 0, 1]);
+  f.face(b, [[w, 0, top], [w, d, top], [rb[0], rb[1], top + h]], color, [1, 0, 1]);
 }
 
 /** A flat roof's colour, varied per building. */

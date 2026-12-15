@@ -82,9 +82,9 @@ function building(w: number, d: number, floors: number, mix: Mix, opts: { fill?:
   };
 }
 
-function site(w: number, d: number, floors: number, mix: Mix) {
+function site(w: number, d: number, floors: number, mix: Mix, fill = 1) {
   return (v: number, p: number): Built => {
-    const s = new Site(record(w, d, floors, mix, v), lotScene(v), () => 0);
+    const s = new Site(record(w, d, floors, mix, v, fill), lotScene(v), () => 0);
     s.set(p);
     return { object: s.group, pad: Math.max(w, d) / 2 + 10, dispose: () => s.dispose(), progress: (q) => s.set(q) };
   };
@@ -135,16 +135,16 @@ const CATEGORIES: Category[] = [
   {
     key: "homes",
     title: "Homes",
-    blurb: "Up to three storeys a home is a townhouse with a pitched roof; taller, it becomes a block of flats with balconies.",
+    blurb: "A home is 75 m² of floor space, as the simulation counts them. One or two homes make a detached house; a few make a row of houses with a door each; more make a block of flats.",
     models: [
-      { id: "H1", name: "Bungalow", note: "One storey on an 8 m lot. Two houses in five get a chimney.", make: building(8, 12, 1, H), variants: 6 },
-      { id: "H2", name: "Townhouse, two storeys", note: "8 m lot, ridge along the street. A fifth of houses are drawn a storey lower than built.", make: building(8, 12, 2, H), variants: 6 },
-      { id: "H3", name: "Townhouse, three storeys", note: "8 m lot, the tallest a house gets before it becomes flats.", make: building(8, 12, 3, H), variants: 6 },
-      { id: "H4", name: "Terrace of three", note: "A 24 m lot splits into three houses, each with its own colours.", make: building(24, 12, 2, H), variants: 6 },
-      { id: "H5", name: "Flats, four storeys", note: "Balconied windows, a cornice and roof plant.", make: building(20, 14, 4, H), variants: 6 },
+      { id: "H1", name: "Detached house, one storey", note: "One home on a 16 m lot: front yard, driveway, porch. Half have a garage, most a wing with its gable to the street.", make: building(16, 28, 1, H, { fill: 110 / (16 * 28) }), variants: 8 },
+      { id: "H2", name: "Detached house, two storeys", note: "Two homes' worth of floor space. The drive is on the left or the right.", make: building(16, 28, 2, H, { fill: 80 / (16 * 28) }), variants: 8 },
+      { id: "H3", name: "Row of houses", note: "Four homes side by side on a 20 m lot, each with its own door and colours.", make: building(20, 28, 2, H, { fill: 150 / (20 * 28) }), variants: 6 },
+      { id: "H4", name: "Small apartment house", note: "Seven homes on a typical 14 m lot, two storeys: what the city builds most. A shared entrance and a hipped roof.", make: building(14, 28, 2, H, { fill: 0.7 }), variants: 6 },
+      { id: "H5", name: "Flats, four storeys", note: "Balconied windows, a shared entrance, a cornice and roof plant.", make: building(20, 14, 4, H), variants: 6 },
       { id: "H6", name: "Flats, eight storeys", note: "The same block, taller.", make: building(24, 16, 8, H), variants: 6 },
       { id: "H7", name: "Flats over shops", note: "When a fifth of the ground floor is retail, it gets a shop front and awning.", make: building(20, 14, 5, [0.75, 0.25, 0, 0, 0]), variants: 6 },
-      { id: "H8", name: "Townhouse on a slope", note: "The ground falls away behind; a stone plinth carries the house.", make: building(8, 12, 2, H, { ground: slope }), variants: 4 },
+      { id: "H8", name: "House on a slope", note: "The ground falls away behind; a stone plinth carries the house.", make: building(16, 28, 1, H, { fill: 110 / (16 * 28), ground: slope }), variants: 4 },
     ],
   },
   {
@@ -192,7 +192,7 @@ const CATEGORIES: Category[] = [
     blurb: "A bare site, then the building rising inside green-netted scaffolding with a concrete slab at the working floor. Four storeys and up get a tower crane.",
     models: [
       { id: "K1", name: "Flats going up", note: "Drag the slider to raise it.", make: site(20, 14, 6, H), variants: 6, progress: 0.45 },
-      { id: "K2", name: "House going up", note: "No crane under four storeys.", make: site(8, 12, 2, H), variants: 6, progress: 0.6 },
+      { id: "K2", name: "House going up", note: "No crane under four storeys.", make: site(16, 28, 2, H, 80 / (16 * 28)), variants: 6, progress: 0.6 },
       { id: "K3", name: "Bare site", note: "Work has not started.", make: site(20, 14, 6, H), variants: 1, progress: 0 },
     ],
   },
