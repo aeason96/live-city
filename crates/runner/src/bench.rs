@@ -51,3 +51,39 @@ pub fn routing(size: u32) {
         );
     }
 }
+
+/// Times the phases of two simulated days in a large synthetic city and
+/// returns the slowest day in seconds.
+pub fn day(households: u32) -> f64 {
+    let t = Instant::now();
+    let mut city = lc_sim::scenario::big_city(7, households);
+    println!(
+        "city: {} nodes, {} households, {} people, {} stops (built in {:.2?})",
+        city.network.node_count(),
+        city.population.household_count(),
+        city.population.person_count(),
+        city.timetable.stops.len(),
+        t.elapsed()
+    );
+    let mut worst: f64 = 0.0;
+    for d in 1..=2 {
+        let t = Instant::now();
+        let journeys = city.plan_and_route();
+        let plan = t.elapsed();
+        let t = Instant::now();
+        let stats = city.drive_and_learn(&journeys).clone();
+        let drive = t.elapsed();
+        println!(
+            "day {d}: {:.2?} total (plan + route {:.2?}, drive + learn {:.2?}); \
+             {} trips, {} by car, congestion index {:.2}",
+            plan + drive,
+            plan,
+            drive,
+            city.trips.len(),
+            stats.car_trips,
+            stats.congestion_index()
+        );
+        worst = worst.max((plan + drive).as_secs_f64());
+    }
+    worst
+}

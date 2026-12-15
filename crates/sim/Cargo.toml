@@ -12,3 +12,4 @@ lc-agents.workspace = true
 lc-movement.workspace = true
 lc-land.workspace = true
 lc-economy.workspace = true
+rayon = "1"

@@ -5,6 +5,8 @@
 //!   live-city run <name>         Run one scenario, print metrics as JSON
 //!   live-city run-all            Run every scenario; exit 1 if any fails
 //!   live-city bench-routing [N]  Benchmark routing on an N x N grid city (default 316)
+//!   live-city bench-day [H] [S]  Time two simulated days with H households (default 43000,
+//!                                about 100k people); fail if a day takes over S seconds
 
 mod bench;
 
@@ -61,8 +63,20 @@ fn main() -> ExitCode {
             bench::routing(size);
             ExitCode::SUCCESS
         }
+        Some("bench-day") => {
+            let households = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(43_000);
+            let budget = args.get(2).and_then(|s| s.parse::<f64>().ok());
+            let worst = bench::day(households);
+            match budget {
+                Some(b) if worst > b => {
+                    eprintln!("FAIL: slowest day took {worst:.1} s, budget {b:.1} s");
+                    ExitCode::FAILURE
+                }
+                _ => ExitCode::SUCCESS,
+            }
+        }
         _ => {
-            eprintln!("usage: live-city <list | run <scenario> | run-all | bench-routing [N]>");
+            eprintln!("usage: live-city <list | run <scenario> | run-all | bench-routing [N] | bench-day [H]>");
             ExitCode::from(2)
         }
     }
