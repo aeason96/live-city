@@ -314,10 +314,27 @@ fn stops_along(city: &City, centre: P, dir: P, off: P, offset: f32, spacing_m: f
         })
         .collect();
     on.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    // The avenue may break where the land did not allow it: run only along
+    // its longest unbroken stretch, so the line never jumps a gap.
+    let map = city.street_map.as_ref().expect("a demo town has a map");
+    let mut best: &[(f32, NodeId)] = &[];
+    let mut start = 0;
+    for k in 1..=on.len() {
+        let joined = k < on.len() && map.find(on[k - 1].1, on[k].1).is_some();
+        if !joined {
+            let run = &on[start..k];
+            let length = |r: &[(f32, NodeId)]| r.last().map_or(0.0, |l| l.0 - r[0].0);
+            if length(run) > length(best) {
+                best = run;
+            }
+            start = k;
+        }
+    }
     let mut stops = Vec::new();
     let mut last = f32::MIN;
-    for (s, n) in on {
-        if s - last >= spacing_m {
+    for (k, &(s, n)) in best.iter().enumerate() {
+        // Stops about `spacing_m` apart, and one at the far end.
+        if s - last >= spacing_m || (k + 1 == best.len() && s - last >= spacing_m / 2.0) {
             stops.push(n);
             last = s;
         }
@@ -335,6 +352,7 @@ mod tests {
             (1, Landform::RiverValley),
             (2, Landform::Lakes),
             (3, Landform::Highlands),
+            (11, Landform::Highlands),
         ] {
             let city = demo_town(seed, form, 6_000.0, 1_000.0);
             let t = city.terrain.as_ref().unwrap();
@@ -360,6 +378,36 @@ mod tests {
                         s.kind,
                         StreetKind::Avenue,
                         "{form:?}: only avenues bridge water"
+                    );
+                }
+            }
+            // Each line runs along one unbroken avenue: between consecutive
+            // stops, the straight line stays on streets (never over a gap).
+            for line in &city.lines {
+                for w in line.stops.windows(2) {
+                    let (p, q) = (map.nodes[w[0] as usize], map.nodes[w[1] as usize]);
+                    let walk = lc_network::dijkstra(&city.network, w[0], lc_network::Profile::Car)
+                        [w[1] as usize];
+                    assert!(walk.is_some(), "{form:?}: {} stops not joined", line.name);
+                    let straight = (q[0] - p[0]).hypot(q[1] - p[1]);
+                    let mut on_street = true;
+                    for k in 1..20 {
+                        let f = k as f32 / 20.0;
+                        let x = [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
+                        let near = map.streets.iter().any(|s| {
+                            let (a, b) = (map.nodes[s.a as usize], map.nodes[s.b as usize]);
+                            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                            let t = (((x[0] - a[0]) * dx + (x[1] - a[1]) * dy)
+                                / (dx * dx + dy * dy).max(1e-6))
+                            .clamp(0.0, 1.0);
+                            (x[0] - a[0] - t * dx).hypot(x[1] - a[1] - t * dy) < 1.0
+                        });
+                        on_street &= near;
+                    }
+                    assert!(
+                        on_street,
+                        "{form:?}: {} jumps a gap over {straight} m",
+                        line.name
                     );
                 }
             }
