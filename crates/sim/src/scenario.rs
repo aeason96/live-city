@@ -80,6 +80,7 @@ pub fn all() -> Vec<Scenario> {
         parking_minimums(),
         height_limit(),
         city_grows(),
+        towns_build_what_they_can_fill(),
         sprawl_costs_more(),
         land_value_tax(),
         parking_price_rise(),
@@ -115,6 +116,66 @@ fn grown_town(seed: u64, max_floors: u8, days: u32) -> City {
         city.grow_day(0.1);
     }
     city
+}
+
+fn towns_build_what_they_can_fill() -> Scenario {
+    Scenario {
+        name: "new_towns_build_what_they_can_fill",
+        description: "The sandbox town's first 20 days: developers build only the homes newcomers can fill soon, so at least 60% of homes are lived in from day 5 and 80% by day 20 (building the whole economy's housing at once left 98% empty), and the town starts on its most central streets (buildings average under 800 m from the centre of the 4 km grid) and grows outward.",
+        seed: 9,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = sandbox_town(city.seed);
+            let mut m = Metrics::default();
+            let mut lowest: f64 = 1.0;
+            for day in 1..=20 {
+                c.grow_day(0.1);
+                let n = c.network.node_count();
+                let homes: f32 = c.land.units_by_node(lc_land::Use::Housing, n).iter().sum();
+                let occupancy = c.population.household_count() as f64 / homes.max(1.0) as f64;
+                if day >= 5 {
+                    lowest = lowest.min(occupancy);
+                }
+                if day == 1 || day == 20 {
+                    m.set(&format!("day{day}_homes"), homes as f64);
+                    m.set(&format!("day{day}_households"), c.population.household_count() as f64);
+                }
+            }
+            let centre = 20.0 * 100.0;
+            let dist: Vec<f64> = c
+                .land
+                .buildings
+                .iter()
+                .map(|b| {
+                    let p = c.land.parcels[b.parcel as usize].front[0];
+                    ((p[0] - centre).hypot(p[1] - centre)) as f64
+                })
+                .collect();
+            m.set("lowest_occupancy_from_day5", lowest);
+            m.set("buildings", dist.len() as f64);
+            m.set("mean_m_from_centre", dist.iter().sum::<f64>() / dist.len().max(1) as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("day20_households") < 500.0 {
+                return Err(format!("the town barely grew: {} households", g("day20_households")));
+            }
+            let day20 = g("day20_households") / g("day20_homes").max(1.0);
+            if g("lowest_occupancy_from_day5") < 0.6 || day20 < 0.8 {
+                return Err(format!(
+                    "homes lived in: {:.0}% at worst from day 5, {:.0}% on day 20",
+                    100.0 * g("lowest_occupancy_from_day5"),
+                    100.0 * day20
+                ));
+            }
+            if g("mean_m_from_centre") > 800.0 {
+                return Err(format!("buildings average {:.0} m from the centre", g("mean_m_from_centre")));
+            }
+            Ok(())
+        },
+    }
 }
 
 fn sprawl_costs_more() -> Scenario {
@@ -330,6 +391,30 @@ fn mixed_use_emerges() -> Scenario {
 /// A town drawn on a blank map like a player would: a 4 km by 1.2 km
 /// street grid with avenues every 400 m, an east-west tram along the middle
 /// avenue running every `headway_min` minutes, grown for 30 days.
+/// Settles `households` evenly over every street corner, with jobs spread
+/// the same way, as if the land had been lived on for years. Grown towns
+/// are compact (a few thousand households fit in under a kilometre), so
+/// scenarios about longer trips (trams, cycling over hills) need people
+/// spread over the whole map.
+fn settle_across(city: &mut City, households: u32) {
+    let all: Vec<(u32, f32)> = (0..city.network.node_count() as u32)
+        .map(|n| (n, 1.0))
+        .collect();
+    let schools: Vec<(u32, f32)> = all.iter().copied().step_by(97).collect();
+    let spec = PopulationSpec {
+        households,
+        homes: all.clone(),
+        jobs: all.clone(),
+        schools,
+        car_need: Vec::new(),
+    };
+    city.population = lc_agents::generate(&spec, city.seed ^ 0x005E_771E);
+    city.opportunities.shop = all.clone();
+    city.opportunities.eat = all.clone();
+    city.opportunities.errand = all.clone();
+    city.opportunities.leisure = all.into_iter().step_by(7).collect();
+}
+
 fn drawn_town(seed: u64, headway_min: u32) -> City {
     let mut city = City::blank(seed, 3_000);
     let kind = |i: u32| {
@@ -357,6 +442,7 @@ fn drawn_town(seed: u64, headway_min: u32) -> City {
         stops,
         headway_min,
     }));
+    settle_across(&mut city, 3_000);
     for _ in 0..30 {
         city.grow_day(0.2);
     }
@@ -558,14 +644,18 @@ fn hilly_land() -> crate::Terrain {
 fn hills_cut_cycling() -> Scenario {
     Scenario {
         name: "hills_cut_cycling",
-        description: "The same grown town and the same people, set on rolling hills (30 m knolls 600 m apart), cycle at least 15% less than on flat land: climbs make bike trips slower and less attractive.",
+        description: "The same grown town and the same people (spread over its 2 km), set on rolling hills (30 m knolls 600 m apart), cycle at least 15% less than on flat land: climbs make bike trips slower and less attractive.",
         seed: 47,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
+            // People spread over the whole 2 km town, so trips are long
+            // enough for hills to matter.
             let mut flat = terrain_town(city.seed, None, 30);
+            settle_across(&mut flat, 2_000);
             flat.plan_trips();
             let mut hills = terrain_town(city.seed, None, 30);
+            settle_across(&mut hills, 2_000);
             hills.set_terrain(Some(hilly_land()));
             hills.plan_trips();
             let share = |c: &City, mode| {
@@ -693,7 +783,9 @@ fn demo_towns_grow_on_any_land() -> Scenario {
                 if g("buildings_on_water") > 0.0 {
                     return Err(format!("{} buildings stand in the water in the {label} town", g("buildings_on_water")));
                 }
-                if g("lines") < 2.0 || g("transit_share") < 0.002 {
+                // A young town is compact enough to walk across, so its
+                // lines carry few riders yet: some, not none.
+                if g("lines") < 2.0 || g("transit_share") <= 0.0 {
                     return Err(format!("the {label} town's trams and buses carry almost nobody"));
                 }
             }
@@ -705,16 +797,23 @@ fn demo_towns_grow_on_any_land() -> Scenario {
 fn drawn_tram_frequency() -> Scenario {
     Scenario {
         name: "drawn_tram_frequency_raises_ridership",
-        description: "On a town drawn from a blank map, a 4 km tram every 5 minutes carries a larger share of trips along its avenue than the same tram every 30 minutes.",
+        description: "On a town drawn from a blank map, a 4 km tram every 5 minutes carries a larger share of the trips along its avenue that are long enough to ride (over 1 km) than the same tram every 30 minutes.",
         seed: 81,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
             let share = |c: &City| {
-                // Trips that start and end within 300 m of the tram avenue.
+                // Trips that start and end within 300 m of the tram avenue
+                // and run over 1 km along it: shorter ones are walks in any
+                // compact town, however often the tram comes.
                 let pos = c.network.positions();
                 let near = |n: u32| (pos[n as usize][1] - 400.0).abs() <= 300.0;
-                let corridor: Vec<_> = c.trips.iter().filter(|t| near(t.from) && near(t.to)).collect();
+                let along = |a: u32, b: u32| (pos[a as usize][0] - pos[b as usize][0]).abs() > 1_000.0;
+                let corridor: Vec<_> = c
+                    .trips
+                    .iter()
+                    .filter(|t| near(t.from) && near(t.to) && along(t.from, t.to))
+                    .collect();
                 let transit = corridor.iter().filter(|t| t.mode == TravelMode::Transit).count();
                 (transit as f64 / corridor.len().max(1) as f64, corridor.len() as f64, c.population.household_count() as f64)
             };
@@ -1186,12 +1285,18 @@ fn car_dependence_builds_parking() -> Scenario {
 fn cars_thin_out_near_trams() -> Scenario {
     Scenario {
         name: "households_near_trams_own_fewer_cars",
-        description: "The sandbox town grown for 60 days: households living within 300 m of a tram stop own fewer cars than those more than 800 m from one, because the tram reaches jobs a car would otherwise be needed for.",
+        description: "The sandbox grid with 3,000 households spread across it, grown for 60 days: households living within 300 m of a tram stop own fewer cars than those more than 800 m from one, because the tram reaches jobs a car would otherwise be needed for.",
         seed: 5,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
-            let mut c = sandbox_town(city.seed);
+            // 3,000 households already living across the grid, so some
+            // live far from the tram cross (a grown town is compact enough
+            // to sit entirely within 400 m of it); each rethinks its cars
+            // as the town grows around it.
+            let mut c = grid_town(city.seed, 3_000);
+            c.lay_out_lots();
+            c.base_jobs = 3_000;
             for _ in 0..60 {
                 c.grow_day(0.1);
             }

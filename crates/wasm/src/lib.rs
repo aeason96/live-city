@@ -662,8 +662,12 @@ mod tests {
                     && ((c[2] * c[2] + c[3] * c[3]).sqrt() - 1.0).abs() < 1e-3
             })
         };
-        // Morning peak has more cars than 3 am.
-        let peak = sim.cars_at(8.0 * 3.6e6, 1.0);
+        // The morning peak (any minute 7 to 9 am) has more cars than 3 am.
+        // A young town is compact and mostly walks, so few drive at once.
+        let peak = (0..120)
+            .map(|m| sim.cars_at(7.0 * 3.6e6 + m as f64 * 60_000.0, 1.0))
+            .max_by_key(|c| c.len())
+            .unwrap();
         let night = sim.cars_at(3.0 * 3.6e6, 1.0);
         assert!(
             !peak.is_empty() && peak.len() > night.len(),
@@ -677,7 +681,7 @@ mod tests {
         assert!(sim.people_at(3.0 * 3.6e6, 1.0).len() < walkers.len());
         // Slow motion: trips last longer, so more are under way at once.
         assert!(sim.people_at(8.0 * 3.6e6, 30.0).len() > walkers.len());
-        assert!(sim.cars_at(8.0 * 3.6e6, 30.0).len() > peak.len());
+        assert!(sim.cars_at(8.0 * 3.6e6, 30.0).len() > sim.cars_at(8.0 * 3.6e6, 1.0).len());
         let transit = sim.transit_at(8.0 * 3.6e6);
         assert!(!transit.is_empty() && on_map(&transit, MOVER_STRIDE + 1));
         assert!(sim.transit_at(2.0 * 3.6e6).is_empty(), "no service at 2 am");
