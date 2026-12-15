@@ -10,7 +10,6 @@ const send = (m: ToWorker) => worker.postMessage(m);
 
 const play = $<HTMLButtonElement>("play");
 const playMini = $<HTMLButtonElement>("play-mini");
-const trafficBtn = $<HTMLButtonElement>("traffic");
 const showTraffic = $<HTMLButtonElement>("show-traffic");
 const showLines = $<HTMLButtonElement>("show-lines");
 const status = $("status");
@@ -25,10 +24,13 @@ const fmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 let playing = false;
 let busy = true;
 let volume: Uint32Array | undefined;
+/** The current day's traffic has been simulated and can be shown. */
+let haveDay = false;
+/** The clock waits at midnight while the worker builds the next day. */
+let waitingDay = false;
 
 function setBusy(b: boolean) {
   busy = b;
-  trafficBtn.disabled = b;
 }
 
 worker.onmessage = (e: MessageEvent<FromWorker>) => {
@@ -36,6 +38,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   if (m.type === "error") {
     status.textContent = `Error: ${m.message}`;
     playing = false;
+    waitingDay = false;
     showPlaying();
     setBusy(false);
     return;
@@ -51,16 +54,16 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     if (m.edit) {
       // Edge numbers changed: the last traffic day no longer applies.
       volume = undefined;
+      haveDay = false;
       view.colorStreets(undefined);
-      replayBox.disabled = true;
-      replaying = false;
-      replayPlay.textContent = "▶";
       view.setMovers(new Float32Array(), new Float32Array());
       $("congestion").textContent = "–";
     }
     view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges);
     editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable);
     setBusy(false);
+    // Running when the streets changed: re-plan the rest of today on them.
+    if (m.edit && playing && !fast()) replanToday();
     return;
   }
   if (m.type === "policies") {
@@ -69,7 +72,8 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   }
   $("day").textContent = String(m.day);
   $("households").textContent = fmt.format(m.households);
-  $("mini").textContent = `Day ${m.day} · ${fmt.format(m.households)} households`;
+  today = { day: m.day, households: m.households };
+  showClock();
   $("people").textContent = fmt.format(m.people);
   $("buildings").textContent = fmt.format(m.buildings.length / BUILDING_STRIDE);
   const bal = m.budget.balance;
@@ -79,33 +83,66 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     volume = m.traffic.volume;
     const s = m.traffic.stats;
     $("congestion").textContent = `${s.congestion_index.toFixed(2)}×`;
-    status.textContent = `Traffic day: ${fmt.format(s.trips)} trips, ${fmt.format(s.car_trips)} by car, ${s.mean_car_minutes.toFixed(1)} min average drive (${(m.ms / 1000).toFixed(1)} s)`;
+    status.textContent = `${fmt.format(s.trips)} trips today, ${fmt.format(s.car_trips)} by car, ${s.mean_car_minutes.toFixed(1)} min average drive (worked out in ${(m.ms / 1000).toFixed(1)} s)`;
     view.colorStreets(layers.traffic ? volume : undefined);
-    replayBox.disabled = false;
+    haveDay = true;
+    waitingDay = false;
+    lastFrame = performance.now();
     requestMovers();
   } else {
-    if (m.day > 0) status.textContent = `Day ${m.day} simulated in ${(m.ms / 1000).toFixed(1)} s`;
+    haveDay = false;
+    view.setMovers(new Float32Array(), new Float32Array());
+    if (m.day > 0) status.textContent = `Day ${m.day} grown in ${(m.ms / 1000).toFixed(1)} s`;
   }
   setBusy(false);
-  if (playing) step();
+  if (playing && fast()) growOnly();
+  else if (playing && !haveDay) nextDay();
 };
 
-function step() {
+/** "Growth only": days pass as fast as the worker can grow them. */
+const fast = () => speed.value === "fast";
+
+function growOnly() {
   setBusy(true);
   send({ type: "grow", days: 1 });
 }
 
-function showPlaying() {
-  play.textContent = playing ? "⏸ Pause" : "▶ Grow";
-  playMini.textContent = playing ? "⏸" : "▶";
-  playMini.setAttribute("aria-label", playing ? "Pause" : "Grow");
+/** Midnight: the city grows a day, then everyone's trips are planned and
+ * driven, and the clock runs through them. */
+function nextDay() {
+  if (busy) return;
+  waitingDay = true;
+  clock = 0;
+  showClock();
+  setBusy(true);
+  status.textContent = "Overnight: building, moving in, planning tomorrow's trips…";
+  send({ type: "day" });
 }
 
-play.onclick = playMini.onclick = () => {
-  playing = !playing;
+/** Today's trips again, on streets that just changed. */
+function replanToday() {
+  waitingDay = true;
+  setBusy(true);
+  status.textContent = "Re-planning today's trips on the new streets…";
+  send({ type: "traffic" });
+}
+
+function showPlaying() {
+  play.textContent = playing ? "⏸ Pause" : "▶ Run";
+  playMini.textContent = playing ? "⏸" : "▶";
+  playMini.setAttribute("aria-label", playing ? "Pause" : "Run");
+}
+
+function setPlaying(on: boolean) {
+  playing = on;
   showPlaying();
-  if (playing && !busy) step();
-};
+  lastFrame = performance.now();
+  if (!on || busy) return;
+  if (fast()) growOnly();
+  else if (!haveDay) nextDay();
+}
+
+play.onclick = playMini.onclick = () => setPlaying(!playing);
 
 // Small screens: the city panel and the policies fold away; the bar's
 // buttons open one at a time, and touching the map closes them.
@@ -120,42 +157,33 @@ $("open-hud").onclick = () => openPanel("hud");
 $("open-side").onclick = () => openPanel("side");
 $("view").addEventListener("pointerdown", () => openPanel());
 
-trafficBtn.onclick = () => {
-  if (busy) return;
-  playing = false;
-  showPlaying();
-  setBusy(true);
-  status.textContent = "Planning everyone's day and driving it…";
-  send({ type: "traffic" });
-};
-
-// Replay of the last traffic day: a clock in simulated seconds since midnight.
-const replayBox = $<HTMLFieldSetElement>("replay");
-const replayPlay = $<HTMLButtonElement>("replay-play");
+// The day's clock, in simulated seconds since midnight. While running it
+// sweeps through the recorded day; at midnight the next day is built.
 const slider = $<HTMLInputElement>("time");
 const speed = $<HTMLSelectElement>("speed");
-let clock = 5 * 3600;
-let replaying = false;
+let clock = 0;
 let moversPending = false;
+let today = { day: 0, households: 0 };
 let lastFrame = performance.now();
 
 function showClock() {
   const h = Math.floor(clock / 3600);
   const min = Math.floor((clock % 3600) / 60);
-  $("clock").textContent = `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+  const time = `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+  $("clock").textContent = time;
+  $("mini").textContent = `Day ${today.day} · ${time} · ${fmt.format(today.households)} households`;
   slider.value = String(Math.floor(clock));
 }
 
 function requestMovers() {
-  if (moversPending || busy) return;
+  if (moversPending || busy || !haveDay) return;
   moversPending = true;
   send({ type: "movers", t: clock * 1000 });
 }
 
-replayPlay.onclick = () => {
-  replaying = !replaying;
-  replayPlay.textContent = replaying ? "⏸" : "▶";
-  lastFrame = performance.now();
+speed.onchange = () => {
+  // Leaving "growth only" while running: pick the day back up at midnight.
+  if (playing) setPlaying(true);
 };
 slider.oninput = () => {
   clock = Number(slider.value);
@@ -195,10 +223,14 @@ function tick(now: number) {
       axis(["r"], ["f"]),
     );
   }
-  if (replaying) {
-    clock = (clock + dt * Number(speed.value)) % 86400;
-    showClock();
-    requestMovers();
+  if (playing && !fast() && !waitingDay && haveDay) {
+    clock += Math.min(dt, 0.25) * Number(speed.value);
+    if (clock >= 86400) {
+      nextDay();
+    } else {
+      showClock();
+      requestMovers();
+    }
   }
   requestAnimationFrame(tick);
 }
@@ -279,16 +311,21 @@ const LAND_NAMES = ["flat land", "rolling hills", "a river valley", "lakes", "hi
 function newCity(k: CityKind) {
   kind = k;
   playing = false;
+  waitingDay = false;
+  haveDay = false;
+  volume = undefined;
+  clock = 0;
+  showClock();
   showPlaying();
   setBusy(true);
   editor.reset();
   const landform = Number(landSelect.value);
   status.textContent =
     k === "blank"
-      ? "A blank map. Draw some streets, then press Grow and watch people move in." + LAND_HINTS[landform]
+      ? "A blank map. Draw some streets, then press Run and watch people move in." + LAND_HINTS[landform]
       : k === "demo"
-        ? `A town laid out on ${LAND_NAMES[landform]}. Press Grow to watch it fill up, or keep drawing streets.`
-        : "The classic flat demo grid. Press Grow to watch it fill up.";
+        ? `A town laid out on ${LAND_NAMES[landform]}. Press Run to watch it fill up and come to life, or keep drawing streets.`
+        : "The classic flat demo grid. Press Run to watch it fill up and come to life.";
   send({ type: "init", seed, kind: k, landform });
 }
 const reroll = () => (seed = (seed * 1103515245 + 12345) % 2147483647);
@@ -312,7 +349,8 @@ newCity(demoParam === null ? "blank" : demoParam === "classic" ? "classic" : "de
     setBusy(true);
     send({ type: "grow", days });
   },
-  traffic: () => trafficBtn.click(),
+  traffic: () => replanToday(),
+  run: (on: boolean) => setPlaying(on),
   draw: (from: [number, number], to: [number, number], kind = 1) => send({ type: "draw", from, to, kind }),
   editor,
   at: (hours: number) => {

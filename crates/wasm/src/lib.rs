@@ -348,7 +348,24 @@ impl Sim {
     pub fn traffic_day(&mut self) -> String {
         let trips = self.city.trips.len();
         let s = self.city.run_traffic_day().clone();
-        let trips = self.city.trips.len().max(trips);
+        self.day_json(&s, trips)
+    }
+
+    /// One day of a running city: overnight growth, then the day's
+    /// traffic, as one calendar day. Returns the traffic summary as JSON.
+    pub fn live_day(&mut self) -> String {
+        let s = self.city.live_day(0.1);
+        self.day_json(&s, 0)
+    }
+
+    /// Today's traffic again (after an edit), without moving the clock.
+    pub fn rerun_today(&mut self) -> String {
+        let s = self.city.rerun_today();
+        self.day_json(&s, 0)
+    }
+
+    fn day_json(&self, s: &lc_sim::DayStats, trips_before: usize) -> String {
+        let trips = self.city.trips.len().max(trips_before);
         format!(
             "{{\"day\":{},\"trips\":{},\"car_trips\":{},\"mean_car_minutes\":{:.3},\"congestion_index\":{:.3}}}",
             s.day,
