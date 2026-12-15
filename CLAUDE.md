@@ -31,6 +31,7 @@ cargo test --workspace
 cargo run -p lc-runner -- run-all          # all scenarios
 cargo run -p lc-runner -- run <scenario>   # one scenario, metrics as JSON
 cargo run --release -p lc-runner -- bench-routing   # routing benchmark, 100k-node grid
+cargo run --release -p lc-runner -- bench-day 43000 60   # ~100k people, fail if a day > 60 s
 ```
 
 All four must pass before you open a PR. CI runs the same.
@@ -40,7 +41,9 @@ All four must pass before you open a PR. CI runs the same.
 - **Determinism.** No wall-clock time, no unseeded randomness, no iteration
   over `HashMap` where order affects results. Use the city `seed`.
   Integer milliseconds for time. All randomness goes through
-  `lc_network::rng::Rng`.
+  `lc_network::rng::Rng`. Parallel code gives each item its own RNG
+  stream (seed mixed with the item id) so results never depend on the
+  number of threads.
 - **Fixed tick.** Movement advances by `TICK_MS`. Planning happens per
   simulated day.
 - **Data-oriented.** Flat `Vec`s / struct-of-arrays, indices not pointers.

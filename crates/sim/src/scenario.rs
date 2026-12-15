@@ -194,6 +194,74 @@ fn bridge_closure() -> Scenario {
 
 const GRID: u32 = 40;
 
+/// A large synthetic city for benchmarks: a 100 x 100 grid (10 km square,
+/// 10,000 intersections) with a dense centre, a tram grid every 2 km and
+/// `households` households (about 2.3 people each).
+pub fn big_city(seed: u64, households: u32) -> City {
+    const N: u32 = 100;
+    let mut city = City::new(seed, grid_city(N, N, seed));
+    let centrality = |n: u32| {
+        let (x, y) = ((n % N) as f32 - 50.0, (n / N) as f32 - 50.0);
+        1.0 / (1.0 + (x * x + y * y) / 200.0)
+    };
+    let all: Vec<u32> = (0..N * N).collect();
+    let spec = PopulationSpec {
+        households,
+        homes: all.iter().map(|&n| (n, 0.3 + centrality(n))).collect(),
+        jobs: all.iter().map(|&n| (n, centrality(n))).collect(),
+        schools: all
+            .iter()
+            .filter(|&&n| n % 997 == 0)
+            .map(|&n| (n, 1.0))
+            .collect(),
+    };
+    city.population = lc_agents::generate(&spec, seed);
+    city.opportunities = Opportunities {
+        shop: all.iter().map(|&n| (n, centrality(n) + 0.02)).collect(),
+        eat: all.iter().map(|&n| (n, centrality(n) + 0.01)).collect(),
+        leisure: all
+            .iter()
+            .filter(|&&n| n % 13 == 0)
+            .map(|&n| (n, 1.0))
+            .collect(),
+        errand: all.iter().map(|&n| (n, centrality(n) + 0.01)).collect(),
+    };
+    let min = lc_agents::plan::MINUTE;
+    let tt = &mut city.timetable;
+    for line in (10..N).step_by(20) {
+        let ew: Vec<_> = (0..N)
+            .step_by(4)
+            .map(|x| tt.add_stop("ew", line * N + x))
+            .collect();
+        let ns: Vec<_> = (0..N)
+            .step_by(4)
+            .map(|y| tt.add_stop("ns", y * N + line))
+            .collect();
+        let runs = vec![min; ew.len() - 1];
+        tt.add_frequency_line(
+            "tram",
+            Vehicle::Tram,
+            &ew,
+            &runs,
+            20_000,
+            8 * min,
+            5 * 60 * min,
+            24 * 60 * min,
+        );
+        tt.add_frequency_line(
+            "tram",
+            Vehicle::Tram,
+            &ns,
+            &runs,
+            20_000,
+            8 * min,
+            5 * 60 * min,
+            24 * 60 * min,
+        );
+    }
+    city
+}
+
 /// A 4 km x 4 km grid town with a downtown, two tram lines and a bus.
 fn grid_town(seed: u64, households: u32) -> City {
     let network = grid_city(GRID, GRID, seed);
@@ -596,6 +664,22 @@ mod tests {
             "scenario failures:\n{}",
             failures.join("\n")
         );
+    }
+
+    #[test]
+    fn planning_is_independent_of_thread_count() {
+        let plan = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                let mut city = super::grid_town(5, 500);
+                city.plan_trips();
+                city.trips
+            })
+        };
+        assert_eq!(plan(1), plan(4));
     }
 
     #[test]

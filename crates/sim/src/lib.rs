@@ -40,6 +40,22 @@ pub struct City {
     pub days_learned: u32,
     /// Results of the most recent simulated day.
     pub last_day: Option<DayStats>,
+    /// Walking and cycling routers do not depend on congestion, so they are
+    /// reused across days until the network or timetable changes.
+    static_routers: Option<StaticRouters>,
+}
+
+struct StaticRouters {
+    fingerprint: u64,
+    walk: ContractionHierarchy,
+    bike: ContractionHierarchy,
+    access: StopAccess,
+}
+
+impl std::fmt::Debug for StaticRouters {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StaticRouters({:x})", self.fingerprint)
+    }
 }
 
 /// Summary of one simulated day of traffic.
@@ -84,7 +100,29 @@ impl City {
             car_weights: Vec::new(),
             days_learned: 0,
             last_day: None,
+            static_routers: None,
         }
+    }
+
+    /// Cheap fingerprint of everything walking, cycling and stop access
+    /// depend on. If it changes, those routers are rebuilt.
+    fn static_fingerprint(&self) -> u64 {
+        let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+        let mut mix = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        };
+        mix(self.network.node_count() as u64);
+        for e in self.network.edges() {
+            mix(e.to as u64);
+            mix(((e.walk_ms as u64) << 32) | e.bike_ms as u64);
+            mix(e.modes.bits() as u64);
+        }
+        for stop in &self.timetable.stops {
+            mix(stop.node as u64);
+        }
+        mix(self.choice.max_access_walk_ms);
+        h
     }
 
     fn free_flow_weights(&self) -> Vec<u32> {
@@ -98,30 +136,62 @@ impl City {
         self.plan_and_route();
     }
 
-    /// Plans trips and returns each car trip's route as edge indices.
-    fn plan_and_route(&mut self) -> Vec<(usize, CarJourney)> {
+    /// Plans trips and returns each car trip's route as edge indices,
+    /// paired with the trip's index in `self.trips`.
+    pub fn plan_and_route(&mut self) -> Vec<(usize, CarJourney)> {
         if self.car_weights.len() != self.network.edge_count() {
             self.car_weights = self.free_flow_weights();
             self.days_learned = 0;
         }
-        let walk = ContractionHierarchy::build(&self.network, Profile::Walk);
-        let bike = ContractionHierarchy::build(&self.network, Profile::Bike);
-        let car = ContractionHierarchy::build_with_weights(
-            &self.network,
-            Profile::Car,
-            &self.car_weights,
+        let fingerprint = self.static_fingerprint();
+        let stale = self
+            .static_routers
+            .as_ref()
+            .is_none_or(|r| r.fingerprint != fingerprint);
+        let (car, fresh) = rayon::join(
+            || {
+                ContractionHierarchy::build_with_weights(
+                    &self.network,
+                    Profile::Car,
+                    &self.car_weights,
+                )
+            },
+            || {
+                stale.then(|| {
+                    let ((walk, bike), access) = rayon::join(
+                        || {
+                            rayon::join(
+                                || ContractionHierarchy::build(&self.network, Profile::Walk),
+                                || ContractionHierarchy::build(&self.network, Profile::Bike),
+                            )
+                        },
+                        || {
+                            StopAccess::build(
+                                &self.network,
+                                &self.timetable,
+                                self.choice.max_access_walk_ms,
+                            )
+                        },
+                    );
+                    StaticRouters {
+                        fingerprint,
+                        walk,
+                        bike,
+                        access,
+                    }
+                })
+            },
         );
-        let access = StopAccess::build(
-            &self.network,
-            &self.timetable,
-            self.choice.max_access_walk_ms,
-        );
+        if let Some(r) = fresh {
+            self.static_routers = Some(r);
+        }
+        let statics = self.static_routers.take().expect("static routers built");
         let net = Network {
-            walk: &walk,
-            bike: &bike,
+            walk: &statics.walk,
+            bike: &statics.bike,
             car: &car,
             timetable: &self.timetable,
-            access: &access,
+            access: &statics.access,
         };
         let day_seed = self.seed ^ self.day().wrapping_mul(0x9E37_79B9_7F4A_7C15);
         self.trips = lc_agents::plan_trips(
@@ -157,6 +227,8 @@ impl City {
                 },
             ));
         }
+        drop(q);
+        self.static_routers = Some(statics);
         journeys
     }
 
@@ -166,6 +238,12 @@ impl City {
     /// realistic equilibrium (and reacts to new roads, lines and policies).
     pub fn run_traffic_day(&mut self) -> &DayStats {
         let journeys = self.plan_and_route();
+        self.drive_and_learn(&journeys)
+    }
+
+    /// Drives the given car journeys through the queue model, learns from
+    /// the result and advances to the next day.
+    pub fn drive_and_learn(&mut self, journeys: &[(usize, CarJourney)]) -> &DayStats {
         let links = Links::from_graph(&self.network);
         let list: Vec<CarJourney> = journeys.iter().map(|j| j.1.clone()).collect();
         let result = lc_movement::simulate_day(&links, &list);

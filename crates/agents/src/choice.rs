@@ -120,17 +120,6 @@ pub struct Opportunities {
     pub errand: Vec<(NodeId, f32)>,
 }
 
-impl Opportunities {
-    fn of(&self, kind: ActivityKind) -> &[(NodeId, f32)] {
-        match kind {
-            ActivityKind::Shop => &self.shop,
-            ActivityKind::Eat => &self.eat,
-            ActivityKind::Leisure => &self.leisure,
-            _ => &self.errand,
-        }
-    }
-}
-
 /// Stops within walking distance of each network node.
 #[derive(Clone, Debug, Default)]
 pub struct StopAccess {
@@ -381,24 +370,44 @@ fn logit_pick(rng: &mut Rng, costs: &[f64], theta: f64) -> usize {
     weights.len() - 1
 }
 
-fn sample_weighted(rng: &mut Rng, items: &[(NodeId, f32)]) -> Option<(NodeId, f32)> {
-    let total: f64 = items.iter().map(|i| i.1.max(0.0) as f64).sum();
-    if total <= 0.0 {
-        return None;
+/// Weighted sampler with a prefix-sum table: O(log n) per draw.
+struct Sampler<'a> {
+    items: &'a [(NodeId, f32)],
+    cumulative: Vec<f64>,
+}
+
+impl<'a> Sampler<'a> {
+    fn new(items: &'a [(NodeId, f32)]) -> Sampler<'a> {
+        let mut total = 0.0;
+        let cumulative = items
+            .iter()
+            .map(|i| {
+                total += i.1.max(0.0) as f64;
+                total
+            })
+            .collect();
+        Sampler { items, cumulative }
     }
-    let mut x = rng.unit_f64() * total;
-    for &(n, w) in items {
-        let w64 = w.max(0.0) as f64;
-        if x < w64 {
-            return Some((n, w));
+
+    fn sample(&self, rng: &mut Rng) -> Option<(NodeId, f32)> {
+        let total = *self.cumulative.last()?;
+        if total <= 0.0 {
+            return None;
         }
-        x -= w64;
+        let x = rng.unit_f64() * total;
+        let i = self.cumulative.partition_point(|&c| c <= x);
+        self.items.get(i.min(self.items.len() - 1)).copied()
     }
-    items.last().copied()
 }
 
 /// Picks destinations for every flexible activity, then a main mode for
 /// each tour, and returns all of today's trips in person order.
+/// Picks destinations for every flexible activity, then a main mode for
+/// each tour, and returns all of today's trips in person order.
+///
+/// People are planned in parallel. Each person draws from their own RNG
+/// stream derived from `seed` and their id, so results do not depend on the
+/// number of threads.
 pub fn plan_trips(
     pop: &mut Population,
     opportunities: &Opportunities,
@@ -406,119 +415,150 @@ pub fn plan_trips(
     params: &ChoiceParams,
     seed: u64,
 ) -> Vec<Trip> {
-    let mut rng = Rng::new(seed);
-    let mut pricer = Pricer::new(net, params);
+    use rayon::prelude::*;
+    let samplers = [
+        (ActivityKind::Shop, Sampler::new(&opportunities.shop)),
+        (ActivityKind::Eat, Sampler::new(&opportunities.eat)),
+        (ActivityKind::Leisure, Sampler::new(&opportunities.leisure)),
+        (ActivityKind::Errand, Sampler::new(&opportunities.errand)),
+    ];
+    let population: &Population = pop;
+    let results: Vec<(crate::plan::DayPlan, Vec<Trip>)> = (0..population.person_count())
+        .into_par_iter()
+        .map_init(
+            || Pricer::new(net, params),
+            |pricer, person| {
+                let mut rng = Rng::new(seed ^ (person as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                plan_person(population, person, pricer, &samplers, params, &mut rng)
+            },
+        )
+        .collect();
     let mut trips = Vec::new();
-
-    for person in 0..pop.person_count() {
-        let hh = pop.p_household[person] as usize;
-        let has_car = pop.hh_cars[hh] > 0 && pop.p_age[person] >= 18;
-        // Bike ownership is a stable trait of the person, not redrawn daily.
-        let owns_bike =
-            Rng::new(0xB1CE_0000 ^ person as u64).below(100) < params.bike_ownership_pct;
-        let can_bike = owns_bike && pop.p_age[person] >= 10 && pop.p_role[person] != Role::Child;
-        // Hourly wage approximated as income / 2000 hours, per person.
-        let vot = params.value_of_time_share * pop.hh_income[hh] as f64 / 2000.0 / 60.0;
-        let vot = vot.max(0.05);
-
-        // Destination choice for flexible activities.
-        let mut plan = std::mem::take(&mut pop.p_plan[person]);
-        for i in 1..plan.activities.len() {
-            if plan.activities[i].location.is_some() {
-                continue;
-            }
-            let prev = plan.activities[i - 1]
-                .location
-                .expect("previous activity has a location");
-            let options = opportunities.of(plan.activities[i].kind);
-            let mut candidates = Vec::new();
-            for _ in 0..params.destination_candidates {
-                if let Some((node, attr)) = sample_weighted(&mut rng, options) {
-                    if let Some(c) = pricer.quick_cost(prev, node, has_car, can_bike, vot) {
-                        candidates.push((
-                            node,
-                            c - (attr.max(1e-6) as f64).ln() / params.destination_theta,
-                        ));
-                    }
-                }
-            }
-            let chosen = if candidates.is_empty() {
-                prev // Nothing reachable: do it nearby (e.g. at home).
-            } else {
-                let costs: Vec<f64> = candidates.iter().map(|c| c.1).collect();
-                candidates[logit_pick(&mut rng, &costs, params.destination_theta)].0
-            };
-            plan.activities[i].location = Some(chosen);
-        }
-
-        // Split into tours at home and choose one mode per tour.
-        let acts: &[Activity] = &plan.activities;
-        let home = acts[0].location.expect("home");
-        let mut start = 0;
-        while start + 1 < acts.len() {
-            let mut end = start + 1;
-            while acts[end].location != Some(home) || acts[end].kind != ActivityKind::Home {
-                end += 1;
-            }
-            let legs: Vec<(NodeId, NodeId, Time, ActivityKind)> = (start..end)
-                .map(|i| {
-                    let a = &acts[i];
-                    (
-                        a.location.unwrap(),
-                        acts[i + 1].location.unwrap(),
-                        a.start + a.duration.unwrap_or(0),
-                        acts[i + 1].kind,
-                    )
-                })
-                .collect();
-            let mut modes = Vec::new();
-            let mut costs = Vec::new();
-            let mut durations = Vec::new();
-            for mode in TravelMode::ALL {
-                if (mode == TravelMode::Car && !has_car) || (mode == TravelMode::Bike && !can_bike)
-                {
-                    continue;
-                }
-                let mut total = 0.0;
-                let mut ds = Vec::with_capacity(legs.len());
-                let mut ok = true;
-                for &(from, to, depart, _) in &legs {
-                    match pricer.price(mode, from, to, depart, vot) {
-                        Some(o) => {
-                            total += o.cost;
-                            ds.push(o.duration_ms);
-                        }
-                        None => {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-                if ok {
-                    modes.push(mode);
-                    costs.push(total);
-                    durations.push(ds);
-                }
-            }
-            if !modes.is_empty() {
-                let k = logit_pick(&mut rng, &costs, params.mode_theta);
-                for (leg, &d) in legs.iter().zip(&durations[k]) {
-                    trips.push(Trip {
-                        person: person as PersonId,
-                        from: leg.0,
-                        to: leg.1,
-                        depart: leg.2,
-                        mode: modes[k],
-                        expected_ms: d,
-                        purpose: leg.3,
-                    });
-                }
-            }
-            start = end;
-        }
+    for (person, (plan, mut t)) in results.into_iter().enumerate() {
         pop.p_plan[person] = plan;
+        trips.append(&mut t);
     }
     trips
+}
+
+fn plan_person(
+    pop: &Population,
+    person: usize,
+    pricer: &mut Pricer,
+    samplers: &[(ActivityKind, Sampler); 4],
+    params: &ChoiceParams,
+    rng: &mut Rng,
+) -> (crate::plan::DayPlan, Vec<Trip>) {
+    let mut trips = Vec::new();
+    let hh = pop.p_household[person] as usize;
+    let has_car = pop.hh_cars[hh] > 0 && pop.p_age[person] >= 18;
+    // Bike ownership is a stable trait of the person, not redrawn daily.
+    let owns_bike = Rng::new(0xB1CE_0000 ^ person as u64).below(100) < params.bike_ownership_pct;
+    let can_bike = owns_bike && pop.p_age[person] >= 10 && pop.p_role[person] != Role::Child;
+    // Hourly wage approximated as income / 2000 hours, per person.
+    let vot = params.value_of_time_share * pop.hh_income[hh] as f64 / 2000.0 / 60.0;
+    let vot = vot.max(0.05);
+
+    // Destination choice for flexible activities.
+    let mut plan = pop.p_plan[person].clone();
+    for i in 1..plan.activities.len() {
+        if plan.activities[i].location.is_some() {
+            continue;
+        }
+        let prev = plan.activities[i - 1]
+            .location
+            .expect("previous activity has a location");
+        let kind = plan.activities[i].kind;
+        let sampler = &samplers
+            .iter()
+            .find(|s| s.0 == kind)
+            .unwrap_or(&samplers[3])
+            .1;
+        let mut candidates = Vec::new();
+        for _ in 0..params.destination_candidates {
+            if let Some((node, attr)) = sampler.sample(rng) {
+                if let Some(c) = pricer.quick_cost(prev, node, has_car, can_bike, vot) {
+                    candidates.push((
+                        node,
+                        c - (attr.max(1e-6) as f64).ln() / params.destination_theta,
+                    ));
+                }
+            }
+        }
+        let chosen = if candidates.is_empty() {
+            prev // Nothing reachable: do it nearby (e.g. at home).
+        } else {
+            let costs: Vec<f64> = candidates.iter().map(|c| c.1).collect();
+            candidates[logit_pick(rng, &costs, params.destination_theta)].0
+        };
+        plan.activities[i].location = Some(chosen);
+    }
+
+    // Split into tours at home and choose one mode per tour.
+    let acts: &[Activity] = &plan.activities;
+    let home = acts[0].location.expect("home");
+    let mut start = 0;
+    while start + 1 < acts.len() {
+        let mut end = start + 1;
+        while acts[end].location != Some(home) || acts[end].kind != ActivityKind::Home {
+            end += 1;
+        }
+        let legs: Vec<(NodeId, NodeId, Time, ActivityKind)> = (start..end)
+            .map(|i| {
+                let a = &acts[i];
+                (
+                    a.location.unwrap(),
+                    acts[i + 1].location.unwrap(),
+                    a.start + a.duration.unwrap_or(0),
+                    acts[i + 1].kind,
+                )
+            })
+            .collect();
+        let mut modes = Vec::new();
+        let mut costs = Vec::new();
+        let mut durations = Vec::new();
+        for mode in TravelMode::ALL {
+            if (mode == TravelMode::Car && !has_car) || (mode == TravelMode::Bike && !can_bike) {
+                continue;
+            }
+            let mut total = 0.0;
+            let mut ds = Vec::with_capacity(legs.len());
+            let mut ok = true;
+            for &(from, to, depart, _) in &legs {
+                match pricer.price(mode, from, to, depart, vot) {
+                    Some(o) => {
+                        total += o.cost;
+                        ds.push(o.duration_ms);
+                    }
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                modes.push(mode);
+                costs.push(total);
+                durations.push(ds);
+            }
+        }
+        if !modes.is_empty() {
+            let k = logit_pick(rng, &costs, params.mode_theta);
+            for (leg, &d) in legs.iter().zip(&durations[k]) {
+                trips.push(Trip {
+                    person: person as PersonId,
+                    from: leg.0,
+                    to: leg.1,
+                    depart: leg.2,
+                    mode: modes[k],
+                    expected_ms: d,
+                    purpose: leg.3,
+                });
+            }
+        }
+        start = end;
+    }
+    (plan, trips)
 }
 
 #[cfg(test)]
