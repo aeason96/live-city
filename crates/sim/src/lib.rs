@@ -3,6 +3,7 @@
 
 pub mod scenario;
 
+use lc_agents::Population;
 use lc_network::Graph;
 
 /// Simulated time, in milliseconds since the start of day 0.
@@ -21,6 +22,7 @@ pub struct City {
     pub seed: u64,
     pub now: SimTime,
     pub network: Graph,
+    pub population: Population,
 }
 
 impl City {
@@ -29,6 +31,7 @@ impl City {
             seed,
             now: 0,
             network,
+            population: Population::default(),
         }
     }
 

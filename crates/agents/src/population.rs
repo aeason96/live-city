@@ -1,0 +1,312 @@
+//! Households and persons in column-oriented storage.
+
+use crate::plan::{generate_day, DayPlan, PlanInputs};
+use lc_network::rng::Rng;
+use lc_network::NodeId;
+
+pub type HouseholdId = u32;
+pub type PersonId = u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Role {
+    Child,
+    Student,
+    Worker,
+    /// Working age, not employed.
+    AtHome,
+    Retired,
+}
+
+/// A row view of one household.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Household {
+    pub home: NodeId,
+    /// Yearly income in city currency units.
+    pub income: f32,
+    pub cars: u8,
+}
+
+/// A row view of one person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Person {
+    pub household: HouseholdId,
+    pub age: u8,
+    pub role: Role,
+    pub work: Option<NodeId>,
+    pub school: Option<NodeId>,
+}
+
+/// Everyone in the city, stored column by column.
+#[derive(Clone, Debug, Default)]
+pub struct Population {
+    pub hh_home: Vec<NodeId>,
+    pub hh_income: Vec<f32>,
+    pub hh_cars: Vec<u8>,
+
+    pub p_household: Vec<HouseholdId>,
+    pub p_age: Vec<u8>,
+    pub p_role: Vec<Role>,
+    pub p_work: Vec<Option<NodeId>>,
+    pub p_school: Vec<Option<NodeId>>,
+    pub p_plan: Vec<DayPlan>,
+}
+
+impl Population {
+    pub fn household_count(&self) -> usize {
+        self.hh_home.len()
+    }
+
+    pub fn person_count(&self) -> usize {
+        self.p_household.len()
+    }
+
+    pub fn household(&self, h: HouseholdId) -> Household {
+        let i = h as usize;
+        Household {
+            home: self.hh_home[i],
+            income: self.hh_income[i],
+            cars: self.hh_cars[i],
+        }
+    }
+
+    pub fn person(&self, p: PersonId) -> Person {
+        let i = p as usize;
+        Person {
+            household: self.p_household[i],
+            age: self.p_age[i],
+            role: self.p_role[i],
+            work: self.p_work[i],
+            school: self.p_school[i],
+        }
+    }
+
+    fn push_household(&mut self, h: Household) -> HouseholdId {
+        self.hh_home.push(h.home);
+        self.hh_income.push(h.income);
+        self.hh_cars.push(h.cars);
+        (self.hh_home.len() - 1) as HouseholdId
+    }
+
+    fn push_person(&mut self, p: Person) -> PersonId {
+        self.p_household.push(p.household);
+        self.p_age.push(p.age);
+        self.p_role.push(p.role);
+        self.p_work.push(p.work);
+        self.p_school.push(p.school);
+        self.p_plan.push(DayPlan::default());
+        (self.p_household.len() - 1) as PersonId
+    }
+
+    /// Regenerates every person's plan for a new day.
+    pub fn plan_day(&mut self, rng: &mut Rng) {
+        for i in 0..self.person_count() {
+            let inputs = PlanInputs {
+                home: self.hh_home[self.p_household[i] as usize],
+                work: self.p_work[i],
+                school: self.p_school[i],
+                is_retired: self.p_role[i] == Role::Retired,
+            };
+            self.p_plan[i] = generate_day(rng, &inputs);
+        }
+    }
+}
+
+/// Where people can live, work and study, with capacity weights. Until land
+/// development exists these come from scenario setup; later they come from
+/// buildings.
+pub struct PopulationSpec {
+    /// Total households to create.
+    pub households: u32,
+    /// `(node, weight)`: relative housing capacity at each node.
+    pub homes: Vec<(NodeId, f32)>,
+    /// `(node, weight)`: relative job counts.
+    pub jobs: Vec<(NodeId, f32)>,
+    /// `(node, weight)`: relative school capacity.
+    pub schools: Vec<(NodeId, f32)>,
+}
+
+/// Picks a node with probability proportional to its weight.
+struct Picker {
+    nodes: Vec<NodeId>,
+    cumulative: Vec<f64>,
+}
+
+impl Picker {
+    fn new(items: &[(NodeId, f32)]) -> Option<Picker> {
+        let mut total = 0.0;
+        let mut cumulative = Vec::with_capacity(items.len());
+        for &(_, w) in items {
+            total += w.max(0.0) as f64;
+            cumulative.push(total);
+        }
+        (total > 0.0).then(|| Picker {
+            nodes: items.iter().map(|i| i.0).collect(),
+            cumulative,
+        })
+    }
+
+    fn pick(&self, rng: &mut Rng) -> NodeId {
+        let x = rng.unit_f64() * self.cumulative.last().copied().unwrap_or(0.0);
+        let i = self.cumulative.partition_point(|&c| c <= x);
+        self.nodes[i.min(self.nodes.len() - 1)]
+    }
+}
+
+/// Creates a synthetic population with a realistic mix of household sizes,
+/// ages, incomes and car ownership, then plans day 0.
+///
+/// # Panics
+/// If `spec.homes` has no positive weight.
+pub fn generate(spec: &PopulationSpec, seed: u64) -> Population {
+    let mut rng = Rng::new(seed);
+    let homes = Picker::new(&spec.homes).expect("need somewhere to live");
+    let jobs = Picker::new(&spec.jobs);
+    let schools = Picker::new(&spec.schools);
+    let mut pop = Population::default();
+
+    for _ in 0..spec.households {
+        // Household size: 1 (30%), 2 (33%), 3 (16%), 4 (14%), 5 (7%).
+        let size = match rng.below(100) {
+            0..=29 => 1,
+            30..=62 => 2,
+            63..=78 => 3,
+            79..=92 => 4,
+            _ => 5,
+        };
+        // Log-normal-ish income: median around 60k.
+        let z: f64 = (0..6).map(|_| rng.unit_f64()).sum::<f64>() - 3.0;
+        let income = (60_000.0 * (0.6 * z).exp()) as f32;
+        // Car ownership rises with income and household size.
+        let car_chance = (0.35 + income as f64 / 200_000.0 + 0.05 * size as f64).min(0.95);
+        let mut cars = 0u8;
+        for _ in 0..(1 + size / 3) {
+            if rng.unit_f64() < car_chance {
+                cars += 1;
+            }
+        }
+        let h = pop.push_household(Household {
+            home: homes.pick(&mut rng),
+            income,
+            cars,
+        });
+
+        for member in 0..size {
+            let age: u8 = if member < 2 {
+                // Adults.
+                if size == 1 || member == 0 {
+                    20 + rng.below(66) as u8
+                } else {
+                    22 + rng.below(60) as u8
+                }
+            } else {
+                rng.below(18) as u8
+            };
+            let role = match age {
+                0..=5 => Role::Child,
+                6..=17 => Role::Student,
+                18..=21 if rng.below(100) < 60 => Role::Student,
+                66.. => Role::Retired,
+                _ if rng.below(100) < 78 => Role::Worker,
+                _ => Role::AtHome,
+            };
+            let work = match (&jobs, role) {
+                (Some(j), Role::Worker) => Some(j.pick(&mut rng)),
+                _ => None,
+            };
+            let school = match (&schools, role) {
+                (Some(s), Role::Student) => Some(s.pick(&mut rng)),
+                _ => None,
+            };
+            pop.push_person(Person {
+                household: h,
+                age,
+                role,
+                work,
+                school,
+            });
+        }
+    }
+    pop.plan_day(&mut rng);
+    pop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::ActivityKind;
+
+    fn spec(households: u32) -> PopulationSpec {
+        PopulationSpec {
+            households,
+            homes: (0..50).map(|n| (n, 1.0)).collect(),
+            jobs: (50..60).map(|n| (n, 2.0)).collect(),
+            schools: vec![(60, 1.0)],
+        }
+    }
+
+    #[test]
+    fn deterministic_from_seed() {
+        let a = generate(&spec(500), 7);
+        let b = generate(&spec(500), 7);
+        assert_eq!(a.p_plan, b.p_plan);
+        assert_eq!(a.hh_home, b.hh_home);
+    }
+
+    #[test]
+    fn realistic_mix() {
+        let pop = generate(&spec(10_000), 1);
+        let n = pop.person_count() as f64;
+        let per_household = n / pop.household_count() as f64;
+        assert!((2.1..2.7).contains(&per_household), "{per_household}");
+        let workers = pop.p_role.iter().filter(|r| **r == Role::Worker).count() as f64;
+        assert!(
+            (0.35..0.6).contains(&(workers / n)),
+            "worker share {}",
+            workers / n
+        );
+        let car_free = pop.hh_cars.iter().filter(|c| **c == 0).count() as f64;
+        let share = car_free / pop.household_count() as f64;
+        assert!((0.1..0.5).contains(&share), "car-free share {share}");
+    }
+
+    #[test]
+    fn plans_are_well_formed() {
+        let pop = generate(&spec(2_000), 3);
+        for (i, plan) in pop.p_plan.iter().enumerate() {
+            let acts = &plan.activities;
+            let p = pop.person(i as PersonId);
+            let home = pop.household(p.household).home;
+            assert!(acts.len() >= 2, "person {i} stays home all day");
+            assert_eq!(acts[0].kind, ActivityKind::Home);
+            assert_eq!(acts.last().unwrap().kind, ActivityKind::Home);
+            assert_eq!(acts.last().unwrap().location, Some(home));
+            for w in acts.windows(2) {
+                let end = w[0].start + w[0].duration.unwrap();
+                assert!(end <= w[1].start, "person {i}: overlap {w:?}");
+            }
+            for a in acts {
+                assert_eq!(a.kind.is_fixed(), a.location.is_some());
+                if a.kind == ActivityKind::Work {
+                    assert_eq!(a.location, p.work);
+                }
+            }
+            assert!(acts.last().unwrap().start < 30 * crate::plan::HOUR);
+        }
+    }
+
+    #[test]
+    fn morning_peak_for_commuters() {
+        let pop = generate(&spec(5_000), 4);
+        let mut departures = [0u32; 24];
+        for plan in &pop.p_plan {
+            if let Some(a) = plan.activities.get(1) {
+                if matches!(a.kind, ActivityKind::Work | ActivityKind::School) {
+                    departures[(a.start / crate::plan::HOUR) as usize] += 1;
+                }
+            }
+        }
+        let peak: u32 = departures[7..9].iter().sum();
+        let total: u32 = departures.iter().sum();
+        assert!(peak as f64 / total as f64 > 0.5, "{departures:?}");
+    }
+}
