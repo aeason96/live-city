@@ -36,19 +36,130 @@ pub struct Sim {
 
 #[wasm_bindgen]
 impl Sim {
-    /// A new, empty sandbox town.
+    /// The demo town: a 4 km grid with trams and a ring bus, no people
+    /// yet.
     #[wasm_bindgen(constructor)]
     pub fn new(seed: u32) -> Sim {
-        let mut city = sandbox_town(seed as u64);
-        city.record_drives = true;
-        let g = &city.network;
-        let mut edge_from = vec![0; g.edge_count()];
-        for a in 0..g.node_count() as u32 {
-            for i in g.edge_range(a) {
-                edge_from[i] = a;
+        Sim::wrap(sandbox_town(seed as u64))
+    }
+
+    /// An empty map for the player to draw on, with 3,000 export jobs
+    /// waiting for a city to grow around them.
+    pub fn blank(seed: u32) -> Sim {
+        Sim::wrap(City::blank(seed as u64, 3_000))
+    }
+
+    /// True for a city drawn on a blank map (the street editor works).
+    pub fn editable(&self) -> bool {
+        self.city.street_map.is_some()
+    }
+
+    /// Side of the square area the viewer shows, metres.
+    pub fn world_size(&self) -> f32 {
+        if self.editable() {
+            return 6_000.0;
+        }
+        let max = self
+            .city
+            .network
+            .positions()
+            .iter()
+            .fold(0f32, |m, p| m.max(p[0]).max(p[1]));
+        max.max(1.0)
+    }
+
+    /// Draws a street of `kind` (a `STREET_*` constant other than removed)
+    /// from (x1, y1) to (x2, y2) in metres. Ends snap to nearby nodes and
+    /// streets; crossings become junctions. Returns false if nothing was
+    /// drawn.
+    pub fn draw_street(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, kind: u32) -> bool {
+        let Some(kind) = street_kind(kind).filter(|&k| k != StreetKind::Removed) else {
+            return false;
+        };
+        let drawn = !self.city.draw_street([x1, y1], [x2, y2], kind).is_empty();
+        self.refresh();
+        drawn
+    }
+
+    /// Nearest node on a street within `radius` metres of (x, y), or -1.
+    pub fn nearest_node(&self, x: f32, y: f32, radius: f32) -> i32 {
+        if let Some(map) = &self.city.street_map {
+            return map.nearest_node([x, y], radius).map_or(-1, |n| n as i32);
+        }
+        let pos = self.city.network.positions();
+        let mut best = (-1, radius);
+        for (i, p) in pos.iter().enumerate() {
+            let d = ((p[0] - x).powi(2) + (p[1] - y).powi(2)).sqrt();
+            if d <= best.1 && !self.city.network.out_edges(i as u32).is_empty() {
+                best = (i as i32, d);
             }
         }
-        Sim { city, edge_from }
+        best.0
+    }
+
+    /// Adds a transit line through `stops` (node ids, in order), vehicles
+    /// leaving each end every `headway_min` minutes. `vehicle`: 0 bus,
+    /// 1 tram, 2 metro. Returns false if the line is not valid.
+    pub fn add_line(&mut self, vehicle: u32, stops: Vec<u32>, headway_min: u32) -> bool {
+        let vehicle = match vehicle {
+            0 => Vehicle::Bus,
+            1 => Vehicle::Tram,
+            2 => Vehicle::Metro,
+            _ => return false,
+        };
+        let label = match vehicle {
+            Vehicle::Bus => "Bus",
+            Vehicle::Tram => "Tram",
+            _ => "Metro",
+        };
+        let name = format!("{label} {}", self.city.lines.len() + 1);
+        let ok = self.city.add_line(lc_sim::LineSpec {
+            name,
+            vehicle,
+            stops,
+            headway_min,
+        });
+        self.refresh();
+        ok
+    }
+
+    /// Removes the drawn line at `index` (its position in `drawn_lines_json`).
+    pub fn remove_line(&mut self, index: u32) -> bool {
+        let ok = self.city.remove_line(index as usize);
+        self.refresh();
+        ok
+    }
+
+    /// The player's lines as JSON: `[{"name", "vehicle", "stops": [node..],
+    /// "headway_min"}, ...]`, in the order `remove_line` uses.
+    pub fn drawn_lines_json(&self) -> String {
+        let items: Vec<String> = self
+            .city
+            .lines
+            .iter()
+            .map(|l| {
+                let stops: Vec<String> = l.stops.iter().map(|s| s.to_string()).collect();
+                format!(
+                    "{{\"name\":{},\"vehicle\":\"{}\",\"stops\":[{}],\"headway_min\":{}}}",
+                    json_string(&l.name),
+                    vehicle_name(l.vehicle),
+                    stops.join(","),
+                    l.headway_min
+                )
+            })
+            .collect();
+        format!("[{}]", items.join(","))
+    }
+
+    /// Undoes the last street or line edit.
+    pub fn undo(&mut self) -> bool {
+        let ok = self.city.undo();
+        self.refresh();
+        ok
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.city.can_undo()
     }
 
     /// Current simulated day.
@@ -130,12 +241,7 @@ impl Sim {
             .routes
             .iter()
             .map(|r| {
-                let vehicle = match r.vehicle {
-                    Vehicle::Bus => "bus",
-                    Vehicle::Tram => "tram",
-                    Vehicle::Metro => "metro",
-                    Vehicle::Rail => "rail",
-                };
+                let vehicle = vehicle_name(r.vehicle);
                 let nodes: Vec<String> = r
                     .stops
                     .iter()
@@ -237,15 +343,12 @@ impl Sim {
     /// `kind`, one of the `STREET_*` constants. Returns false if no street
     /// joins them or the kind is unknown. Call [`Sim::streets`] again after.
     pub fn set_street(&mut self, a: u32, b: u32, kind: u32) -> bool {
-        let kind = match kind {
-            STREET_CAR_FREE => StreetKind::CarFree,
-            STREET_LOCAL => StreetKind::Local,
-            STREET_AVENUE => StreetKind::Avenue,
-            STREET_EXPRESSWAY => StreetKind::Expressway,
-            STREET_REMOVED => StreetKind::Removed,
-            _ => return false,
+        let Some(kind) = street_kind(kind) else {
+            return false;
         };
-        self.city.set_street(a, b, kind)
+        let ok = self.city.set_street(a, b, kind);
+        self.refresh();
+        ok
     }
 
     /// Current policy levers as JSON, keyed like [`Sim::set_policy`].
@@ -288,12 +391,53 @@ impl Sim {
 }
 
 impl Sim {
+    fn wrap(mut city: City) -> Sim {
+        city.record_drives = true;
+        let mut sim = Sim {
+            city,
+            edge_from: Vec::new(),
+        };
+        sim.refresh();
+        sim
+    }
+
+    /// Recomputes per-edge lookups after the network changed.
+    fn refresh(&mut self) {
+        let g = &self.city.network;
+        self.edge_from = vec![0; g.edge_count()];
+        for a in 0..g.node_count() as u32 {
+            for i in g.edge_range(a) {
+                self.edge_from[i] = a;
+            }
+        }
+    }
+
     fn push_mover(&self, out: &mut Vec<f32>, a: u32, b: u32, frac: f32) {
         let pos = self.city.network.positions();
         let ([ax, ay], [bx, by]) = (pos[a as usize], pos[b as usize]);
         let (dx, dy) = (bx - ax, by - ay);
         let len = (dx * dx + dy * dy).sqrt().max(1e-6);
         out.extend_from_slice(&[ax + dx * frac, ay + dy * frac, dx / len, dy / len]);
+    }
+}
+
+fn street_kind(kind: u32) -> Option<StreetKind> {
+    Some(match kind {
+        STREET_CAR_FREE => StreetKind::CarFree,
+        STREET_LOCAL => StreetKind::Local,
+        STREET_AVENUE => StreetKind::Avenue,
+        STREET_EXPRESSWAY => StreetKind::Expressway,
+        STREET_REMOVED => StreetKind::Removed,
+        _ => return None,
+    })
+}
+
+fn vehicle_name(v: Vehicle) -> &'static str {
+    match v {
+        Vehicle::Bus => "bus",
+        Vehicle::Tram => "tram",
+        Vehicle::Metro => "metro",
+        Vehicle::Rail => "rail",
     }
 }
 
@@ -431,6 +575,42 @@ mod tests {
         sim.set_policy("max_floors", 12.0);
         let json = sim.policies_json();
         assert!(json.contains("\"max_floors\":12") && json.contains("\"transit_fare\":2"));
+    }
+
+    #[test]
+    fn blank_map_editing_end_to_end() {
+        let mut sim = Sim::blank(9);
+        assert!(sim.editable() && sim.streets().is_empty());
+        for i in 0..=8 {
+            let v = i as f32 * 100.0;
+            assert!(sim.draw_street(0.0, v, 800.0, v, STREET_LOCAL));
+            assert!(sim.draw_street(v, 0.0, v, 800.0, STREET_LOCAL));
+        }
+        assert!(
+            !sim.draw_street(0.0, 0.0, 3.0, 3.0, STREET_LOCAL),
+            "both ends snap to one node"
+        );
+        assert!(!sim.draw_street(0.0, 0.0, 50.0, 50.0, STREET_REMOVED));
+        assert_eq!(sim.node_positions().len(), 2 * 81);
+        let a = sim.nearest_node(0.0, 400.0, 5.0);
+        let b = sim.nearest_node(800.0, 400.0, 5.0);
+        assert!(a >= 0 && b >= 0);
+        assert_eq!(sim.nearest_node(5000.0, 5000.0, 50.0), -1);
+        assert!(sim.add_line(1, vec![a as u32, b as u32], 5));
+        assert!(!sim.add_line(7, vec![a as u32, b as u32], 5));
+        assert!(sim.drawn_lines_json().contains("\"Tram 1\""));
+        for _ in 0..10 {
+            sim.grow_day();
+        }
+        assert!(sim.households() > 0);
+        sim.traffic_day();
+        assert!(!sim.cars_at(8.0 * 3.6e6).is_empty() || sim.link_volume().iter().all(|&v| v == 0));
+        // Editing after a traffic day drops the stale replay.
+        assert!(sim.draw_street(0.0, 900.0, 800.0, 900.0, STREET_AVENUE));
+        assert!(sim.cars_at(8.0 * 3.6e6).is_empty() && sim.link_volume().is_empty());
+        assert!(sim.undo() && sim.undo());
+        assert!(sim.drawn_lines_json() == "[]");
+        assert!(!sim.remove_line(0));
     }
 
     #[test]
