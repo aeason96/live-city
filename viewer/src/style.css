@@ -1,0 +1,13 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #cfd8dc; font: 14px/1.4 system-ui, sans-serif; }
+#view { display: block; width: 100vw; height: 100vh; }
+#hud { position: absolute; top: 12px; left: 12px; width: 220px; padding: 12px 14px; background: rgba(255, 255, 255, 0.92); border-radius: 8px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.15); }
+#hud h1 { margin: 0 0 8px; font-size: 18px; }
+#hud dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0 0 10px; }
+#hud dt { color: #555; }
+#hud dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.buttons { display: flex; gap: 6px; margin-bottom: 8px; }
+.buttons button { flex: 1; padding: 6px 4px; border: 1px solid #999; border-radius: 5px; background: #fff; cursor: pointer; }
+.buttons button:disabled { opacity: 0.5; cursor: default; }
+#status { margin: 8px 0 6px; color: #555; font-size: 12px; min-height: 1.4em; }
+.legend { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; font-size: 12px; }
+.legend i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 2px; }

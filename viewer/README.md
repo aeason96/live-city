@@ -19,3 +19,18 @@ viewer/scripts/build-wasm.sh          # browser build -> viewer/pkg
 viewer/scripts/build-wasm.sh nodejs   # Node build    -> viewer/pkg-node
 node viewer/test/smoke.mjs            # grows a town and drives a day under Node
 ```
+
+## Running the viewer
+
+```sh
+cd viewer
+npm install
+npm run wasm      # build the simulation for the browser
+npm run dev       # open the printed localhost URL
+```
+
+Drag to pan, right-drag to rotate, scroll to zoom. **Grow** advances one
+day at a time (developers build, people move in). **Run a traffic day** plans
+everyone's trips and drives them; streets are then coloured by car volume
+(grey = unused, green to red = busiest). Add `?seed=N` to the URL for a
+different town. The simulation runs in a Web Worker.

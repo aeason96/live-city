@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Live City</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="hud">
+      <h1>Live City</h1>
+      <dl>
+        <dt>Day</dt><dd id="day">0</dd>
+        <dt>Households</dt><dd id="households">0</dd>
+        <dt>People</dt><dd id="people">0</dd>
+        <dt>Buildings</dt><dd id="buildings">0</dd>
+        <dt>Budget / day</dt><dd id="budget">–</dd>
+        <dt>Congestion</dt><dd id="congestion">–</dd>
+      </dl>
+      <div class="buttons">
+        <button id="play">▶ Grow</button>
+        <button id="traffic">Run a traffic day</button>
+      </div>
+      <label><input type="checkbox" id="show-traffic" /> Show traffic</label>
+      <p id="status">Loading…</p>
+      <ul class="legend">
+        <li><i style="background: #e8d2a6"></i>Homes</li>
+        <li><i style="background: #e07a4f"></i>Shops</li>
+        <li><i style="background: #6f8fc9"></i>Offices</li>
+        <li><i style="background: #9a8f80"></i>Workshops</li>
+        <li><i style="background: #7fb07a"></i>Civic</li>
+      </ul>
+    </div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

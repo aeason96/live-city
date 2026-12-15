@@ -94,3 +94,9 @@ jobs:
         run: |
           viewer/scripts/build-wasm.sh nodejs
           node viewer/test/smoke.mjs
+      - name: Viewer type-checks and builds
+        working-directory: viewer
+        run: |
+          scripts/build-wasm.sh web
+          npm ci
+          npm run build
