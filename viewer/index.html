@@ -44,7 +44,6 @@
         <button id="play">▶ Grow</button>
         <button id="traffic">Run a traffic day</button>
       </div>
-      <label><input type="checkbox" id="show-traffic" /> Show traffic</label>
       <fieldset id="replay" disabled>
         <legend>Replay the traffic day</legend>
         <div class="clock"><button id="replay-play">▶</button><span id="clock">05:00</span><span id="movers"></span></div>
@@ -81,6 +80,9 @@
         <button data-tool="line" data-vehicle="2" title="Click stops anywhere on the map, then Finish">Metro line</button>
         <span class="sep"></span>
         <button id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
+        <span class="sep"></span>
+        <button id="show-traffic" class="layer" aria-pressed="false" title="Colour streets by how busy they were on the last traffic day">Traffic colours</button>
+        <button id="show-lines" class="layer" aria-pressed="true" title="Show or hide the transit lines drawn along the streets">Transit lines</button>
       </div>
       <div class="row options">
         <label id="snap-box">Snap <select id="snap">

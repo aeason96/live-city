@@ -152,6 +152,11 @@ export class CityScene {
     this.setMovers(new Float32Array(), new Float32Array());
   }
 
+  /** Shows or hides the transit lines drawn along the streets. */
+  showLines(on: boolean) {
+    this.lines.visible = on;
+  }
+
   /** Ground height at a point, simulation metres. */
   groundHeight(x: number, y: number): number {
     return this.land?.height(x, y) ?? 0;

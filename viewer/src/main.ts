@@ -11,7 +11,8 @@ const send = (m: ToWorker) => worker.postMessage(m);
 const play = $<HTMLButtonElement>("play");
 const playMini = $<HTMLButtonElement>("play-mini");
 const trafficBtn = $<HTMLButtonElement>("traffic");
-const showTraffic = $<HTMLInputElement>("show-traffic");
+const showTraffic = $<HTMLButtonElement>("show-traffic");
+const showLines = $<HTMLButtonElement>("show-lines");
 const status = $("status");
 const editor = new Editor(view, $<HTMLCanvasElement>("view"), (m) => {
   if (busy) return false;
@@ -50,7 +51,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     if (m.edit) {
       // Edge numbers changed: the last traffic day no longer applies.
       volume = undefined;
-      showTraffic.checked = false;
+      view.colorStreets(undefined);
       replayBox.disabled = true;
       replaying = false;
       replayPlay.textContent = "▶";
@@ -79,8 +80,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     const s = m.traffic.stats;
     $("congestion").textContent = `${s.congestion_index.toFixed(2)}×`;
     status.textContent = `Traffic day: ${fmt.format(s.trips)} trips, ${fmt.format(s.car_trips)} by car, ${s.mean_car_minutes.toFixed(1)} min average drive (${(m.ms / 1000).toFixed(1)} s)`;
-    showTraffic.checked = true;
-    view.colorStreets(volume);
+    view.colorStreets(layers.traffic ? volume : undefined);
     replayBox.disabled = false;
     requestMovers();
   } else {
@@ -205,7 +205,25 @@ function tick(now: number) {
 requestAnimationFrame(tick);
 showClock();
 
-showTraffic.onchange = () => view.colorStreets(showTraffic.checked ? volume : undefined);
+// Map layers the player can switch off: they explain the city but can hide
+// what is happening on the streets. Choices are remembered.
+const layers = { traffic: false, lines: true, ...JSON.parse(localStorage.getItem("layers") ?? "{}") };
+function applyLayers() {
+  showTraffic.setAttribute("aria-pressed", String(layers.traffic));
+  showLines.setAttribute("aria-pressed", String(layers.lines));
+  view.colorStreets(layers.traffic ? volume : undefined);
+  view.showLines(layers.lines);
+  localStorage.setItem("layers", JSON.stringify(layers));
+}
+showTraffic.onclick = () => {
+  layers.traffic = !layers.traffic;
+  applyLayers();
+};
+showLines.onclick = () => {
+  layers.lines = !layers.lines;
+  applyLayers();
+};
+applyLayers();
 
 // Policy levers: [key, label, min, max, step, format].
 const LEVERS: [string, string, number, number, number, (v: number) => string][] = [
