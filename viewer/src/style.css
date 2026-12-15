@@ -11,3 +11,11 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #cfd8dc; fon
 #status { margin: 8px 0 6px; color: #555; font-size: 12px; min-height: 1.4em; }
 .legend { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; font-size: 12px; }
 .legend i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 2px; }
+#replay { margin: 10px 0 4px; padding: 6px 8px 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 12px; }
+#replay legend { padding: 0 4px; color: #555; }
+#replay[disabled] { opacity: 0.5; }
+.clock { display: flex; align-items: center; gap: 8px; }
+.clock button { width: 30px; padding: 2px; border: 1px solid #999; border-radius: 4px; background: #fff; cursor: pointer; }
+#clock { font: 600 16px/1 ui-monospace, monospace; }
+#movers { margin-left: auto; color: #555; }
+#time { width: 100%; }

@@ -14,6 +14,8 @@ use wasm_bindgen::prelude::*;
 
 /// Floats per building record in [`Sim::buildings`].
 pub const BUILDING_STRIDE: usize = 9;
+/// Floats per car record in [`Sim::cars_at`].
+pub const MOVER_STRIDE: usize = 4;
 /// Values per street record in [`Sim::streets`].
 pub const STREET_STRIDE: usize = 4;
 
@@ -27,6 +29,8 @@ pub const STREET_EXPRESSWAY: u32 = 3;
 #[wasm_bindgen]
 pub struct Sim {
     city: City,
+    /// Start node of every edge, for placing cars on links.
+    edge_from: Vec<u32>,
 }
 
 #[wasm_bindgen]
@@ -34,9 +38,16 @@ impl Sim {
     /// A new, empty sandbox town.
     #[wasm_bindgen(constructor)]
     pub fn new(seed: u32) -> Sim {
-        Sim {
-            city: sandbox_town(seed as u64),
+        let mut city = sandbox_town(seed as u64);
+        city.record_drives = true;
+        let g = &city.network;
+        let mut edge_from = vec![0; g.edge_count()];
+        for a in 0..g.node_count() as u32 {
+            for i in g.edge_range(a) {
+                edge_from[i] = a;
+            }
         }
+        Sim { city, edge_from }
     }
 
     /// Current simulated day.
@@ -169,6 +180,45 @@ impl Sim {
             .unwrap_or_default()
     }
 
+    /// Cars on the road at `t_ms` (ms since midnight) during the last
+    /// traffic day, [`MOVER_STRIDE`] floats each: `[x, y, dir_x, dir_y]`,
+    /// where `dir` is the unit direction of travel. Empty before the first
+    /// traffic day.
+    pub fn cars_at(&self, t_ms: f64) -> Vec<f32> {
+        let Some(drive) = &self.city.last_drive else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (link, frac) in drive.cars_at(t_ms.max(0.0) as u64) {
+            let a = self.edge_from[link as usize];
+            let b = self.city.network.edge(link as usize).to;
+            self.push_mover(&mut out, a, b, frac);
+        }
+        out
+    }
+
+    /// Transit vehicles in service at `t_ms` by their timetable,
+    /// [`MOVER_STRIDE`] + 1 floats each: `[x, y, dir_x, dir_y, kind]` with
+    /// kind 0 bus, 1 tram, 2 metro, 3 rail.
+    pub fn transit_at(&self, t_ms: f64) -> Vec<f32> {
+        let tt = &self.city.timetable;
+        let mut out = Vec::new();
+        for v in tt.vehicles_at(t_ms.max(0.0) as u64) {
+            let route = &tt.routes[v.route as usize];
+            let i = v.stop_index as usize;
+            let a = tt.stops[route.stops[i] as usize].node;
+            let b = tt.stops[route.stops[(i + 1).min(route.stops.len() - 1)] as usize].node;
+            self.push_mover(&mut out, a, b, v.fraction);
+            out.push(match route.vehicle {
+                Vehicle::Bus => 0.0,
+                Vehicle::Tram => 1.0,
+                Vehicle::Metro => 2.0,
+                Vehicle::Rail => 3.0,
+            });
+        }
+        out
+    }
+
     /// Today's budget as JSON (money per day).
     pub fn budget_json(&self) -> String {
         let b = self.city.budget();
@@ -198,6 +248,16 @@ impl Sim {
             _ => return false,
         }
         true
+    }
+}
+
+impl Sim {
+    fn push_mover(&self, out: &mut Vec<f32>, a: u32, b: u32, frac: f32) {
+        let pos = self.city.network.positions();
+        let ([ax, ay], [bx, by]) = (pos[a as usize], pos[b as usize]);
+        let (dx, dy) = (bx - ax, by - ay);
+        let len = (dx * dx + dy * dy).sqrt().max(1e-6);
+        out.extend_from_slice(&[ax + dx * frac, ay + dy * frac, dx / len, dy / len]);
     }
 }
 
@@ -269,6 +329,37 @@ mod tests {
         assert!(streets
             .chunks(STREET_STRIDE)
             .any(|s| vol[s[3] as usize] > 0));
+    }
+
+    #[test]
+    fn replay_places_cars_and_trams_on_the_map() {
+        let mut sim = Sim::new(7);
+        for _ in 0..10 {
+            sim.grow_day();
+        }
+        assert!(sim.cars_at(8.0 * 3.6e6).is_empty());
+        sim.traffic_day();
+        let max = 39.0 * 100.0;
+        let on_map = |v: &[f32], stride: usize| {
+            v.chunks(stride).all(|c| {
+                (0.0..=max).contains(&c[0])
+                    && (0.0..=max).contains(&c[1])
+                    && ((c[2] * c[2] + c[3] * c[3]).sqrt() - 1.0).abs() < 1e-3
+            })
+        };
+        // Morning peak has more cars than 3 am.
+        let peak = sim.cars_at(8.0 * 3.6e6);
+        let night = sim.cars_at(3.0 * 3.6e6);
+        assert!(
+            !peak.is_empty() && peak.len() > night.len(),
+            "{} vs {}",
+            peak.len(),
+            night.len()
+        );
+        assert!(on_map(&peak, MOVER_STRIDE));
+        let transit = sim.transit_at(8.0 * 3.6e6);
+        assert!(!transit.is_empty() && on_map(&transit, MOVER_STRIDE + 1));
+        assert!(sim.transit_at(2.0 * 3.6e6).is_empty(), "no service at 2 am");
     }
 
     #[test]
