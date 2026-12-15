@@ -84,6 +84,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: 100k-person day within budget
         run: cargo run --release -p lc-runner -- bench-day 43000 60
+
+  viewer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen-cli@0.2.100
