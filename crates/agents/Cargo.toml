@@ -7,3 +7,4 @@ publish.workspace = true
 
 [dependencies]
 lc-network.workspace = true
+lc-transit.workspace = true

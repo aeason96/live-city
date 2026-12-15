@@ -2,7 +2,7 @@
 
 use lc_network::rng::Rng;
 use lc_network::synthetic::grid_city;
-use lc_network::{dijkstra, ChQuery, ContractionHierarchy, Modes, NodeId};
+use lc_network::{dijkstra, ChQuery, ContractionHierarchy, NodeId, Profile};
 use std::time::Instant;
 
 pub fn routing(size: u32) {
@@ -12,7 +12,11 @@ pub fn routing(size: u32) {
         "grid city {size}x{size}: {n} nodes, {} edges",
         graph.edge_count()
     );
-    for (name, modes) in [("walk", Modes::WALK), ("car", Modes::CAR)] {
+    for (name, modes) in [
+        ("walk", Profile::Walk),
+        ("bike", Profile::Bike),
+        ("car", Profile::Car),
+    ] {
         let t = Instant::now();
         let ch = ContractionHierarchy::build(&graph, modes);
         let build = t.elapsed();

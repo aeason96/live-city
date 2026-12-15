@@ -3,8 +3,9 @@
 
 pub mod scenario;
 
-use lc_agents::Population;
-use lc_network::Graph;
+use lc_agents::{ChoiceParams, Network, Opportunities, Population, StopAccess, Trip};
+use lc_network::{ContractionHierarchy, Graph, Profile};
+use lc_transit::Timetable;
 
 /// Simulated time, in milliseconds since the start of day 0.
 pub type SimTime = u64;
@@ -22,7 +23,12 @@ pub struct City {
     pub seed: u64,
     pub now: SimTime,
     pub network: Graph,
+    pub timetable: Timetable,
     pub population: Population,
+    pub opportunities: Opportunities,
+    pub choice: ChoiceParams,
+    /// Trips planned for the current day.
+    pub trips: Vec<Trip>,
 }
 
 impl City {
@@ -31,8 +37,41 @@ impl City {
             seed,
             now: 0,
             network,
+            timetable: Timetable::default(),
             population: Population::default(),
+            opportunities: Opportunities::default(),
+            choice: ChoiceParams::default(),
+            trips: Vec::new(),
         }
+    }
+
+    /// Plans today's trips: destinations for flexible activities and a
+    /// mode for every tour. Routers are rebuilt so that network, timetable
+    /// and policy changes made since yesterday take effect.
+    pub fn plan_trips(&mut self) {
+        let walk = ContractionHierarchy::build(&self.network, Profile::Walk);
+        let bike = ContractionHierarchy::build(&self.network, Profile::Bike);
+        let car = ContractionHierarchy::build(&self.network, Profile::Car);
+        let access = StopAccess::build(
+            &self.network,
+            &self.timetable,
+            self.choice.max_access_walk_ms,
+        );
+        let net = Network {
+            walk: &walk,
+            bike: &bike,
+            car: &car,
+            timetable: &self.timetable,
+            access: &access,
+        };
+        let day_seed = self.seed ^ self.day().wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.trips = lc_agents::plan_trips(
+            &mut self.population,
+            &self.opportunities,
+            &net,
+            &self.choice,
+            day_seed,
+        );
     }
 
     /// Advances the simulation by one fixed tick.

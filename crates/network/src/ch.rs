@@ -6,14 +6,14 @@
 //! ever move *up* the hierarchy and meet in the middle. On road networks this
 //! is thousands of times faster than plain Dijkstra.
 //!
-//! One hierarchy is built per travel mode (walk, bike, car). Correctness is
+//! One hierarchy is built per profile (walk, bike, car). Correctness is
 //! checked against [`crate::dijkstra`] in tests.
 //!
 //! Congestion changes edge weights. For now the hierarchy is rebuilt once per
 //! simulated day; a customizable CH (weights updated without re-ordering) is a
 //! planned optimisation.
 
-use crate::{Graph, Modes, NodeId};
+use crate::{Graph, NodeId, Profile};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -36,7 +36,7 @@ struct UpEdge {
 /// A contraction hierarchy for one travel mode.
 #[derive(Clone, Debug)]
 pub struct ContractionHierarchy {
-    modes: Modes,
+    profile: Profile,
     rank: Vec<u32>,
     /// Upward edges `v -> other` for the forward search (CSR).
     fwd_offsets: Vec<u32>,
@@ -58,7 +58,7 @@ struct Work {
 }
 
 impl Work {
-    fn new(graph: &Graph, modes: Modes) -> Work {
+    fn new(graph: &Graph, profile: Profile) -> Work {
         let n = graph.node_count();
         let mut w = Work {
             out: vec![Vec::new(); n],
@@ -70,8 +70,10 @@ impl Work {
         };
         for u in 0..n as NodeId {
             for e in graph.out_edges(u) {
-                if e.to != u && e.modes.intersects(modes) {
-                    w.add_edge(u, e.to, e.travel_ms, NO_VIA);
+                if let Some(t) = e.travel_ms(profile) {
+                    if e.to != u {
+                        w.add_edge(u, e.to, t, NO_VIA);
+                    }
                 }
             }
         }
@@ -178,10 +180,10 @@ impl Work {
 }
 
 impl ContractionHierarchy {
-    /// Preprocesses `graph` for trips that may use any edge allowing `modes`.
-    pub fn build(graph: &Graph, modes: Modes) -> ContractionHierarchy {
+    /// Preprocesses `graph` for one travel profile.
+    pub fn build(graph: &Graph, profile: Profile) -> ContractionHierarchy {
         let n = graph.node_count();
-        let mut work = Work::new(graph, modes);
+        let mut work = Work::new(graph, profile);
 
         let mut queue = BinaryHeap::new();
         for v in 0..n as NodeId {
@@ -247,7 +249,7 @@ impl ContractionHierarchy {
         let (fwd_offsets, fwd) = to_csr(fwd_lists);
         let (bwd_offsets, bwd) = to_csr(bwd_lists);
         ContractionHierarchy {
-            modes,
+            profile,
             rank,
             fwd_offsets,
             fwd,
@@ -256,8 +258,8 @@ impl ContractionHierarchy {
         }
     }
 
-    pub fn modes(&self) -> Modes {
-        self.modes
+    pub fn profile(&self) -> Profile {
+        self.profile
     }
 
     pub fn node_count(&self) -> usize {
@@ -449,16 +451,16 @@ mod tests {
     use super::*;
     use crate::rng::Rng;
     use crate::synthetic::{grid_city, random_graph};
-    use crate::{dijkstra, Modes};
+    use crate::{dijkstra, Profile};
 
-    fn check_route_is_real(graph: &Graph, modes: Modes, route: &Route) {
+    fn check_route_is_real(graph: &Graph, profile: Profile, route: &Route) {
         let mut total = 0u64;
         for pair in route.nodes.windows(2) {
             let best = graph
                 .out_edges(pair[0])
                 .iter()
-                .filter(|e| e.to == pair[1] && e.modes.intersects(modes))
-                .map(|e| e.travel_ms)
+                .filter(|e| e.to == pair[1])
+                .filter_map(|e| e.travel_ms(profile))
                 .min()
                 .unwrap_or_else(|| panic!("no edge {} -> {}", pair[0], pair[1]));
             total += best as u64;
@@ -470,7 +472,7 @@ mod tests {
     fn matches_dijkstra_on_random_graphs_all_pairs() {
         for seed in 0..20 {
             let g = random_graph(40, 120, seed);
-            for modes in [Modes::WALK, Modes::CAR, Modes::WALK | Modes::BIKE] {
+            for modes in Profile::ALL {
                 let ch = ContractionHierarchy::build(&g, modes);
                 let mut q = ChQuery::new(&ch);
                 for s in 0..40 {
@@ -496,7 +498,7 @@ mod tests {
     fn matches_dijkstra_on_grid_city() {
         let g = grid_city(30, 30, 3);
         let mut rng = Rng::new(9);
-        for modes in [Modes::WALK, Modes::BIKE, Modes::CAR] {
+        for modes in Profile::ALL {
             let ch = ContractionHierarchy::build(&g, modes);
             let mut q = ChQuery::new(&ch);
             for _ in 0..30 {
@@ -516,8 +518,8 @@ mod tests {
     #[test]
     fn same_seed_builds_identical_hierarchy() {
         let g = random_graph(200, 800, 5);
-        let a = ContractionHierarchy::build(&g, Modes::CAR);
-        let b = ContractionHierarchy::build(&g, Modes::CAR);
+        let a = ContractionHierarchy::build(&g, Profile::Car);
+        let b = ContractionHierarchy::build(&g, Profile::Car);
         assert_eq!(a.rank, b.rank);
         assert_eq!(a.fwd, b.fwd);
         assert_eq!(a.bwd, b.bwd);
@@ -526,8 +528,8 @@ mod tests {
     #[test]
     fn car_uses_expressway_walker_does_not() {
         let g = grid_city(41, 41, 1);
-        let car = ContractionHierarchy::build(&g, Modes::CAR);
-        let walk = ContractionHierarchy::build(&g, Modes::WALK);
+        let car = ContractionHierarchy::build(&g, Profile::Car);
+        let walk = ContractionHierarchy::build(&g, Profile::Walk);
         // Along expressway row 20, from x=1 to x=39.
         let (s, t) = (20 * 41 + 1, 20 * 41 + 39);
         let car_route = ChQuery::new(&car).route(s, t).unwrap();
