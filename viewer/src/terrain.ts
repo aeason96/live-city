@@ -20,6 +20,8 @@ type ToScene = (x: number, y: number) => [number, number];
 const STREET_HALF_M = [3, 6.5, 10.5, 11, 0];
 const REMOVED = 4;
 const WET_M = 0.05;
+/** Ground tiles are this many grid cells on a side. */
+const TILE = 64;
 
 const GRASS_LOW = new THREE.Color(0x9fb784);
 const GRASS_HIGH = new THREE.Color(0x87a56b);
@@ -104,7 +106,14 @@ export class StreetLevels {
  */
 export class Land {
   readonly group = new THREE.Group();
-  readonly ground: THREE.Mesh;
+  /**
+   * The ground, drawn as square tiles of the grid so that tiles out of
+   * view are skipped. The tiles share one set of vertices.
+   */
+  readonly ground = new THREE.Group();
+  /** The whole grid: holds the shared vertices, and normals across tiles. */
+  private grid: THREE.BufferGeometry;
+  private tiles: { mesh: THREE.Mesh; i0: number; i1: number; j0: number; j1: number }[] = [];
   private water?: THREE.Mesh;
   private ox: number;
   private oy: number;
@@ -179,8 +188,20 @@ export class Land {
     geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
     geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
     geo.setIndex(this.gridIndex(() => true));
-    this.ground = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, map: gridTexture() }));
-    this.ground.receiveShadow = true;
+    this.grid = geo;
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: gridTexture() });
+    for (let j0 = 0; j0 + 1 < this.ny; j0 += TILE) {
+      for (let i0 = 0; i0 + 1 < this.nx; i0 += TILE) {
+        const [i1, j1] = [Math.min(this.nx - 1, i0 + TILE), Math.min(this.ny - 1, j0 + TILE)];
+        const tile = new THREE.BufferGeometry();
+        for (const name of ["position", "uv", "color"]) tile.setAttribute(name, geo.getAttribute(name));
+        tile.setIndex(this.gridIndex(() => true, i0, i1, j0, j1));
+        const mesh = new THREE.Mesh(tile, mat);
+        mesh.receiveShadow = true;
+        this.tiles.push({ mesh, i0, i1, j0, j1 });
+        this.ground.add(mesh);
+      }
+    }
     this.group.add(this.ground);
     this.update();
 
@@ -250,7 +271,7 @@ export class Land {
 
   /** Writes heights and colours into the ground mesh. */
   private update() {
-    const geo = this.ground.geometry;
+    const geo = this.grid;
     const pos = geo.getAttribute("position") as THREE.BufferAttribute;
     const col = geo.getAttribute("color") as THREE.BufferAttribute;
     const { nx, ny, h, depth } = this;
@@ -297,9 +318,26 @@ export class Land {
     }
     pos.needsUpdate = true;
     col.needsUpdate = true;
+    // Normals over the whole grid, so they match across tile edges.
     geo.computeVertexNormals();
-    geo.computeBoundingSphere();
-    geo.computeBoundingBox();
+    for (const { mesh, i0, i1, j0, j1 } of this.tiles) {
+      const tile = mesh.geometry;
+      if (!tile.getAttribute("normal")) tile.setAttribute("normal", geo.getAttribute("normal"));
+      let [lo, hi] = [Infinity, -Infinity];
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          lo = Math.min(lo, h[i + j * nx]);
+          hi = Math.max(hi, h[i + j * nx]);
+        }
+      }
+      const [ax, az] = [pos.getX(i0 + j0 * nx), pos.getZ(i0 + j0 * nx)];
+      const [bx, bz] = [pos.getX(i1 + j1 * nx), pos.getZ(i1 + j1 * nx)];
+      tile.boundingBox = new THREE.Box3(
+        new THREE.Vector3(Math.min(ax, bx), lo, Math.min(az, bz)),
+        new THREE.Vector3(Math.max(ax, bx), hi, Math.max(az, bz)),
+      );
+      tile.boundingSphere = tile.boundingBox.getBoundingSphere(new THREE.Sphere());
+    }
   }
 
   /**
@@ -368,12 +406,21 @@ export class Land {
     return mesh;
   }
 
-  /** Two triangles per grid cell whose corners pass `keep`. */
-  private gridIndex(keep: (a: number, b: number, c: number, d: number) => boolean): THREE.BufferAttribute {
+  /**
+   * Two triangles per grid cell whose corners pass `keep`, for the cells
+   * between points (i0, j0) and (i1, j1), by default the whole grid.
+   */
+  private gridIndex(
+    keep: (a: number, b: number, c: number, d: number) => boolean,
+    i0 = 0,
+    i1 = this.nx - 1,
+    j0 = 0,
+    j1 = this.ny - 1,
+  ): THREE.BufferAttribute {
     const idx: number[] = [];
     const { nx, ny } = this;
-    for (let j = 0; j + 1 < ny; j++) {
-      for (let i = 0; i + 1 < nx; i++) {
+    for (let j = j0; j < j1; j++) {
+      for (let i = i0; i < i1; i++) {
         const a = i + j * nx;
         const [b, c, d] = [a + 1, a + nx, a + nx + 1];
         if (!keep(a, b, c, d)) continue;
@@ -385,10 +432,13 @@ export class Land {
   }
 
   dispose() {
+    this.grid.dispose();
     this.group.traverse((o) => {
       if (o instanceof THREE.Mesh) {
         o.geometry.dispose();
-        (o.material as THREE.Material).dispose();
+        const mat = o.material as THREE.MeshLambertMaterial;
+        mat.map?.dispose();
+        mat.dispose();
       }
     });
   }
