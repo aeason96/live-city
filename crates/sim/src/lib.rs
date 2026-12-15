@@ -123,11 +123,22 @@ impl RecordedDrive {
     /// Every car on the road at time `t` (ms since midnight of that day):
     /// the link it is on and how far along it, 0..1.
     pub fn cars_at(&self, t: lc_movement::Time) -> Vec<(u32, u32, f32)> {
+        self.cars_slowed(t, 1.0)
+    }
+
+    /// Cars as a viewer shows them in slow motion: each leaves at its
+    /// departure time but drives `slow` times slower, so at `t` it is where
+    /// it really was at `depart + (t - depart) / slow`. Routes and order
+    /// are the simulated ones; only the pace is stretched.
+    pub fn cars_slowed(&self, t: lc_movement::Time, slow: f64) -> Vec<(u32, u32, f32)> {
+        let slow = slow.max(1.0);
         self.journeys
             .iter()
             .enumerate()
             .filter_map(|(j, journey)| {
-                lc_movement::car_position(&self.links, journey, self.trace.exits(j), t)
+                let at = journey.depart
+                    + (t.checked_sub(journey.depart)? as f64 / slow) as lc_movement::Time;
+                lc_movement::car_position(&self.links, journey, self.trace.exits(j), at)
                     .map(|(link, frac)| (j as u32, link, frac))
             })
             .collect()

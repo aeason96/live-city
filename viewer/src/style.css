@@ -13,6 +13,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #cfd8dc; fon
 .legend b { display: inline-block; width: 76px; color: #222; font-weight: 600; }
 #replay { margin: 10px 0 4px; padding: 6px 8px 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 12px; }
 #replay legend { padding: 0 4px; color: #555; }
+#motion-note { margin: 4px 0 0; color: #777; font-size: 11px; }
+#motion-note:empty { display: none; }
 #replay[disabled] { opacity: 0.5; }
 .clock { display: flex; align-items: center; gap: 8px; }
 .clock button { width: 30px; padding: 2px; border: 1px solid #999; border-radius: 4px; background: #fff; cursor: pointer; }
