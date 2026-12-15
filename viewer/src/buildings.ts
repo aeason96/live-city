@@ -1,12 +1,20 @@
-// Buildings drawn so their use is plain to see: homes with pitched roofs or
-// balconied apartment blocks, shops with glass fronts and awnings, glass
-// office blocks, workshops with sawtooth roofs, and civic buildings with
-// green copper roofs. A home or office over shops gets a shop front on its
-// ground floor. Draws the building records it is given; no rules here.
+// Buildings drawn so their use is plain to see: townhouses with pitched
+// roofs or blocks of flats with balconies, shops with glass fronts and
+// awnings, glass offices, workshops with sawtooth roofs, and civic
+// buildings with green copper roofs. A home or office over shops gets a
+// shop front on its ground floor.
+//
+// Each building stands on its lot: its front wall on the lot's front line,
+// right behind the sidewalk, as wide as the lot, so neighbours stand wall
+// to wall along the street. Draws the records it is given; no rules here.
 import * as THREE from "three";
-import { MeshBuilder, hash01, pick } from "./mesh";
+import { MeshBuilder, hash01, pick, type V3 } from "./mesh";
 
-export const STRIDE = 9; // floats per building record
+/**
+ * Floats per building record: lot front edge x0, y0, x1, y1 (metres), lot
+ * depth, footprint m², floors, then floor m² per use.
+ */
+export const STRIDE = 12;
 const STOREY_M = 3.2;
 const SHOP_STOREY_M = 4.2;
 
@@ -17,9 +25,9 @@ const WORKSHOP = 3;
 const CIVIC = 4;
 
 const hex = (cs: number[]) => cs.map((c) => new THREE.Color(c));
-const HOUSE_WALL = hex([0xf1e6d2, 0xe9d6b6, 0xf4f0e8, 0xdcc0a0, 0xc98c6c, 0xe3d3bb, 0xd6dccf]);
+const HOUSE_WALL = hex([0xf1e6d2, 0xe9d6b6, 0xf4f0e8, 0xdcc0a0, 0xc98c6c, 0xe3d3bb, 0xd6dccf, 0xe8c9a8]);
 const HOUSE_ROOF = hex([0x8e4b3a, 0x6f4a3c, 0x59606a, 0x9c5d44, 0x4f5358]);
-const FLAT_WALL = hex([0xd8c4a8, 0xc39f83, 0xb2664c, 0xe6dccb, 0xa97b69, 0xcfc8bc]);
+const FLAT_WALL = hex([0xd8c4a8, 0xc39f83, 0xb2664c, 0xe6dccb, 0xa97b69, 0xcfc8bc, 0xe2cfa5, 0xbfa58c]);
 const SHOP_WALL = hex([0xf3e7d1, 0xece4d6, 0xf4d8b2, 0xe0e6e9]);
 const AWNING = hex([0xb83a2e, 0x227a4a, 0x2a6aa0, 0xd08a1c, 0x7b3f8e, 0x2b8a8a]);
 const OFFICE_WALL = hex([0xd0dce8, 0xbccbdb, 0xdfe3e8, 0xc4d6d6]);
@@ -30,18 +38,80 @@ const FLAT_ROOFS = hex([0x85878a, 0x9a968f, 0x74777a, 0xa6a39b]);
 const ROOF_UNIT = new THREE.Color(0xa3a6a9);
 const GLAZING = new THREE.Color(0x4d6170);
 const SHED_ROOF = new THREE.Color(0x8e9396);
+const CHIMNEY = new THREE.Color(0x8c6a58);
 
 type Facade = "house" | "flat" | "office" | "shop" | "shed" | "plain";
+type Parts = Record<Facade, MeshBuilder>;
 
 /** Window bay width (m) for each facade texture. */
 const BAY: Record<Facade, number> = { house: 3.2, flat: 3.6, office: 3, shop: 5, shed: 4, plain: 0 };
+
+/**
+ * A building's own frame on its lot: u runs along the street from the
+ * lot's front corner, v runs back from the street, y is up.
+ */
+class Frame {
+  constructor(
+    private ox: number,
+    private oz: number,
+    private ux: number,
+    private uz: number,
+    private vx: number,
+    private vz: number,
+  ) {}
+
+  at(u: number, v: number, y = 0): V3 {
+    return [this.ox + this.ux * u + this.vx * v, y, this.oz + this.uz * u + this.vz * v];
+  }
+
+  /** A scene direction from a direction in the frame. */
+  dir(du: number, dv: number, dy = 0): V3 {
+    return [this.ux * du + this.vx * dv, dy, this.uz * du + this.vz * dv];
+  }
+
+  /**
+   * A wall from (u0, v0) to (u1, v1) between heights y0 and y1, facing
+   * `out` (a direction in the frame), with windows from its facade.
+   */
+  wall(b: MeshBuilder, u0: number, v0: number, u1: number, v1: number, y0: number, y1: number, color: THREE.Color, out: [number, number], bay = 0, storey = 0) {
+    let [a, c] = [this.at(u0, v0), this.at(u1, v1)];
+    const o = this.dir(out[0], out[1]);
+    // MeshBuilder.wall faces (-dz, dx) of its direction; swap ends if needed.
+    if (-(c[2] - a[2]) * o[0] + (c[0] - a[0]) * o[2] < 0) [a, c] = [c, a];
+    b.wall(a[0], a[2], c[0], c[2], y0, y1, color, bay, storey);
+  }
+
+  /** The four walls of a box from u0..u1 and v0..v1. */
+  walls(b: MeshBuilder, u0: number, v0: number, u1: number, v1: number, y0: number, y1: number, color: THREE.Color, bay = 0, storey = 0, front?: MeshBuilder, frontColor?: THREE.Color) {
+    // The street-facing wall can use its own facade (a shop front).
+    this.wall(front ?? b, u0, v0, u1, v0, y0, y1, frontColor ?? color, [0, -1], front ? BAY.shop : bay, front ? SHOP_STOREY_M : storey);
+    this.wall(b, u1, v0, u1, v1, y0, y1, color, [1, 0], bay, storey);
+    this.wall(b, u1, v1, u0, v1, y0, y1, color, [0, 1], bay, storey);
+    this.wall(b, u0, v1, u0, v0, y0, y1, color, [-1, 0], bay, storey);
+  }
+
+  /** A flat roof or floor over u0..u1, v0..v1 at height y. */
+  top(b: MeshBuilder, u0: number, v0: number, u1: number, v1: number, y: number, color: THREE.Color) {
+    b.face([this.at(u0, v0, y), this.at(u1, v0, y), this.at(u1, v1, y), this.at(u0, v1, y)], color, [0, 1, 0]);
+  }
+
+  box(b: MeshBuilder, u0: number, v0: number, u1: number, v1: number, y0: number, y1: number, color: THREE.Color) {
+    this.walls(b, u0, v0, u1, v1, y0, y1, color);
+    this.top(b, u0, v0, u1, v1, y1, color);
+  }
+
+  /** A polygon of points in the frame, facing `out` (in the frame, with y). */
+  face(b: MeshBuilder, pts: [number, number, number][], color: THREE.Color, out: [number, number, number]) {
+    b.face(pts.map(([u, v, y]) => this.at(u, v, y)), color, this.dir(out[0], out[1], out[2]));
+  }
+}
 
 /**
  * Builds every building into a few merged meshes, one per facade texture.
  * `toScene` maps simulation metres to scene x/z.
  */
 export function buildBuildings(records: Float32Array, toScene: (x: number, y: number) => [number, number]): THREE.Group {
-  const parts: Record<Facade, MeshBuilder> = {
+  const parts: Parts = {
     house: new MeshBuilder(),
     flat: new MeshBuilder(),
     office: new MeshBuilder(),
@@ -49,17 +119,24 @@ export function buildBuildings(records: Float32Array, toScene: (x: number, y: nu
     shed: new MeshBuilder(),
     plain: new MeshBuilder(),
   };
-  const count = records.length / STRIDE;
+  const count = Math.floor(records.length / STRIDE);
   for (let i = 0; i < count; i++) {
     const r = i * STRIDE;
-    const [nx, nz] = toScene(records[r], records[r + 1]);
-    // Sit the building on the block corner opposite the street node, so it
-    // does not cover the intersection.
-    const [cx, cz] = [nx + 50, nz - 50];
-    const side = Math.sqrt(records[r + 2]);
-    const floors = Math.max(1, Math.round(records[r + 3]));
-    const uses = Array.from(records.subarray(r + 4, r + 9));
-    building(parts, cx, cz, side, floors, uses, hash01(records[r], records[r + 1]));
+    const [x0, y0, x1, y1, lotDepth, footprint] = records.subarray(r, r + 6);
+    const width = Math.hypot(x1 - x0, y1 - y0);
+    if (width < 1 || lotDepth < 1) continue;
+    // Along the street, and back from it (left of the front edge), in
+    // simulation metres; then both into the scene.
+    const [ux, uy] = [(x1 - x0) / width, (y1 - y0) / width];
+    const [vx, vy] = [-uy, ux];
+    const [ox, oz] = toScene(x0, y0);
+    const [ax, az] = toScene(x0 + ux, y0 + uy);
+    const [bx, bz] = toScene(x0 + vx, y0 + vy);
+    const f = new Frame(ox, oz, ax - ox, az - oz, bx - ox, bz - oz);
+    const depth = Math.min(lotDepth, Math.max(6, footprint / width));
+    const floors = Math.max(1, Math.round(records[r + 6]));
+    const uses = Array.from(records.subarray(r + 7, r + 12));
+    building(parts, f, width, depth, floors, uses, hash01(x0, y0));
   }
   const group = new THREE.Group();
   for (const facade of Object.keys(parts) as Facade[]) {
@@ -73,204 +150,141 @@ export function buildBuildings(records: Float32Array, toScene: (x: number, y: nu
   return group;
 }
 
-function building(
-  parts: Record<Facade, MeshBuilder>,
-  cx: number,
-  cz: number,
-  side: number,
-  floors: number,
-  uses: number[],
-  t: number,
-) {
+function building(parts: Parts, f: Frame, w: number, d: number, floors: number, uses: number[], t: number) {
   const total = uses.reduce((a, b) => a + b, 0) || 1;
   const main = uses.indexOf(Math.max(...uses));
   // Shops on the ground floor of a taller home or office building: at
   // least a fifth of a ground floor's space is retail.
-  const footprint = side * side;
+  const footprint = w * d;
   const shopsBelow = main !== RETAIL && floors >= 2 && uses[RETAIL] >= 0.2 * footprint && uses[RETAIL] / total < 0.6;
-  const h = side / 2;
-  const [x0, z0, x1, z1] = [cx - h, cz - h, cx + h, cz + h];
-  const tt = (k: number) => hash01(t * 1000, k);
+  const k = (n: number) => hash01(t * 1000, n);
 
   switch (main) {
     case HOUSING:
-      if (floors <= 3 && !shopsBelow) houses(parts, x0, z0, x1, z1, floors, t);
-      else apartments(parts, x0, z0, x1, z1, floors, shopsBelow, t);
+      if (floors <= 3 && !shopsBelow) townhouse(parts, f, w, d, floors, t);
+      else flats(parts, f, w, d, floors, shopsBelow, t);
       break;
     case RETAIL:
-      shop(parts, x0, z0, x1, z1, floors, t);
+      shop(parts, f, w, d, floors, t);
       break;
     case OFFICE: {
-      const wall = pick(OFFICE_WALL, tt(1));
-      const base = shopsBelow ? shopFront(parts, x0, z0, x1, z1, t) : 0;
+      const wall = pick(OFFICE_WALL, k(1));
+      const base = shopsBelow ? shopFront(parts, f, w, d, t, wall) : 0;
       const top = base + (floors - (shopsBelow ? 1 : 0)) * STOREY_M;
-      // Taller blocks step back above a two-storey podium.
-      const inset = floors >= 6 ? 2.5 : 0;
-      const podium = inset > 0 ? base + 2 * STOREY_M : base;
-      if (podium > base) {
-        parts.office.walls(x0, z0, x1, z1, base, podium, wall, BAY.office, STOREY_M);
-        parts.plain.top(x0, z0, x1, z1, podium, flatRoof(t));
-      }
-      parts.office.walls(x0 + inset, z0 + inset, x1 - inset, z1 - inset, podium, top, wall, BAY.office, STOREY_M);
-      parts.plain.top(x0 + inset, z0 + inset, x1 - inset, z1 - inset, top, flatRoof(t));
-      roofUnits(parts.plain, cx, cz, side - 2 * inset, top, tt(2));
+      f.walls(parts.office, 0, 0, w, d, base, top, wall, BAY.office, STOREY_M);
+      f.top(parts.plain, 0, 0, w, d, top, flatRoof(t));
+      roofUnits(parts.plain, f, w, d, top, k(2));
       break;
     }
     case WORKSHOP:
-      workshop(parts, x0, z0, x1, z1, floors, t);
+      workshop(parts, f, w, d, floors, t);
       break;
     case CIVIC:
     default:
-      civic(parts, x0, z0, x1, z1, floors);
+      civic(parts, f, w, d, floors);
   }
-}
-
-/** Low-rise homes: the lot split into houses about 14 m apart, with gardens between. */
-function houses(parts: Record<Facade, MeshBuilder>, x0: number, z0: number, x1: number, z1: number, floors: number, t: number) {
-  const n = Math.max(1, Math.min(4, Math.round((x1 - x0) / 14)));
-  const [cell, cellZ] = [(x1 - x0) / n, (z1 - z0) / n];
-  const gap = n > 1 ? 2.5 : 0;
-  for (let i = 0; i < n; i++) {
-    for (let j = 0; j < n; j++) {
-      const k = hash01(t * 1000, i, j);
-      const ax = x0 + i * cell + gap / 2;
-      const az = z0 + j * cellZ + gap / 2;
-      const [bx, bz] = [ax + cell - gap, az + cellZ - gap];
-      // Each house a little different: depth, storeys, colours.
-      const shrink = (cellZ - gap) * 0.15 * hash01(k, 7);
-      const top = Math.max(1, floors - (hash01(k, 3) < 0.25 ? 1 : 0)) * STOREY_M;
-      const wall = pick(HOUSE_WALL, hash01(k, 1));
-      const roof = pick(HOUSE_ROOF, hash01(k, 2));
-      parts.house.walls(ax, az + shrink, bx, bz, 0, top, wall, BAY.house, STOREY_M);
-      gable(parts.plain, ax, az + shrink, bx, bz, top, wall, roof, hash01(k, 4) < 0.5);
-    }
-  }
-}
-
-/** An apartment block: balconied windows, a flat roof and roof plant. */
-function apartments(
-  parts: Record<Facade, MeshBuilder>,
-  x0: number,
-  z0: number,
-  x1: number,
-  z1: number,
-  floors: number,
-  shopsBelow: boolean,
-  t: number,
-) {
-  const wall = pick(FLAT_WALL, hash01(t, 1));
-  const base = shopsBelow ? shopFront(parts, x0, z0, x1, z1, t) : 0;
-  const top = base + (floors - (shopsBelow ? 1 : 0)) * STOREY_M;
-  parts.flat.walls(x0, z0, x1, z1, base, top, wall, BAY.flat, STOREY_M);
-  parts.plain.top(x0, z0, x1, z1, top, flatRoof(t));
-  // A low parapet so the roof reads as a roof.
-  parts.plain.walls(x0, z0, x1, z1, top, top + 0.8, wall.clone().multiplyScalar(0.9));
-  roofUnits(parts.plain, (x0 + x1) / 2, (z0 + z1) / 2, x1 - x0, top, hash01(t, 2));
-}
-
-/** A shop or shopping hall: tall glass ground floor, awnings, flat roof. */
-function shop(parts: Record<Facade, MeshBuilder>, x0: number, z0: number, x1: number, z1: number, floors: number, t: number) {
-  const top = shopFront(parts, x0, z0, x1, z1, t);
-  let roof = top;
-  if (floors > 1) {
-    roof = top + (floors - 1) * STOREY_M;
-    parts.flat.walls(x0, z0, x1, z1, top, roof, pick(SHOP_WALL, hash01(t, 3)), BAY.flat, STOREY_M);
-  }
-  parts.plain.top(x0, z0, x1, z1, roof, flatRoof(t));
-  parts.plain.walls(x0, z0, x1, z1, roof, roof + 1, pick(SHOP_WALL, hash01(t, 3)));
-  roofUnits(parts.plain, (x0 + x1) / 2, (z0 + z1) / 2, x1 - x0, roof, hash01(t, 2));
 }
 
 /**
- * A ground floor of shop windows with an awning above them on every side.
- * Returns the height of its top.
+ * A townhouse filling the lot's width, with a pitched roof whose ridge runs
+ * along the street. Wide lots get two or three houses side by side.
  */
-function shopFront(parts: Record<Facade, MeshBuilder>, x0: number, z0: number, x1: number, z1: number, t: number): number {
+function townhouse(parts: Parts, f: Frame, w: number, d: number, floors: number, t: number) {
+  const n = Math.max(1, Math.round(w / 8));
+  const hw = w / n;
+  for (let i = 0; i < n; i++) {
+    const k = hash01(t * 1000, i);
+    const u0 = i * hw;
+    const u1 = u0 + hw;
+    const top = Math.max(1, floors - (hash01(k, 3) < 0.2 ? 1 : 0)) * STOREY_M;
+    const wall = pick(HOUSE_WALL, hash01(k, 1));
+    const roof = pick(HOUSE_ROOF, hash01(k, 2));
+    const hd = Math.min(d, 12);
+    f.walls(parts.house, u0, 0, u1, hd, 0, top, wall, BAY.house, STOREY_M);
+    const ridge = top + Math.min(hd * 0.35, 4.5);
+    const o = 0.3;
+    // Front and back roof slopes, and the gable ends.
+    f.face(parts.plain, [[u0, -o, top], [u1, -o, top], [u1, hd / 2, ridge], [u0, hd / 2, ridge]], roof, [0, -1, 1]);
+    f.face(parts.plain, [[u0, hd + o, top], [u1, hd + o, top], [u1, hd / 2, ridge], [u0, hd / 2, ridge]], roof, [0, 1, 1]);
+    f.face(parts.plain, [[u0, 0, top], [u0, hd, top], [u0, hd / 2, ridge]], wall, [-1, 0, 0]);
+    f.face(parts.plain, [[u1, 0, top], [u1, hd, top], [u1, hd / 2, ridge]], wall, [1, 0, 0]);
+    // A chimney on some.
+    if (hash01(k, 5) < 0.4) f.box(parts.plain, u1 - 1.6, hd * 0.3, u1 - 0.8, hd * 0.3 + 0.8, top, ridge + 1, CHIMNEY);
+  }
+}
+
+/** A block of flats: balconied windows, a flat roof and roof plant. */
+function flats(parts: Parts, f: Frame, w: number, d: number, floors: number, shopsBelow: boolean, t: number) {
+  const wall = pick(FLAT_WALL, hash01(t, 1));
+  const base = shopsBelow ? shopFront(parts, f, w, d, t, wall) : 0;
+  const top = base + (floors - (shopsBelow ? 1 : 0)) * STOREY_M;
+  f.walls(parts.flat, 0, 0, w, d, base, top, wall, BAY.flat, STOREY_M);
+  f.top(parts.plain, 0, 0, w, d, top, flatRoof(t));
+  // A cornice so the roofline reads.
+  f.walls(parts.plain, -0.2, -0.3, w + 0.2, d, top, top + 0.6, wall.clone().multiplyScalar(0.85));
+  roofUnits(parts.plain, f, w, d, top + 0.6, hash01(t, 2));
+}
+
+/** A shop or shopping hall: tall glass front, awning, flat roof. */
+function shop(parts: Parts, f: Frame, w: number, d: number, floors: number, t: number) {
+  const wall = pick(SHOP_WALL, hash01(t, 3));
+  let roof = shopFront(parts, f, w, d, t, wall);
+  if (floors > 1) {
+    const top = roof + (floors - 1) * STOREY_M;
+    f.walls(parts.flat, 0, 0, w, d, roof, top, wall, BAY.flat, STOREY_M);
+    roof = top;
+  }
+  f.top(parts.plain, 0, 0, w, d, roof, flatRoof(t));
+  f.walls(parts.plain, 0, 0, w, d, roof, roof + 1, wall);
+  roofUnits(parts.plain, f, w, d, roof, hash01(t, 2));
+}
+
+/**
+ * A ground floor with shop windows along the street, plain walls behind,
+ * and an awning over the pavement. Returns the height of its top.
+ */
+function shopFront(parts: Parts, f: Frame, w: number, d: number, t: number, wall: THREE.Color): number {
   const top = SHOP_STOREY_M;
-  parts.shop.walls(x0, z0, x1, z1, 0, top, pick(SHOP_WALL, hash01(t, 5)), BAY.shop, SHOP_STOREY_M);
+  f.walls(parts.flat, 0, 0, w, d, 0, top, wall, BAY.flat, SHOP_STOREY_M, parts.shop, pick(SHOP_WALL, hash01(t, 5)));
   const awning = pick(AWNING, hash01(t, 6));
-  const [y1, y0, out] = [3.3, 2.7, 1.6];
-  const p = parts.plain;
-  // One sloping awning per side, from the wall down and out.
-  p.face([[x0, y1, z1], [x0, y0, z1 + out], [x1, y0, z1 + out], [x1, y1, z1]], awning, [0, 1, 1]);
-  p.face([[x1, y1, z1], [x1 + out, y0, z1], [x1 + out, y0, z0], [x1, y1, z0]], awning, [1, 1, 0]);
-  p.face([[x1, y1, z0], [x1, y0, z0 - out], [x0, y0, z0 - out], [x0, y1, z0]], awning, [0, 1, -1]);
-  p.face([[x0, y1, z0], [x0 - out, y0, z0], [x0 - out, y0, z1], [x0, y1, z1]], awning, [-1, 1, 0]);
+  const inset = Math.min(0.6, w * 0.05);
+  f.face(parts.plain, [[inset, 0, 3.3], [w - inset, 0, 3.3], [w - inset, -1.6, 2.7], [inset, -1.6, 2.7]], awning, [0, -1, 1]);
   return top;
 }
 
 /** A workshop or warehouse: a tall shed with a sawtooth roof and glazing. */
-function workshop(parts: Record<Facade, MeshBuilder>, x0: number, z0: number, x1: number, z1: number, floors: number, t: number) {
+function workshop(parts: Parts, f: Frame, w: number, d: number, floors: number, t: number) {
   const wall = pick(SHED_WALL, hash01(t, 1));
   const eave = Math.max(6, floors * 4);
-  parts.shed.walls(x0, z0, x1, z1, 0, eave, wall, BAY.shed, eave);
-  // Teeth run along x: each rises from z to z + w with a glazed back.
-  const teeth = Math.max(2, Math.round((z1 - z0) / 9));
-  const w = (z1 - z0) / teeth;
-  const rise = 3.5;
-  const p = parts.plain;
-  for (let k = 0; k < teeth; k++) {
-    const [za, zb] = [z0 + k * w, z0 + (k + 1) * w];
-    // Sloped roof facing +z and up, rising toward za.
-    p.face([[x0, eave + rise, za], [x0, eave, zb], [x1, eave, zb], [x1, eave + rise, za]], SHED_ROOF, [0, 1, 0]);
-    // Glazed upright facing -z at za.
-    p.face([[x1, eave, za], [x0, eave, za], [x0, eave + rise, za], [x1, eave + rise, za]], GLAZING, [0, 0, -1]);
-    // Triangular ends.
-    p.face([[x0, eave, za], [x0, eave, zb], [x0, eave + rise, za]], wall, [-1, 0, 0]);
-    p.face([[x1, eave, zb], [x1, eave, za], [x1, eave + rise, za]], wall, [1, 0, 0]);
+  f.walls(parts.shed, 0, 0, w, d, 0, eave, wall, BAY.shed, eave);
+  // Teeth run along the street; each rises toward the street with glazing
+  // on its steep side.
+  const teeth = Math.max(1, Math.round(d / 8));
+  const step = d / teeth;
+  const rise = 3;
+  for (let i = 0; i < teeth; i++) {
+    const [va, vb] = [i * step, (i + 1) * step];
+    f.face(parts.plain, [[0, va, eave + rise], [w, va, eave + rise], [w, vb, eave], [0, vb, eave]], SHED_ROOF, [0, 1, 1]);
+    f.face(parts.plain, [[0, va, eave], [w, va, eave], [w, va, eave + rise], [0, va, eave + rise]], GLAZING, [0, -1, 0]);
+    f.face(parts.plain, [[0, va, eave], [0, vb, eave], [0, va, eave + rise]], wall, [-1, 0, 0]);
+    f.face(parts.plain, [[w, va, eave], [w, vb, eave], [w, va, eave + rise]], wall, [1, 0, 0]);
   }
-  // A chimney on some sheds.
-  if (hash01(t, 9) < 0.5) {
-    const [cx, cz] = [x1 - 4, z0 + 4];
-    p.box(cx - 0.8, cz - 0.8, cx + 0.8, cz + 0.8, 0, eave + rise + 8, new THREE.Color(0x8c6a58));
-  }
+  if (hash01(t, 9) < 0.3) f.box(parts.plain, w - 3, d - 3, w - 1.6, d - 1.6, 0, eave + rise + 6, CHIMNEY);
 }
 
-/** A civic building: stone walls and a green copper hipped roof. */
-function civic(parts: Record<Facade, MeshBuilder>, x0: number, z0: number, x1: number, z1: number, floors: number) {
-  const top = floors * STOREY_M * 1.3;
-  parts.flat.walls(x0, z0, x1, z1, 0, top, CIVIC_WALL, BAY.flat, STOREY_M * 1.3);
-  const [cx, cz] = [(x0 + x1) / 2, (z0 + z1) / 2];
-  const apex: [number, number, number] = [cx, top + (x1 - x0) * 0.3, cz];
-  const p = parts.plain;
-  p.face([[x0, top, z1], [x1, top, z1], apex], COPPER, [0, 1, 1]);
-  p.face([[x1, top, z1], [x1, top, z0], apex], COPPER, [1, 1, 0]);
-  p.face([[x1, top, z0], [x0, top, z0], apex], COPPER, [0, 1, -1]);
-  p.face([[x0, top, z0], [x0, top, z1], apex], COPPER, [-1, 1, 0]);
-}
-
-/**
- * A pitched roof over a rectangle, ridge along its longer side (or the
- * other when `turn`), with gable ends in the wall colour.
- */
-function gable(
-  b: MeshBuilder,
-  x0: number,
-  z0: number,
-  x1: number,
-  z1: number,
-  y: number,
-  wall: THREE.Color,
-  roof: THREE.Color,
-  turn: boolean,
-) {
-  const o = 0.4; // eaves overhang
-  const alongX = x1 - x0 >= z1 - z0 ? !turn : turn;
-  if (alongX) {
-    const zm = (z0 + z1) / 2;
-    const ridge = y + (z1 - z0) * 0.4;
-    b.face([[x0 - o, y, z1 + o], [x1 + o, y, z1 + o], [x1 + o, ridge, zm], [x0 - o, ridge, zm]], roof, [0, 1, 1]);
-    b.face([[x1 + o, y, z0 - o], [x0 - o, y, z0 - o], [x0 - o, ridge, zm], [x1 + o, ridge, zm]], roof, [0, 1, -1]);
-    b.face([[x1, y, z1], [x1, y, z0], [x1, ridge, zm]], wall, [1, 0, 0]);
-    b.face([[x0, y, z0], [x0, y, z1], [x0, ridge, zm]], wall, [-1, 0, 0]);
-  } else {
-    const xm = (x0 + x1) / 2;
-    const ridge = y + (x1 - x0) * 0.4;
-    b.face([[x1 + o, y, z1 + o], [x1 + o, y, z0 - o], [xm, ridge, z0 - o], [xm, ridge, z1 + o]], roof, [1, 1, 0]);
-    b.face([[x0 - o, y, z0 - o], [x0 - o, y, z1 + o], [xm, ridge, z1 + o], [xm, ridge, z0 - o]], roof, [-1, 1, 0]);
-    b.face([[x0, y, z1], [x1, y, z1], [xm, ridge, z1]], wall, [0, 0, 1]);
-    b.face([[x1, y, z0], [x0, y, z0], [xm, ridge, z0]], wall, [0, 0, -1]);
-  }
+/** A civic building: tall stone storeys and a green copper hipped roof. */
+function civic(parts: Parts, f: Frame, w: number, d: number, floors: number) {
+  const storey = STOREY_M * 1.3;
+  const top = floors * storey;
+  f.walls(parts.flat, 0, 0, w, d, 0, top, CIVIC_WALL, BAY.flat, storey);
+  const h = Math.min(w, d) * 0.35;
+  const inset = Math.min(w, d) / 2;
+  const ridge: [number, number][] = [[Math.min(inset, w / 2), d / 2], [Math.max(w - inset, w / 2), d / 2]];
+  const [ra, rb] = ridge;
+  f.face(parts.plain, [[0, 0, top], [w, 0, top], [rb[0], rb[1], top + h], [ra[0], ra[1], top + h]], COPPER, [0, -1, 1]);
+  f.face(parts.plain, [[w, d, top], [0, d, top], [ra[0], ra[1], top + h], [rb[0], rb[1], top + h]], COPPER, [0, 1, 1]);
+  f.face(parts.plain, [[0, d, top], [0, 0, top], [ra[0], ra[1], top + h]], COPPER, [-1, 0, 1]);
+  f.face(parts.plain, [[w, 0, top], [w, d, top], [rb[0], rb[1], top + h]], COPPER, [1, 0, 1]);
 }
 
 /** A flat roof's colour, varied per building. */
@@ -279,13 +293,13 @@ function flatRoof(t: number): THREE.Color {
 }
 
 /** A few plant boxes on a flat roof. */
-function roofUnits(b: MeshBuilder, cx: number, cz: number, side: number, y: number, t: number) {
-  const n = 1 + Math.floor(t * 3);
+function roofUnits(b: MeshBuilder, f: Frame, w: number, d: number, y: number, t: number) {
+  const n = Math.floor(t * 3);
   for (let k = 0; k < n; k++) {
-    const s = 2 + 3 * hash01(t, k, 1);
-    const x = cx + (hash01(t, k, 2) - 0.5) * (side - 2 * s - 4);
-    const z = cz + (hash01(t, k, 3) - 0.5) * (side - 2 * s - 4);
-    b.box(x - s, z - s, x + s, z + s, y, y + 1.5 + hash01(t, k, 4), ROOF_UNIT);
+    const s = Math.min(1 + 2 * hash01(t, k, 1), w / 4, d / 4);
+    const u = s + 1 + hash01(t, k, 2) * Math.max(0, w - 2 * s - 2);
+    const v = s + 1 + hash01(t, k, 3) * Math.max(0, d - 2 * s - 2);
+    f.box(b, u - s, v - s, u + s, v + s, y, y + 1.2 + hash01(t, k, 4), ROOF_UNIT);
   }
 }
 

@@ -188,12 +188,23 @@ impl City {
     /// Today's budget from the current buildings, land, trips and service.
     pub fn budget(&self) -> DailyBudget {
         let n = self.network.node_count();
-        let built: Vec<bool> = {
-            let mut v = vec![false; n];
-            for b in &self.land.buildings {
-                v[self.land.parcels[b.parcel as usize].node as usize] = true;
+        // Streets with a building facing them; parcels without a street
+        // layout count every street at their node.
+        let mut built_node = vec![false; n];
+        let mut built_street = std::collections::BTreeSet::new();
+        for b in &self.land.buildings {
+            let p = &self.land.parcels[b.parcel as usize];
+            let [a, c] = p.street;
+            if a == c {
+                built_node[p.node as usize] = true;
+            } else {
+                built_street.insert((a.min(c), a.max(c)));
             }
-            v
+        }
+        let serves = |u: u32, v: u32| {
+            built_node[u as usize]
+                || built_node[v as usize]
+                || built_street.contains(&(u.min(v), u.max(v)))
         };
         let building_value: f64 = self
             .land
@@ -217,13 +228,11 @@ impl City {
         } else {
             0.0
         };
-        // Roads the city must maintain: those serving built-up blocks.
+        // Roads the city must maintain: those buildings face.
         let mut lane_km = 0.0;
         for u in 0..n as u32 {
             for e in self.network.out_edges(u) {
-                if !e.modes.contains(lc_network::Modes::CAR)
-                    || !(built[u as usize] || built[e.to as usize])
-                {
+                if !e.modes.contains(lc_network::Modes::CAR) || !serves(u, e.to) {
                     continue;
                 }
                 let kmh = e.length_m as f64 / (e.car_ms.max(1) as f64 / 1000.0) * 3.6;
@@ -475,6 +484,20 @@ impl City {
             seen.push((n / 2) as u32);
         }
         seen.into_iter().map(|s| (s, 1.0)).collect()
+    }
+
+    /// Lays the land out as lots along every street with frontage (see
+    /// [`lc_land::lots`]): narrow lots facing the street right behind the
+    /// sidewalk, so buildings can stand side by side. Buildings whose lot is
+    /// unchanged stay; buildings on lots that changed are demolished.
+    /// Returns how many were demolished.
+    pub fn lay_out_lots(&mut self) -> usize {
+        let lots = lc_land::frontage_lots(
+            self.network.positions(),
+            &street_sides(&self.network),
+            lc_land::LotParams::default(),
+        );
+        self.land.relayout(&lots)
     }
 
     /// One development round: developers consider `share` of all parcels
@@ -758,6 +781,26 @@ impl City {
     pub fn day(&self) -> u64 {
         self.now / MS_PER_DAY
     }
+}
+
+/// Every street once (from the lower node id), with its setback and
+/// whether buildings may face it, for laying out lots.
+pub fn street_sides(g: &Graph) -> Vec<lc_land::StreetSide> {
+    let mut out = Vec::new();
+    for a in 0..g.node_count() as u32 {
+        for e in g.out_edges(a) {
+            let kind = StreetKind::of_edge(e);
+            if a < e.to && kind != StreetKind::Removed {
+                out.push(lc_land::StreetSide {
+                    a,
+                    b: e.to,
+                    setback_m: kind.setback_m(),
+                    frontage: kind.has_frontage(),
+                });
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

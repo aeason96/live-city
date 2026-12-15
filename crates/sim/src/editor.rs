@@ -22,8 +22,6 @@ pub struct LineSpec {
     pub headway_min: u32,
 }
 
-/// Parcel area for each block face a new node opens up, m².
-const PARCEL_M2: f32 = 2_500.0;
 /// Dwell at every stop, ms.
 const DWELL_MS: u64 = 20_000;
 /// Service hours: first and last departure from each end.
@@ -144,16 +142,15 @@ impl City {
         }
     }
 
-    /// Rebuilds the network from the street map, gives every new node a
-    /// parcel, and rebuilds the timetable.
+    /// Rebuilds the network from the street map, lays out lots along the
+    /// streets, and rebuilds the timetable.
     fn rebuild_network(&mut self) {
         if let Some(map) = &self.street_map {
             self.network = map.to_graph();
         }
-        let n = self.network.node_count();
-        for node in self.land.parcels.len()..n {
-            self.land.add_parcel(node as NodeId, PARCEL_M2);
-        }
+        // The blocks changed: lots along the changed streets are laid out
+        // anew, and buildings on lots that are gone are demolished.
+        self.lay_out_lots();
         // Edge order changed: per-edge state no longer lines up.
         self.car_weights.clear();
         self.last_day = None;
@@ -238,7 +235,15 @@ mod tests {
         assert_eq!(path.len(), 6);
         assert_eq!(city.network.node_count(), 6);
         assert_eq!(city.network.edge_count(), 10);
-        assert_eq!(city.land.parcels.len(), 6);
+        // Both sides of the avenue are lined with lots about 14 m wide (7 to
+        // each 100 m stretch), starting behind its 10.5 m setback.
+        let lots = &city.land.parcels;
+        assert_eq!(lots.len(), 2 * 5 * 7);
+        for p in lots {
+            let y = p.front[0][1];
+            assert!((y.abs() - 10.5).abs() < 1e-3 && p.depth_m == 28.0);
+            assert!(path.contains(&p.node));
+        }
         assert_eq!(city.network.positions()[path[5] as usize], [500.0, 0.0]);
     }
 

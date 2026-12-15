@@ -60,6 +60,10 @@ pub struct Market {
     /// here: it is owed whether or not anything is built, so it does not
     /// change which project pays best.
     pub building_tax_rate: f32,
+    /// Extra cost, as a share of construction cost, of building where
+    /// neither neighbouring lot on the street is built: new service
+    /// connections, no shared walls, and the risk of being first.
+    pub pioneer_cost_share: f32,
 }
 
 impl Default for Market {
@@ -73,6 +77,7 @@ impl Default for Market {
             cap_rate: 0.05,
             required_margin: 0.15,
             building_tax_rate: 0.0,
+            pioneer_cost_share: 0.05,
         }
     }
 }
@@ -275,6 +280,37 @@ pub fn price(
     best
 }
 
+/// Adds the pioneer cost to a proposal on a lot with no built neighbour.
+/// Parcels without a street layout have no neighbours and pay nothing.
+fn pioneer(mut prop: Proposal, land: &Land, p: usize, market: &Market) -> Proposal {
+    let [a, b] = land.neighbours[p];
+    let built = |n: Option<u32>| n.is_some_and(|n| land.occupant[n as usize].is_some());
+    if (a.is_some() || b.is_some()) && !built(a) && !built(b) {
+        prop.cost *= 1.0 + market.pioneer_cost_share;
+    }
+    prop
+}
+
+/// The most profitable project the rules allow on a parcel of `area` m².
+pub fn best_proposal(
+    area: f32,
+    rent: &[f32; 5],
+    rules: &BuildRules,
+    market: &Market,
+) -> Option<Proposal> {
+    let mut best: Option<Proposal> = None;
+    for t in &TEMPLATES {
+        for floors in 1..=rules.max_floors {
+            if let Some(prop) = price(t, floors, area, rent, rules, market) {
+                if best.is_none_or(|b| prop.value - prop.cost > b.value - b.cost) {
+                    best = Some(prop);
+                }
+            }
+        }
+    }
+    best
+}
+
 /// Summary of one development round.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RoundReport {
@@ -283,9 +319,10 @@ pub struct RoundReport {
     pub added_m2: [f32; 5],
 }
 
-/// Runs one development round: developers consider `share` of parcels in
-/// random order and build where profitable. Supply is updated as they go,
-/// so the market tightens and loosens within a round.
+/// Runs one development round: developers look at a random `share` of
+/// parcels plus every empty lot next to a building, take them best site
+/// first, and build where profitable. Supply is updated as they go, so the
+/// market tightens within a round and the weaker sites are left for later.
 pub fn develop(
     land: &mut Land,
     loc: &Location,
@@ -308,27 +345,65 @@ pub fn develop(
         order.swap(i, j);
     }
     let take = ((order.len() as f64) * share).ceil() as usize;
+    order.truncate(take);
+    // Developers also look at every empty lot next door to a building:
+    // streets fill in lot by lot, the way towns grow along their streets.
+    let mut seen = vec![false; land.parcels.len()];
+    for &p in &order {
+        seen[p] = true;
+    }
+    let mut frontier: Vec<usize> = land
+        .buildings
+        .iter()
+        .flat_map(|b| land.neighbours[b.parcel as usize])
+        .flatten()
+        .map(|p| p as usize)
+        .filter(|&p| land.occupant[p].is_none())
+        .collect();
+    frontier.sort_unstable();
+    for p in frontier {
+        if !seen[p] {
+            seen[p] = true;
+            order.push(p);
+        }
+    }
+    // The best sites go first: developers bid for the land that pays most,
+    // so growth fills the most accessible streets lot by lot instead of
+    // scattering. Ranked by profit per m² of land at today's rents; ties
+    // keep the random order.
+    let scarce = scarcity(market, &supply);
+    let mut ranked: Vec<(f32, usize)> = order
+        .iter()
+        .map(|&p| {
+            let base = location_rent(loc, land.parcels[p].node as usize);
+            let mut rent = [0.0; 5];
+            for u in 0..5 {
+                rent[u] = base[u] * scarce[u];
+            }
+            let area = land.parcels[p].area_m2;
+            let best =
+                best_proposal(area, &rent, rules, market).map(|b| pioneer(b, land, p, market));
+            let score = best.map_or(f32::MIN, |b| (b.value - b.cost) / area.max(1.0));
+            (score, p)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut report = RoundReport::default();
-    for &p in order.iter().take(take) {
+    for &(_, p) in &ranked {
         report.considered += 1;
         let scarce = scarcity(market, &supply);
-        let base = location_rent(loc, p);
+        // Location is measured at the node the parcel's front door opens onto.
+        let base = location_rent(loc, land.parcels[p].node as usize);
         let mut rent = [0.0; 5];
         for u in 0..5 {
             rent[u] = base[u] * scarce[u];
         }
         let area = land.parcels[p].area_m2;
-        let mut best: Option<Proposal> = None;
-        for t in &TEMPLATES {
-            for floors in 1..=rules.max_floors {
-                if let Some(prop) = price(t, floors, area, &rent, rules, market) {
-                    if best.is_none_or(|b| prop.value - prop.cost > b.value - b.cost) {
-                        best = Some(prop);
-                    }
-                }
-            }
-        }
-        let Some(mut prop) = best else { continue };
+        let Some(mut prop) =
+            best_proposal(area, &rent, rules, market).map(|b| pioneer(b, land, p, market))
+        else {
+            continue;
+        };
         if prop.margin() < market.required_margin {
             continue;
         }

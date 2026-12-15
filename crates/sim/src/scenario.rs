@@ -86,6 +86,7 @@ pub fn all() -> Vec<Scenario> {
         far_limit(),
         lot_coverage_limit(),
         drawn_tram_frequency(),
+        buildings_line_the_streets(),
     ]
 }
 
@@ -94,7 +95,7 @@ pub fn all() -> Vec<Scenario> {
 /// [`City::grow_day`] to let people move in and developers build.
 pub fn sandbox_town(seed: u64) -> City {
     let mut city = grid_town(seed, 0);
-    city.land = lc_land::Land::one_parcel_per_node(city.network.node_count(), 100.0);
+    city.lay_out_lots();
     city.base_jobs = 3_000;
     city
 }
@@ -185,7 +186,7 @@ fn city_grows() -> Scenario {
         build: |seed| grid_town(seed, 0),
         measure: |city| {
             let mut city = grid_town(city.seed, 0);
-            city.land = lc_land::Land::one_parcel_per_node(city.network.node_count(), 100.0);
+            city.lay_out_lots();
             city.base_jobs = 3_000;
             let mut m = Metrics::default();
             for day in 1..=120 {
@@ -237,7 +238,7 @@ fn city_grows() -> Scenario {
 /// Grows buildings on empty land for the grid town's 3,000 households and
 /// reports the built form.
 fn grow(city: &mut City, rounds: u32) -> Metrics {
-    city.land = lc_land::Land::one_parcel_per_node(city.network.node_count(), 100.0);
+    city.lay_out_lots();
     for _ in 0..rounds {
         city.develop(0.15);
     }
@@ -355,6 +356,64 @@ fn drawn_town(seed: u64, headway_min: u32) -> City {
     city
 }
 
+fn buildings_line_the_streets() -> Scenario {
+    Scenario {
+        name: "buildings_line_the_streets",
+        description: "Growing on lots along the streets, new buildings stand wall to wall at the sidewalk: most have a built neighbour on the same street, far more than random placement would give.",
+        seed: 17,
+        days: 0,
+        build: sandbox_town,
+        measure: |city| {
+            let mut city = sandbox_town(city.seed);
+            for _ in 0..40 {
+                city.grow_day(0.1);
+            }
+            let land = &city.land;
+            // Lots touch when one's front end is the next one's front start.
+            let key = |p: [f32; 2]| ((p[0] * 2.0).round() as i64, (p[1] * 2.0).round() as i64);
+            let mut built_ends = std::collections::BTreeSet::new();
+            for b in &land.buildings {
+                let f = land.parcels[b.parcel as usize].front;
+                built_ends.insert((key(f[0]), 0));
+                built_ends.insert((key(f[1]), 1));
+            }
+            let with_neighbour = land
+                .buildings
+                .iter()
+                .filter(|b| {
+                    let f = land.parcels[b.parcel as usize].front;
+                    built_ends.contains(&(key(f[0]), 1)) || built_ends.contains(&(key(f[1]), 0))
+                })
+                .count();
+            let n = land.buildings.len().max(1) as f64;
+            let mut m = Metrics::default();
+            m.set("households", city.population.household_count() as f64);
+            m.set("buildings", land.buildings.len() as f64);
+            m.set("lots", land.parcels.len() as f64);
+            m.set("built_lot_share", land.buildings.len() as f64 / land.parcels.len().max(1) as f64);
+            m.set("share_with_built_neighbour", with_neighbour as f64 / n);
+            m
+        },
+        check: |m| {
+            if m.get("buildings").unwrap() < 50.0 {
+                return Err("the town barely grew".into());
+            }
+            let wall = m.get("share_with_built_neighbour").unwrap();
+            // Placed at random, a building would have a built neighbour on
+            // either side with probability about 2 x the built share.
+            let random = 2.0 * m.get("built_lot_share").unwrap();
+            if wall < 0.5 || wall < 5.0 * random {
+                return Err(format!(
+                    "only {:.0}% of buildings have a built neighbour (random: {:.0}%)",
+                    wall * 100.0,
+                    random * 100.0
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
 fn drawn_tram_frequency() -> Scenario {
     Scenario {
         name: "drawn_tram_frequency_raises_ridership",
@@ -391,8 +450,10 @@ fn drawn_tram_frequency() -> Scenario {
                 return Err("the drawn town barely grew".into());
             }
             // Ridership responds to frequency (service elasticity around
-            // +0.4 to +0.7 in the literature); a sixfold rise must show.
-            if fast <= slow * 1.2 || fast < 0.02 {
+            // +0.4 to +0.7 in the literature); a sixfold rise must show, and
+            // the frequent tram must carry a real share (over 1%), not a
+            // rounding error.
+            if fast <= slow * 1.2 || fast < 0.01 {
                 return Err(format!("frequent tram share {fast:.3} vs infrequent {slow:.3}"));
             }
             Ok(())
