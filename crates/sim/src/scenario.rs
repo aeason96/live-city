@@ -90,6 +90,7 @@ pub fn all() -> Vec<Scenario> {
         buildings_line_the_streets(),
         tram_raises_nearby_rents(),
         car_dependence_builds_parking(),
+        cars_thin_out_near_trams(),
     ]
 }
 
@@ -898,6 +899,69 @@ fn car_dependence_builds_parking() -> Scenario {
     }
 }
 
+fn cars_thin_out_near_trams() -> Scenario {
+    Scenario {
+        name: "households_near_trams_own_fewer_cars",
+        description: "The sandbox town grown for 60 days: households living within 300 m of a tram stop own fewer cars than those more than 800 m from one, because the tram reaches jobs a car would otherwise be needed for.",
+        seed: 5,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = sandbox_town(city.seed);
+            for _ in 0..60 {
+                c.grow_day(0.1);
+            }
+            let pos = c.network.positions();
+            let dist_to = |n: u32, stops: &[u32]| {
+                stops
+                    .iter()
+                    .map(|&s| {
+                        let (a, b) = (pos[n as usize], pos[s as usize]);
+                        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+                    })
+                    .fold(f32::MAX, f32::min)
+            };
+            let tram_stops: Vec<u32> = c
+                .timetable
+                .routes
+                .iter()
+                .filter(|r| r.vehicle == Vehicle::Tram)
+                .flat_map(|r| r.stops.iter().map(|&s| c.timetable.stops[s as usize].node))
+                .collect();
+            let (mut near, mut far) = ((0.0, 0.0), (0.0, 0.0));
+            for h in 0..c.population.household_count() {
+                let home = c.population.hh_home[h];
+                let cars = c.population.hh_cars[h] as f64;
+                if dist_to(home, &tram_stops) <= 300.0 {
+                    near = (near.0 + cars, near.1 + 1.0);
+                } else if dist_to(home, &tram_stops) > 800.0 {
+                    far = (far.0 + cars, far.1 + 1.0);
+                }
+            }
+            let mut m = Metrics::default();
+            m.set("cars_per_household_near_trams", near.0 / f64::max(near.1, 1.0));
+            m.set("cars_per_household_far_from_trams", far.0 / f64::max(far.1, 1.0));
+            m.set("households_near_trams", near.1);
+            m.set("households_far_from_trams", far.1);
+            m
+        },
+        check: |m| {
+            let near = m.get("cars_per_household_near_trams").unwrap();
+            let far = m.get("cars_per_household_far_from_trams").unwrap();
+            if m.get("households_near_trams").unwrap() < 100.0 || m.get("households_far_from_trams").unwrap() < 100.0 {
+                return Err("too few households near trams or far from them to compare".into());
+            }
+            // Studies find car ownership a third or more lower near good
+            // rail and tram service than in car-dependent areas of the same
+            // city, income for income.
+            if near > 0.85 * far {
+                return Err(format!("{near:.2} cars per household near trams vs {far:.2} far from them"));
+            }
+            Ok(())
+        },
+    }
+}
+
 fn traffic_days(city: &mut City, days: u32, m: &mut Metrics) {
     for d in 1..=days {
         let stats = city.run_traffic_day().clone();
@@ -1033,6 +1097,7 @@ pub fn big_city(seed: u64, households: u32) -> City {
             .filter(|&&n| n % 997 == 0)
             .map(|&n| (n, 1.0))
             .collect(),
+        car_need: Vec::new(),
     };
     city.population = lc_agents::generate(&spec, seed);
     city.opportunities = Opportunities {
@@ -1101,6 +1166,7 @@ fn grid_town(seed: u64, households: u32) -> City {
             (node(10, 30), 1.0),
             (node(30, 10), 1.0),
         ],
+        car_need: Vec::new(),
     };
     city.population = lc_agents::generate(&spec, seed);
     city.opportunities = Opportunities {
@@ -1221,6 +1287,7 @@ fn river_town(seed: u64, households: u32) -> City {
             (5 * GRID + 30, 1.0),
             (30 * GRID + 20, 1.0),
         ],
+        car_need: Vec::new(),
     };
     city.population = lc_agents::generate(&spec, seed);
     close_to_cars(&mut city, |a, b| {
@@ -1377,6 +1444,7 @@ fn daily_plans() -> Scenario {
                     })
                     .collect(),
                 schools: vec![(5 * 30 + 5, 1.0), (24 * 30 + 24, 1.0), (15 * 30 + 15, 1.0)],
+                car_need: Vec::new(),
             };
             city.population = lc_agents::generate(&spec, seed);
             city
