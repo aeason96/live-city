@@ -9,6 +9,9 @@ import { Roads } from "./roads";
 import { Land, StreetLevels, type TerrainData } from "./terrain";
 import { Fleet } from "./vehicles";
 
+/** Most device pixels drawn per CSS pixel. */
+const MAX_PIXEL_RATIO = 2;
+
 /** Converts simulation metres (x east, y north) to scene coordinates. */
 function toScene(x: number, y: number, centre: THREE.Vector2): [number, number] {
   return [x - centre.x, -(y - centre.y)];
@@ -38,8 +41,10 @@ export class CityScene {
   private fleet = new Fleet(20000, 400);
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
-    this.renderer.setPixelRatio(window.devicePixelRatio);
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    // Phones report up to 3 device pixels per CSS pixel; past 2 the extra
+    // detail is hard to see but the pixels to shade more than double.
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     // Buildings under construction are cut off at the height built so far.
@@ -77,10 +82,23 @@ export class CityScene {
 
     window.addEventListener("resize", () => this.resize());
     this.resize();
+    canvas.addEventListener("webglcontextrestored", () => this.invalidate());
+    // Draws only when something changed: the camera moved (or is still
+    // gliding to a stop), or the city did. A paused city that is not being
+    // looked around costs nothing.
     this.renderer.setAnimationLoop(() => {
-      this.controls.update();
+      const moved = this.controls.update();
+      if (!moved && !this.dirty) return;
+      this.dirty = false;
       this.renderer.render(this.scene, this.camera);
     });
+  }
+
+  private dirty = true;
+
+  /** Asks for the scene to be drawn again on the next frame. */
+  invalidate() {
+    this.dirty = true;
   }
 
   /**
@@ -88,6 +106,7 @@ export class CityScene {
    * also pans while just looking, and is free for clicks while building.
    */
   setBuilding(building: boolean) {
+    this.invalidate();
     this.controls.mouseButtons = {
       LEFT: building ? null : THREE.MOUSE.PAN,
       MIDDLE: THREE.MOUSE.ROTATE,
@@ -107,6 +126,7 @@ export class CityScene {
    * further. Speed scales with height so it feels the same at any zoom.
    */
   nudge(dt: number, forward: number, right: number, turn: number, zoom: number) {
+    this.invalidate();
     const cam = this.camera.position;
     const target = this.controls.target;
     const offset = cam.clone().sub(target);
@@ -133,6 +153,7 @@ export class CityScene {
   }
 
   resize() {
+    this.invalidate();
     const { innerWidth: w, innerHeight: h } = window;
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
@@ -144,6 +165,7 @@ export class CityScene {
    * (hills and water) or flat land.
    */
   setWorld(size: number, terrain?: TerrainData) {
+    this.invalidate();
     this.centre.set(size / 2, size / 2);
     if (this.land) {
       this.scene.remove(this.land.group);
@@ -166,12 +188,14 @@ export class CityScene {
 
   /** Shows or hides the faint 100 m ground grid, a guide while drawing roads. */
   showGrid(on: boolean) {
+    this.invalidate();
     this.gridOn = on;
     this.land?.showGrid(on);
   }
 
   /** Shows or hides the transit lines drawn along the streets. */
   showLines(on: boolean) {
+    this.invalidate();
     this.lines.visible = on;
   }
 
@@ -190,6 +214,7 @@ export class CityScene {
 
   /** Redraws streets and transit lines, e.g. after an edit. */
   setNetwork(positions: Float32Array, streets: Uint32Array, lines: Line[], heights: Float32Array = new Float32Array(), bridges?: Uint8Array) {
+    this.invalidate();
     this.positions = positions;
     this.bridges = bridges;
     this.levels = new StreetLevels(streets, positions, heights);
@@ -244,6 +269,7 @@ export class CityScene {
    * a dot on each of `dots`.
    */
   setPreview(points: [number, number][], dots: [number, number][], color: number, width: number) {
+    this.invalidate();
     clearGroup(this.preview);
     const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.75, depthTest: false });
     if (points.length >= 2) {
@@ -267,6 +293,7 @@ export class CityScene {
 
   /** Rebuilds the street surfaces, e.g. after a street was changed. */
   setStreets(streets: Uint32Array) {
+    this.invalidate();
     const positions = this.positions!;
     if (this.roads) {
       this.scene.remove(this.roads.group);
@@ -311,6 +338,7 @@ export class CityScene {
 
   /** Colours streets by kind, or by daily car volume when given. */
   colorStreets(volume?: Uint32Array) {
+    this.invalidate();
     this.volume = volume;
     this.roads?.color(volume);
   }
@@ -320,6 +348,7 @@ export class CityScene {
    * people walking or cycling (6 floats each).
    */
   setMovers(cars: Float32Array, transit: Float32Array, people: Float32Array = new Float32Array()) {
+    this.invalidate();
     const toS = (x: number, y: number) => toScene(x, y, this.centre);
     const level = (x: number, y: number) => this.streetHeight(x, y);
     this.fleet.set(cars, transit, toS, level);
@@ -332,6 +361,7 @@ export class CityScene {
    * raises them through the working day. Without `today`, all are finished.
    */
   setBuildings(records: Float32Array, today = -1) {
+    this.invalidate();
     if (this.buildings) {
       this.scene.remove(this.buildings);
       this.buildings.traverse((o) => {
@@ -373,6 +403,7 @@ export class CityScene {
 
   /** Seconds since midnight: raises today's construction sites to match. */
   setTimeOfDay(seconds: number) {
+    if (seconds !== this.clock && this.sites.length) this.invalidate();
     this.clock = seconds;
     for (const { site, start, end } of this.sites) site.set((seconds - start) / (end - start));
   }
