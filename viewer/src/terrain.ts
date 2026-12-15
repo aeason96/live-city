@@ -112,9 +112,12 @@ export class Land {
    */
   readonly ground = new THREE.Group();
   /** The whole grid: holds the shared vertices, and normals across tiles. */
-  private grid: THREE.BufferGeometry;
+  private gridGeo: THREE.BufferGeometry;
+  private groundMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   private tiles: { mesh: THREE.Mesh; i0: number; i1: number; j0: number; j1: number }[] = [];
   private water?: THREE.Mesh;
+  /** The 100 m grid texture, made the first time it is shown. */
+  private grid?: THREE.Texture;
   private ox: number;
   private oy: number;
   private cell: number;
@@ -188,15 +191,14 @@ export class Land {
     geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
     geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
     geo.setIndex(this.gridIndex(() => true));
-    this.grid = geo;
-    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: gridTexture() });
+    this.gridGeo = geo;
     for (let j0 = 0; j0 + 1 < this.ny; j0 += TILE) {
       for (let i0 = 0; i0 + 1 < this.nx; i0 += TILE) {
         const [i1, j1] = [Math.min(this.nx - 1, i0 + TILE), Math.min(this.ny - 1, j0 + TILE)];
         const tile = new THREE.BufferGeometry();
         for (const name of ["position", "uv", "color"]) tile.setAttribute(name, geo.getAttribute(name));
         tile.setIndex(this.gridIndex(() => true, i0, i1, j0, j1));
-        const mesh = new THREE.Mesh(tile, mat);
+        const mesh = new THREE.Mesh(tile, this.groundMat);
         mesh.receiveShadow = true;
         this.tiles.push({ mesh, i0, i1, j0, j1 });
         this.ground.add(mesh);
@@ -209,6 +211,16 @@ export class Land {
       this.water = this.waterMesh();
       this.group.add(this.water);
     }
+  }
+
+  /** Shows or hides the faint 100 m grid on the ground (off unless drawing roads). */
+  showGrid(on: boolean) {
+    const mat = this.groundMat;
+    if (on && !this.grid) this.grid = gridTexture();
+    const map = on ? this.grid! : null;
+    if (mat.map === map) return;
+    mat.map = map;
+    mat.needsUpdate = true;
   }
 
   /** Ground height at (x, y) in simulation metres, as drawn. */
@@ -271,7 +283,7 @@ export class Land {
 
   /** Writes heights and colours into the ground mesh. */
   private update() {
-    const geo = this.grid;
+    const geo = this.gridGeo;
     const pos = geo.getAttribute("position") as THREE.BufferAttribute;
     const col = geo.getAttribute("color") as THREE.BufferAttribute;
     const { nx, ny, h, depth } = this;
@@ -432,15 +444,14 @@ export class Land {
   }
 
   dispose() {
-    this.grid.dispose();
+    this.gridGeo.dispose();
     this.group.traverse((o) => {
       if (o instanceof THREE.Mesh) {
         o.geometry.dispose();
-        const mat = o.material as THREE.MeshLambertMaterial;
-        mat.map?.dispose();
-        mat.dispose();
+        (o.material as THREE.Material).dispose();
       }
     });
+    this.grid?.dispose();
   }
 }
 

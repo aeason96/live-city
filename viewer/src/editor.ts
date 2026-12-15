@@ -157,6 +157,7 @@ export class Editor {
     document.body.classList.toggle("building", this.tool !== "look");
     this.view.setBuilding(this.tool !== "look");
     $("snap-box").hidden = this.tool !== "road";
+    this.view.showGrid(this.tool === "road");
     $("shape-box").hidden = !(this.tool === "road" && this.editable);
     $("headway-box").hidden = this.tool !== "line";
     this.hint();
