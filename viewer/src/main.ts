@@ -1,3 +1,4 @@
+import { STRIDE as BUILDING_STRIDE } from "./buildings";
 import { CityScene } from "./scene";
 import { Editor } from "./editor";
 import type { FromWorker, ToWorker } from "./protocol";
@@ -8,6 +9,7 @@ const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "modu
 const send = (m: ToWorker) => worker.postMessage(m);
 
 const play = $<HTMLButtonElement>("play");
+const playMini = $<HTMLButtonElement>("play-mini");
 const trafficBtn = $<HTMLButtonElement>("traffic");
 const showTraffic = $<HTMLInputElement>("show-traffic");
 const status = $("status");
@@ -33,13 +35,13 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   if (m.type === "error") {
     status.textContent = `Error: ${m.message}`;
     playing = false;
-    play.textContent = "▶ Grow";
+    showPlaying();
     setBusy(false);
     return;
   }
   if (m.type === "movers") {
     view.setMovers(m.cars, m.transit);
-    $("movers").textContent = `${fmt.format(m.cars.length / 4)} cars`;
+    $("movers").textContent = `${fmt.format(m.cars.length / 5)} cars`;
     moversPending = false;
     return;
   }
@@ -66,8 +68,9 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   }
   $("day").textContent = String(m.day);
   $("households").textContent = fmt.format(m.households);
+  $("mini").textContent = `Day ${m.day} · ${fmt.format(m.households)} households`;
   $("people").textContent = fmt.format(m.people);
-  $("buildings").textContent = fmt.format(m.buildings.length / 9);
+  $("buildings").textContent = fmt.format(m.buildings.length / BUILDING_STRIDE);
   const bal = m.budget.balance;
   $("budget").textContent = `${bal < 0 ? "−" : "+"}${fmt.format(Math.abs(bal))}`;
   view.setBuildings(m.buildings);
@@ -92,16 +95,35 @@ function step() {
   send({ type: "grow", days: 1 });
 }
 
-play.onclick = () => {
-  playing = !playing;
+function showPlaying() {
   play.textContent = playing ? "⏸ Pause" : "▶ Grow";
+  playMini.textContent = playing ? "⏸" : "▶";
+  playMini.setAttribute("aria-label", playing ? "Pause" : "Grow");
+}
+
+play.onclick = playMini.onclick = () => {
+  playing = !playing;
+  showPlaying();
   if (playing && !busy) step();
 };
+
+// Small screens: the city panel and the policies fold away; the bar's
+// buttons open one at a time, and touching the map closes them.
+function openPanel(which?: "hud" | "side") {
+  for (const p of ["hud", "side"] as const) {
+    const open = p === which && !document.body.classList.contains(`open-${p}`);
+    document.body.classList.toggle(`open-${p}`, open);
+    $(`open-${p}`).setAttribute("aria-expanded", String(open));
+  }
+}
+$("open-hud").onclick = () => openPanel("hud");
+$("open-side").onclick = () => openPanel("side");
+$("view").addEventListener("pointerdown", () => openPanel());
 
 trafficBtn.onclick = () => {
   if (busy) return;
   playing = false;
-  play.textContent = "▶ Grow";
+  showPlaying();
   setBusy(true);
   status.textContent = "Planning everyone's day and driving it…";
   send({ type: "traffic" });
@@ -141,9 +163,38 @@ slider.oninput = () => {
   requestMovers();
 };
 
+// Keyboard camera: WASD or arrows move, Q/E turn, R/F zoom.
+const held = new Set<string>();
+const typing = () => {
+  const el = document.activeElement;
+  return el instanceof HTMLInputElement && el.type !== "range" ? true : el instanceof HTMLTextAreaElement;
+};
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || typing()) return;
+  const k = e.key.toLowerCase();
+  if (["w", "a", "s", "d", "q", "e", "r", "f", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
+    held.add(k);
+    // Keys move the map, not a focused slider or list.
+    e.preventDefault();
+  }
+});
+window.addEventListener("keyup", (e) => held.delete(e.key.toLowerCase()));
+window.addEventListener("blur", () => held.clear());
+const axis = (plus: string[], minus: string[]) =>
+  (plus.some((k) => held.has(k)) ? 1 : 0) - (minus.some((k) => held.has(k)) ? 1 : 0);
+
 function tick(now: number) {
   const dt = (now - lastFrame) / 1000;
   lastFrame = now;
+  if (held.size) {
+    view.nudge(
+      Math.min(0.1, dt),
+      axis(["w", "arrowup"], ["s", "arrowdown"]),
+      axis(["d", "arrowright"], ["a", "arrowleft"]),
+      axis(["e"], ["q"]),
+      axis(["r"], ["f"]),
+    );
+  }
   if (replaying) {
     clock = (clock + dt * Number(speed.value)) % 86400;
     showClock();
@@ -196,7 +247,7 @@ const params = new URLSearchParams(location.search);
 const seed = Number(params.get("seed") ?? 7);
 function newCity(blank: boolean) {
   playing = false;
-  play.textContent = "▶ Grow";
+  showPlaying();
   setBusy(true);
   editor.reset();
   status.textContent = blank

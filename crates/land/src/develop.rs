@@ -60,6 +60,10 @@ pub struct Market {
     /// here: it is owed whether or not anything is built, so it does not
     /// change which project pays best.
     pub building_tax_rate: f32,
+    /// Extra cost, as a share of construction cost, of building where
+    /// neither neighbouring lot on the street is built: new service
+    /// connections, no shared walls, and the risk of being first.
+    pub pioneer_cost_share: f32,
 }
 
 impl Default for Market {
@@ -73,37 +77,123 @@ impl Default for Market {
             cap_rate: 0.05,
             required_margin: 0.15,
             building_tax_rate: 0.0,
+            pioneer_cost_share: 0.05,
         }
     }
 }
 
-/// Location quality inputs per parcel, each normalised to 0..1.
+/// Location quality inputs per node, each an absolute score: 0 is nothing
+/// within reach, 1 is a fixed reference amount (see `lc_sim::access`), and
+/// each doubling of what is reachable adds roughly the same.
 #[derive(Clone, Debug, Default)]
 pub struct Location {
-    /// Jobs reachable on foot.
-    pub walk_jobs: Vec<f32>,
-    /// Jobs reachable by car.
+    /// Jobs reachable without a car: on foot and by transit.
+    pub transit_jobs: Vec<f32>,
+    /// Jobs reachable by car, door to door.
     pub car_jobs: Vec<f32>,
     /// People reachable on foot: customers for shops.
     pub walk_people: Vec<f32>,
     /// Shops and services reachable on foot: amenity for residents.
     pub walk_retail: Vec<f32>,
+    /// Share of adults with a car to drive, 0..1.
+    pub car_share: f32,
+    /// Premium the least accessible land already has, by use: rents count
+    /// only access above it. See [`Location::with_margin`].
+    pub margin: [f32; 5],
+    /// Cars per household, citywide.
+    pub cars_per_household: f32,
+}
+
+impl Location {
+    /// How much a car owner at `node` depends on the car: the share of
+    /// their job access that only the car gives, 0..1. Zero where walking
+    /// and transit reach as much as driving.
+    pub fn car_dependence(&self, node: usize) -> f32 {
+        let (t, c) = (self.transit_jobs[node], self.car_jobs[node]);
+        if c <= 0.0 {
+            return 0.0;
+        }
+        ((c - t) / c).clamp(0.0, 1.0)
+    }
+
+    /// Parking the market provides at `node` without any rule: spaces per
+    /// home for residents' cars, and per 100 m² of shops, offices and
+    /// workshops for workers and customers who drive. Both scale with
+    /// how much people here depend on the car.
+    pub fn market_parking(&self, node: usize) -> (f32, f32) {
+        let d = self.car_dependence(node);
+        (
+            self.cars_per_household * d,
+            MAX_COMMERCIAL_PARKING * self.car_share * d,
+        )
+    }
+
+    /// Jobs within reach of a typical adult at `node`: those with a car
+    /// use whichever is better, the rest walk and ride transit.
+    pub fn household_jobs(&self, node: usize) -> f32 {
+        let (t, c) = (self.transit_jobs[node], self.car_jobs[node]);
+        (1.0 - self.car_share) * t + self.car_share * t.max(c)
+    }
+}
+
+/// Spaces per 100 m² of commercial floor where everyone drives: about the
+/// 3 to 4 per 1,000 ft² that car-oriented suburbs provide.
+pub const MAX_COMMERCIAL_PARKING: f32 = 3.5;
+
+/// Rent every location earns whatever its access: what the use is worth
+/// on the least accessible land the city would still build on.
+pub const BASE_RENT: [f32; 5] = [100.0, 60.0, 100.0, 90.0, 0.0];
+
+/// What access at `node` adds to yearly rent per m², by use, before the
+/// city's margin is subtracted.
+pub fn location_premium(loc: &Location, node: usize) -> [f32; 5] {
+    let wj = loc.transit_jobs[node];
+    let cj = loc.car_jobs[node];
+    let wp = loc.walk_people[node];
+    let wr = loc.walk_retail[node];
+    let housing = 80.0 * loc.household_jobs(node) + 60.0 * wr;
+    // Shops live on foot traffic.
+    let retail = 300.0 * wp;
+    // Offices want access to a large labour pool and to each other.
+    let office = 150.0 * wj + 80.0 * cj;
+    // Workshops want road access.
+    let workshop = 60.0 * cj;
+    [housing, retail, office, workshop, 0.0]
+}
+
+impl Location {
+    /// Sets the margin to the 10th percentile of each use's premium over
+    /// `nodes` (the city's lots): the access the worst land already has.
+    pub fn with_margin(mut self, nodes: impl Iterator<Item = usize>) -> Location {
+        self.margin = [0.0; 5];
+        let premiums: Vec<[f32; 5]> = nodes.map(|n| location_premium(&self, n)).collect();
+        if premiums.is_empty() {
+            return self;
+        }
+        for u in 0..5 {
+            let mut v: Vec<f32> = premiums.iter().map(|p| p[u]).collect();
+            v.sort_by(|a, b| a.total_cmp(b));
+            self.margin[u] = v[v.len() / 10];
+        }
+        self
+    }
 }
 
 /// Base yearly rent per m² for each use at a location before scarcity.
-pub fn location_rent(loc: &Location, parcel: usize) -> [f32; 5] {
-    let wj = loc.walk_jobs[parcel];
-    let cj = loc.car_jobs[parcel];
-    let wp = loc.walk_people[parcel];
-    let wr = loc.walk_retail[parcel];
-    let housing = 70.0 + 80.0 * wj.max(cj * 0.8) + 60.0 * wr;
-    // Shops live on foot traffic.
-    let retail = 30.0 + 300.0 * wp;
-    // Offices want access to a large labour pool and to each other.
-    let office = 40.0 + 150.0 * wj + 80.0 * cj;
-    // Workshops want road access and cheap land.
-    let workshop = 50.0 + 60.0 * cj;
-    [housing, retail, office, workshop, 0.0]
+///
+/// Differential rent, as in the bid-rent model: a site earns the base
+/// rent plus how much better its access is than the margin. Access is
+/// absolute, so a network that makes everywhere about equally reachable
+/// (fast roads on a small town) leaves little premium for the centre,
+/// while one where reach falls off quickly (walking, trams) makes the
+/// best-connected streets worth far more than the rest.
+pub fn location_rent(loc: &Location, node: usize) -> [f32; 5] {
+    let p = location_premium(loc, node);
+    let mut rent = BASE_RENT;
+    for u in 0..5 {
+        rent[u] += (p[u] - loc.margin[u]).max(0.0);
+    }
+    rent
 }
 
 /// A project type: which use goes on the ground floor and which above.
@@ -187,6 +277,11 @@ impl Proposal {
 pub fn scarcity(market: &Market, supply_m2: &[f32; 5]) -> [f32; 5] {
     let mut out = [1.0; 5];
     for u in 0..5 {
+        // Nobody to rent to: space earns nothing.
+        if market.demand_m2[u] <= 0.0 {
+            out[u] = 0.0;
+            continue;
+        }
         let d = market.demand_m2[u].max(1.0);
         let s = supply_m2[u].max(1.0);
         let rent = (d / s).powf(market.scarcity_elasticity).clamp(0.2, 3.0);
@@ -275,6 +370,49 @@ pub fn price(
     best
 }
 
+/// Adds the pioneer cost to a proposal on a lot with no built neighbour.
+/// Parcels without a street layout have no neighbours and pay nothing.
+fn pioneer(mut prop: Proposal, land: &Land, p: usize, market: &Market) -> Proposal {
+    let [a, b] = land.neighbours[p];
+    let built = |n: Option<u32>| n.is_some_and(|n| land.occupant[n as usize].is_some());
+    if (a.is_some() || b.is_some()) && !built(a) && !built(b) {
+        prop.cost *= 1.0 + market.pioneer_cost_share;
+    }
+    prop
+}
+
+/// The rules a project at `node` effectively builds to: the policy, with
+/// parking raised to what tenants who drive will demand. A parking
+/// minimum only bites where it asks for more than the market would build.
+pub fn rules_at(rules: &BuildRules, loc: &Location, node: usize) -> BuildRules {
+    let (home, commercial) = loc.market_parking(node);
+    BuildRules {
+        parking_per_home: rules.parking_per_home.max(home),
+        parking_per_100m2_commercial: rules.parking_per_100m2_commercial.max(commercial),
+        ..*rules
+    }
+}
+
+/// The most profitable project the rules allow on a parcel of `area` m².
+pub fn best_proposal(
+    area: f32,
+    rent: &[f32; 5],
+    rules: &BuildRules,
+    market: &Market,
+) -> Option<Proposal> {
+    let mut best: Option<Proposal> = None;
+    for t in &TEMPLATES {
+        for floors in 1..=rules.max_floors {
+            if let Some(prop) = price(t, floors, area, rent, rules, market) {
+                if best.is_none_or(|b| prop.value - prop.cost > b.value - b.cost) {
+                    best = Some(prop);
+                }
+            }
+        }
+    }
+    best
+}
+
 /// Summary of one development round.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RoundReport {
@@ -283,9 +421,10 @@ pub struct RoundReport {
     pub added_m2: [f32; 5],
 }
 
-/// Runs one development round: developers consider `share` of parcels in
-/// random order and build where profitable. Supply is updated as they go,
-/// so the market tightens and loosens within a round.
+/// Runs one development round: developers look at a random `share` of
+/// parcels plus every empty lot next to a building, take them best site
+/// first, and build where profitable. Supply is updated as they go, so the
+/// market tightens within a round and the weaker sites are left for later.
 pub fn develop(
     land: &mut Land,
     loc: &Location,
@@ -308,27 +447,67 @@ pub fn develop(
         order.swap(i, j);
     }
     let take = ((order.len() as f64) * share).ceil() as usize;
+    order.truncate(take);
+    // Developers also look at every empty lot next door to a building:
+    // streets fill in lot by lot, the way towns grow along their streets.
+    let mut seen = vec![false; land.parcels.len()];
+    for &p in &order {
+        seen[p] = true;
+    }
+    let mut frontier: Vec<usize> = land
+        .buildings
+        .iter()
+        .flat_map(|b| land.neighbours[b.parcel as usize])
+        .flatten()
+        .map(|p| p as usize)
+        .filter(|&p| land.occupant[p].is_none())
+        .collect();
+    frontier.sort_unstable();
+    for p in frontier {
+        if !seen[p] {
+            seen[p] = true;
+            order.push(p);
+        }
+    }
+    // The best sites go first: developers bid for the land that pays most,
+    // so growth fills the most accessible streets lot by lot instead of
+    // scattering. Ranked by profit per m² of land at today's rents; ties
+    // keep the random order.
+    let scarce = scarcity(market, &supply);
+    let mut ranked: Vec<(f32, usize)> = order
+        .iter()
+        .map(|&p| {
+            let base = location_rent(loc, land.parcels[p].node as usize);
+            let mut rent = [0.0; 5];
+            for u in 0..5 {
+                rent[u] = base[u] * scarce[u];
+            }
+            let area = land.parcels[p].area_m2;
+            let rules = &rules_at(rules, loc, land.parcels[p].node as usize);
+            let best =
+                best_proposal(area, &rent, rules, market).map(|b| pioneer(b, land, p, market));
+            let score = best.map_or(f32::MIN, |b| (b.value - b.cost) / area.max(1.0));
+            (score, p)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut report = RoundReport::default();
-    for &p in order.iter().take(take) {
+    for &(_, p) in &ranked {
         report.considered += 1;
         let scarce = scarcity(market, &supply);
-        let base = location_rent(loc, p);
+        // Location is measured at the node the parcel's front door opens onto.
+        let base = location_rent(loc, land.parcels[p].node as usize);
         let mut rent = [0.0; 5];
         for u in 0..5 {
             rent[u] = base[u] * scarce[u];
         }
         let area = land.parcels[p].area_m2;
-        let mut best: Option<Proposal> = None;
-        for t in &TEMPLATES {
-            for floors in 1..=rules.max_floors {
-                if let Some(prop) = price(t, floors, area, &rent, rules, market) {
-                    if best.is_none_or(|b| prop.value - prop.cost > b.value - b.cost) {
-                        best = Some(prop);
-                    }
-                }
-            }
-        }
-        let Some(mut prop) = best else { continue };
+        let site_rules = rules_at(rules, loc, land.parcels[p].node as usize);
+        let Some(mut prop) =
+            best_proposal(area, &rent, &site_rules, market).map(|b| pioneer(b, land, p, market))
+        else {
+            continue;
+        };
         if prop.margin() < market.required_margin {
             continue;
         }
@@ -369,10 +548,13 @@ mod tests {
 
     fn flat_location(n: usize, v: f32) -> Location {
         Location {
-            walk_jobs: vec![v; n],
+            transit_jobs: vec![v; n],
             car_jobs: vec![v; n],
             walk_people: vec![v; n],
             walk_retail: vec![v; n],
+            car_share: 0.7,
+            margin: [0.0; 5],
+            cars_per_household: 0.0,
         }
     }
 
@@ -407,6 +589,27 @@ mod tests {
         develop(&mut land, &loc, &rules, &market, 1.0, 0, 1);
         assert!(!land.buildings.is_empty());
         assert!(land.buildings.iter().all(|b| b.floors <= 3));
+    }
+
+    #[test]
+    fn parking_follows_car_dependence() {
+        let mut loc = flat_location(3, 1.0);
+        loc.cars_per_household = 1.2;
+        // Node 0: walking and transit reach as much as driving.
+        // Node 1: the car reaches twice as much. Node 2: no cars at all.
+        loc.car_jobs = vec![1.0, 2.0, 0.0];
+        loc.transit_jobs = vec![1.0, 1.0, 1.0];
+        assert_eq!(loc.market_parking(0), (0.0, 0.0));
+        assert_eq!(loc.market_parking(2), (0.0, 0.0));
+        let (home, shop) = loc.market_parking(1);
+        assert!((home - 0.6).abs() < 1e-6 && shop > 0.0);
+        // A minimum above the market binds; one below it does not.
+        let strict = BuildRules {
+            parking_per_home: 1.0,
+            ..BuildRules::default()
+        };
+        assert_eq!(rules_at(&strict, &loc, 1).parking_per_home, 1.0);
+        assert!((rules_at(&BuildRules::default(), &loc, 1).parking_per_home - 0.6).abs() < 1e-6);
     }
 
     #[test]

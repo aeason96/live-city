@@ -32,6 +32,9 @@ export class Editor {
   private used = new Uint8Array();
   private editable = false;
   private downAt?: Point;
+  /** Pointers down on the map now, and whether this gesture used two. */
+  private pointers = new Set<number>();
+  private multiTouch = false;
 
   constructor(
     private view: CityScene,
@@ -44,17 +47,35 @@ export class Editor {
     }
     $("undo").onclick = () => this.send({ type: "undo" });
     $("finish").onclick = () => this.finishLine();
-    canvas.addEventListener("pointerdown", (e) => (this.downAt = [e.clientX, e.clientY]));
+    $("stop-road").onclick = () => this.cancel();
+    canvas.addEventListener("pointerdown", (e) => {
+      this.pointers.add(e.pointerId);
+      if (this.pointers.size > 1) this.multiTouch = true;
+      this.downAt = [e.clientX, e.clientY];
+    });
+    const lift = (e: PointerEvent) => {
+      this.pointers.delete(e.pointerId);
+      const multi = this.multiTouch;
+      if (this.pointers.size === 0) this.multiTouch = false;
+      return multi;
+    };
+    canvas.addEventListener("pointercancel", (e) => {
+      lift(e);
+      this.downAt = undefined;
+    });
     canvas.addEventListener("pointerup", (e) => {
-      // A click, not the end of a drag.
+      // A click or tap, not the end of a drag or a two-finger gesture.
+      const multi = lift(e);
       const d = this.downAt;
       this.downAt = undefined;
-      if (!d || Math.hypot(e.clientX - d[0], e.clientY - d[1]) > 5) return;
+      if (multi || !d || Math.hypot(e.clientX - d[0], e.clientY - d[1]) > (e.pointerType === "touch" ? 12 : 5)) return;
       if (e.button === 2) this.cancel();
       else if (e.button === 0) this.click(e.clientX, e.clientY);
     });
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     canvas.addEventListener("pointermove", (e) => {
+      // Touch has no hover: the preview follows taps only.
+      if (e.pointerType === "touch") return;
       this.cursor = this.view.groundPoint(e.clientX, e.clientY);
       this.showPreview();
     });
@@ -101,6 +122,7 @@ export class Editor {
     if (b.dataset.vehicle) this.vehicle = Number(b.dataset.vehicle);
     for (const x of document.querySelectorAll("#tools button[data-tool]")) x.classList.toggle("active", x === b);
     document.body.classList.toggle("building", this.tool !== "look");
+    this.view.setBuilding(this.tool !== "look");
     $("snap-box").hidden = this.tool !== "road";
     $("headway-box").hidden = this.tool !== "line";
     this.hint();
@@ -108,17 +130,24 @@ export class Editor {
 
   private hint() {
     const h = $("hint");
+    const touch = matchMedia("(pointer: coarse)").matches;
     const editableHint = "Drawing new streets needs a blank map: press New blank map.";
     switch (this.tool) {
       case "look":
-        h.textContent = "Drag to pan, right-drag to turn, scroll to zoom.";
+        h.textContent = touch
+          ? "Drag to move, pinch to zoom, drag with two fingers to turn."
+          : "Drag or WASD to move, Q/E or middle-drag to turn, scroll or R/F to zoom.";
         break;
       case "road":
         h.textContent = !this.editable
           ? "Click a street to rebuild it as this kind. " + editableHint
-          : this.start
-            ? "Click to place the next point. Right-click or Esc to stop."
-            : "Click to start a street. Drawing over a street rebuilds it as this kind.";
+          : touch
+            ? this.start
+              ? "Tap the next point, or Stop. Two fingers move the map."
+              : "Tap to start a street. Two fingers move the map."
+            : this.start
+              ? "Click to place the next point. Right-click or Esc to stop. Right-drag or WASD moves the map."
+              : "Click to start a street. Right-drag or WASD moves the map.";
         break;
       case "bulldoze":
         h.textContent = "Click a street to remove it.";
@@ -132,6 +161,7 @@ export class Editor {
         break;
     }
     $("finish").hidden = !(this.tool === "line" && this.stops.length >= 2);
+    $("stop-road").hidden = !(this.tool === "road" && this.start);
   }
 
   private cancel() {

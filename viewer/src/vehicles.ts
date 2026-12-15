@@ -1,0 +1,130 @@
+// Cars, buses and trains as instanced meshes, placed from the simulation's
+// mover records. Vehicles are drawn 1.5 times life size so they stay
+// visible from a city-wide view. No rules here.
+import * as THREE from "three";
+import { MeshBuilder, hash01, pick } from "./mesh";
+
+const SCALE = 1.5;
+/** Floats per car record: x, y, dir x, dir y, id. */
+export const CAR_STRIDE = 5;
+/** Floats per transit record: x, y, dir x, dir y, kind. */
+export const TRANSIT_STRIDE = 5;
+
+/** Common car paint colours, roughly in proportion to how often they are seen. */
+const PAINT = [
+  0xf2f2f0, 0xf2f2f0, 0xf2f2f0, 0x1d1f22, 0x1d1f22, 0x1d1f22, 0x9a9ea3, 0x9a9ea3, 0x5d6268, 0x5d6268,
+  0xa3262a, 0x274b8a, 0x2f5d3e, 0xc8b48c, 0x7a1f2e, 0xd9a02b,
+].map((c) => new THREE.Color(c));
+
+/**
+ * Livery per transit kind (bus, tram, metro, rail), and length, width and
+ * height in metres before scaling.
+ */
+const TRANSIT: { color: number; size: [number, number, number] }[] = [
+  { color: 0x2e86c1, size: [12, 2.55, 3.1] },
+  { color: 0xc0392b, size: [32, 2.65, 3.5] },
+  { color: 0x8e44ad, size: [60, 2.9, 3.6] },
+  { color: 0x34495e, size: [80, 3, 4] },
+];
+
+/**
+ * A car: body, glasshouse and dark wheels, 4.5 m long and facing +x. The
+ * body is white so each car's paint colour shows; glass and wheels are
+ * dark whatever the paint.
+ */
+function carGeometry(): THREE.BufferGeometry {
+  const b = new MeshBuilder();
+  const white = new THREE.Color(1, 1, 1);
+  const glass = new THREE.Color(0.16, 0.19, 0.22);
+  const tyre = new THREE.Color(0.08, 0.08, 0.08);
+  b.box(-2.25, -0.88, 2.25, 0.88, 0.3, 1.0, white); // body
+  b.box(-1.25, -0.8, 0.85, 0.8, 1.0, 1.45, glass); // cabin
+  b.top(-1.15, -0.7, 0.75, 0.7, 1.47, white); // roof
+  for (const x of [-1.45, 1.45]) {
+    for (const z of [-0.9, 0.9]) b.box(x - 0.33, z - 0.12, x + 0.33, z + 0.12, 0, 0.62, tyre);
+  }
+  return b.geometry().scale(SCALE, SCALE, SCALE);
+}
+
+/**
+ * A transit vehicle 1 m long (scaled per kind): body in the livery colour,
+ * a dark window band, and a light roof.
+ */
+function transitGeometry(): THREE.BufferGeometry {
+  const b = new MeshBuilder();
+  const white = new THREE.Color(1, 1, 1);
+  const band = new THREE.Color(0.18, 0.22, 0.26);
+  const roof = new THREE.Color(0.85, 0.86, 0.87);
+  b.walls(-0.5, -0.5, 0.5, 0.5, 0.12, 0.45, white);
+  b.walls(-0.5, -0.5, 0.5, 0.5, 0.45, 0.85, band);
+  b.walls(-0.5, -0.5, 0.5, 0.5, 0.85, 1, white);
+  b.top(-0.5, -0.5, 0.5, 0.5, 1, roof);
+  return b.geometry();
+}
+
+/** Instanced cars, one colour per car that stays the same all day. */
+export class Fleet {
+  readonly cars: THREE.InstancedMesh;
+  readonly transit: THREE.InstancedMesh;
+
+  constructor(carCapacity: number, transitCapacity: number) {
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    this.cars = new THREE.InstancedMesh(carGeometry(), mat, carCapacity);
+    this.transit = new THREE.InstancedMesh(transitGeometry(), mat, transitCapacity);
+    for (const m of [this.cars, this.transit]) {
+      m.count = 0;
+      m.frustumCulled = false;
+      m.castShadow = true;
+      m.setColorAt(0, new THREE.Color());
+    }
+  }
+
+  /**
+   * Places cars and transit vehicles. Vehicles keep right: each is drawn
+   * offset from the street centre line to the right of its direction.
+   */
+  set(cars: Float32Array, transit: Float32Array, toScene: (x: number, y: number) => [number, number]) {
+    place(this.cars, cars, CAR_STRIDE, 2.2, toScene, (rec, i, s, c) => {
+      s.set(1, 1, 1);
+      c.copy(pick(PAINT, hash01(rec[i + 4])));
+    });
+    place(this.transit, transit, TRANSIT_STRIDE, 3, toScene, (rec, i, s, c) => {
+      const t = TRANSIT[rec[i + 4]] ?? TRANSIT[0];
+      s.set(t.size[0] * 1.2, t.size[2] * 1.2, t.size[1] * 1.2);
+      c.set(t.color);
+    });
+  }
+}
+
+const _m = new THREE.Matrix4();
+const _q = new THREE.Quaternion();
+const _p = new THREE.Vector3();
+const _s = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
+const _c = new THREE.Color();
+
+function place(
+  mesh: THREE.InstancedMesh,
+  recs: Float32Array,
+  stride: number,
+  keepRightM: number,
+  toScene: (x: number, y: number) => [number, number],
+  style: (recs: Float32Array, i: number, scale: THREE.Vector3, color: THREE.Color) => void,
+) {
+  const count = Math.min(Math.floor(recs.length / stride), mesh.instanceMatrix.count);
+  for (let k = 0; k < count; k++) {
+    const r = k * stride;
+    const [dx, dy] = [recs[r + 2], recs[r + 3]];
+    // Right of travel in simulation coordinates (y north) is (dy, -dx).
+    const [x, z] = toScene(recs[r] + dy * keepRightM, recs[r + 1] - dx * keepRightM);
+    _p.set(x, 0, z);
+    // Vehicle length runs along scene x; scene z is minus simulation y.
+    _q.setFromAxisAngle(_up, Math.atan2(dy, dx));
+    style(recs, r, _s, _c);
+    mesh.setMatrixAt(k, _m.compose(_p, _q, _s));
+    mesh.setColorAt(k, _c);
+  }
+  mesh.count = count;
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+}

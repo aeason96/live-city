@@ -1,6 +1,7 @@
 //! The simulation facade: owns the whole city state, advances time, and
 //! exposes the scenario harness used by tests, the CLI runner and CI.
 
+pub mod access;
 pub mod editor;
 pub mod scenario;
 
@@ -9,7 +10,7 @@ pub use lc_network::streetmap::{StreetKind, StreetMap};
 
 use lc_agents::{ChoiceParams, Network, Opportunities, Population, StopAccess, Trip};
 use lc_economy::{BudgetInputs, Costs, DailyBudget, Policies};
-use lc_land::{AccessParams, BuildRules, Land, Location, Market, RoundReport, Use};
+use lc_land::{BuildRules, Land, Location, Market, RoundReport, Use};
 use lc_movement::{CarJourney, Links};
 use lc_network::ChQuery;
 use lc_network::{ContractionHierarchy, EdgeSpec, Graph, Modes, Profile};
@@ -20,6 +21,9 @@ pub type SimTime = u64;
 
 pub const MS_PER_SECOND: SimTime = 1_000;
 pub const MS_PER_DAY: SimTime = 24 * 60 * 60 * MS_PER_SECOND;
+
+/// A household reconsiders its cars on average once every this many days.
+pub const RECONSIDER_CARS_EVERY: u64 = 50;
 
 /// Fixed movement tick. All simulation steps advance by exactly this much.
 pub const TICK_MS: SimTime = MS_PER_SECOND;
@@ -99,12 +103,13 @@ pub struct RecordedDrive {
 impl RecordedDrive {
     /// Every car on the road at time `t` (ms since midnight of that day):
     /// the link it is on and how far along it, 0..1.
-    pub fn cars_at(&self, t: lc_movement::Time) -> Vec<(u32, f32)> {
+    pub fn cars_at(&self, t: lc_movement::Time) -> Vec<(u32, u32, f32)> {
         self.journeys
             .iter()
             .enumerate()
             .filter_map(|(j, journey)| {
                 lc_movement::car_position(&self.links, journey, self.trace.exits(j), t)
+                    .map(|(link, frac)| (j as u32, link, frac))
             })
             .collect()
     }
@@ -187,12 +192,23 @@ impl City {
     /// Today's budget from the current buildings, land, trips and service.
     pub fn budget(&self) -> DailyBudget {
         let n = self.network.node_count();
-        let built: Vec<bool> = {
-            let mut v = vec![false; n];
-            for b in &self.land.buildings {
-                v[self.land.parcels[b.parcel as usize].node as usize] = true;
+        // Streets with a building facing them; parcels without a street
+        // layout count every street at their node.
+        let mut built_node = vec![false; n];
+        let mut built_street = std::collections::BTreeSet::new();
+        for b in &self.land.buildings {
+            let p = &self.land.parcels[b.parcel as usize];
+            let [a, c] = p.street;
+            if a == c {
+                built_node[p.node as usize] = true;
+            } else {
+                built_street.insert((a.min(c), a.max(c)));
             }
-            v
+        }
+        let serves = |u: u32, v: u32| {
+            built_node[u as usize]
+                || built_node[v as usize]
+                || built_street.contains(&(u.min(v), u.max(v)))
         };
         let building_value: f64 = self
             .land
@@ -216,13 +232,11 @@ impl City {
         } else {
             0.0
         };
-        // Roads the city must maintain: those serving built-up blocks.
+        // Roads the city must maintain: those buildings face.
         let mut lane_km = 0.0;
         for u in 0..n as u32 {
             for e in self.network.out_edges(u) {
-                if !e.modes.contains(lc_network::Modes::CAR)
-                    || !(built[u as usize] || built[e.to as usize])
-                {
+                if !e.modes.contains(lc_network::Modes::CAR) || !serves(u, e.to) {
                     continue;
                 }
                 let kmh = e.length_m as f64 / (e.car_ms.max(1) as f64 / 1000.0) * 3.6;
@@ -263,9 +277,9 @@ impl City {
         lc_economy::daily_budget(&self.policies, &self.costs, &inputs)
     }
 
-    /// Location quality of every node, normalised to 0..1, from where
-    /// people live and work and where shops are.
-    pub fn location(&self) -> Location {
+    /// Jobs, people and shop floor space per node: what accessibility
+    /// counts.
+    pub fn opportunity_counts(&self) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
         let n = self.network.node_count();
         let pop = &self.population;
         let mut people = vec![0f32; n];
@@ -286,36 +300,94 @@ impl City {
             *j = j.max(l);
         }
         let retail = self.land.floor_by_node(Use::Retail, n);
-        let norm = |v: Vec<f32>| {
-            let max = v.iter().copied().fold(0.0f32, f32::max).max(1e-6);
-            v.into_iter().map(|x| x / max).collect::<Vec<f32>>()
-        };
-        let (walk_jobs, (car_jobs, (walk_people, walk_retail))) = rayon::join(
-            || lc_land::accessibility(&self.network, &jobs, AccessParams::walk()),
+        (jobs, people, retail)
+    }
+
+    /// Raw accessibility per node: jobs without a car, jobs by car,
+    /// people on foot, shop floor space on foot. See [`access`].
+    pub fn access_raw(&self) -> [Vec<f32>; 4] {
+        let (jobs, people, retail) = self.opportunity_counts();
+        let costs = self.trip_costs();
+        let transit = access::transit_graph(&self.network, &self.timetable, &costs);
+        let (transit_jobs, (car_jobs, (walk_people, walk_retail))) = rayon::join(
+            || access::without_car(&transit, &jobs),
             || {
                 rayon::join(
-                    || lc_land::accessibility(&self.network, &jobs, AccessParams::car()),
+                    || access::by_car(&self.network, &self.car_weights, &costs, &jobs),
                     || {
                         rayon::join(
-                            || lc_land::accessibility(&self.network, &people, AccessParams::walk()),
-                            || lc_land::accessibility(&self.network, &retail, AccessParams::walk()),
+                            || access::on_foot(&self.network, &costs, &people),
+                            || access::on_foot(&self.network, &costs, &retail),
                         )
                     },
                 )
             },
         );
-        // A town with no shops yet: every place is equally (un)served.
-        let walk_retail = if retail.iter().all(|&r| r == 0.0) {
-            vec![0.0; n]
-        } else {
-            norm(walk_retail)
+        [transit_jobs, car_jobs, walk_people, walk_retail]
+    }
+
+    /// How the median household weighs time and money on a trip, from
+    /// today's fares, prices and the mode-choice weights.
+    pub fn trip_costs(&self) -> access::TripCosts {
+        let mut incomes = self.population.hh_income.clone();
+        incomes.sort_by(|a, b| a.total_cmp(b));
+        let income = incomes
+            .get(incomes.len() / 2)
+            .map_or(access::DEFAULT_INCOME, |&i| i as f64);
+        // As in mode choice: value of time is a share of the hourly wage.
+        let vot = self.choice.value_of_time_share * income / 2000.0 / 60.0;
+        access::TripCosts::new(&self.choice, vot)
+    }
+
+    /// Cars per household, citywide.
+    pub fn cars_per_household(&self) -> f32 {
+        let cars = &self.population.hh_cars;
+        if cars.is_empty() {
+            return access::DEFAULT_CARS_PER_HOUSEHOLD;
+        }
+        cars.iter().map(|&c| c as f32).sum::<f32>() / cars.len() as f32
+    }
+
+    /// Share of adults who have a household car to drive: a household
+    /// with one car and two adults leaves one of them travelling without.
+    pub fn car_share(&self) -> f32 {
+        let pop = &self.population;
+        let mut adults = vec![0u32; pop.household_count()];
+        for (p, &h) in pop.p_household.iter().enumerate() {
+            if pop.p_age[p] >= 18 {
+                adults[h as usize] += 1;
+            }
+        }
+        let total: u32 = adults.iter().sum();
+        if total == 0 {
+            return access::DEFAULT_CAR_SHARE;
+        }
+        let drivers: u32 = adults
+            .iter()
+            .zip(&pop.hh_cars)
+            .map(|(&a, &c)| a.min(c as u32))
+            .sum();
+        drivers as f32 / total as f32
+    }
+
+    /// Location quality of every node on absolute scales: the same score
+    /// means the same reach in any city, so a faster network raises every
+    /// place rather than only reshuffling them.
+    pub fn location(&self) -> Location {
+        let [transit_jobs, car_jobs, walk_people, walk_retail] = self.access_raw();
+        let scale = |v: Vec<f32>, reference: f32| -> Vec<f32> {
+            v.into_iter().map(|a| access::score(a, reference)).collect()
         };
         Location {
-            walk_jobs: norm(walk_jobs),
-            car_jobs: norm(car_jobs),
-            walk_people: norm(walk_people),
-            walk_retail,
+            transit_jobs: scale(transit_jobs, access::REF_JOBS),
+            car_jobs: scale(car_jobs, access::REF_JOBS),
+            walk_people: scale(walk_people, access::REF_PEOPLE),
+            walk_retail: scale(walk_retail, access::REF_RETAIL_M2),
+            car_share: self.car_share(),
+            margin: [0.0; 5],
+            cars_per_household: self.cars_per_household(),
         }
+        .with_margin(self.land.parcels.iter().map(|p| p.node as usize))
     }
 
     /// Jobs the city's economy supports: the export base plus local
@@ -417,7 +489,11 @@ impl City {
     /// and vacant jobs. Arrivals are capped at 2% of the population + 40
     /// households per day. Returns households that arrived.
     pub fn grow_day(&mut self, develop_share: f64) -> u32 {
-        self.develop(develop_share);
+        // Measured once a day: developers and newcomers both read the
+        // morning's accessibility.
+        self.apply_policies();
+        let loc = self.location();
+        self.develop_at(&loc, develop_share);
         self.refresh_opportunities();
         let homes = self.vacant_homes();
         let jobs = self.vacant_jobs();
@@ -429,15 +505,15 @@ impl City {
         if arrivals == 0 {
             return 0;
         }
+        self.reconsider_cars(&loc);
         // Newcomers prefer homes with good access to jobs.
-        let loc = self.location();
         let spec = lc_agents::PopulationSpec {
             households: arrivals,
             homes: homes
                 .iter()
                 .enumerate()
                 .filter(|(_, h)| **h >= 1.0)
-                .map(|(i, h)| (i as u32, h * (0.5 + loc.walk_jobs[i].max(loc.car_jobs[i]))))
+                .map(|(i, h)| (i as u32, h * (0.5 + loc.household_jobs(i))))
                 .collect(),
             jobs: jobs
                 .iter()
@@ -446,11 +522,42 @@ impl City {
                 .map(|(i, j)| (i as u32, *j))
                 .collect(),
             schools: self.schools(),
+            car_need: (0..self.network.node_count())
+                .map(|i| loc.car_dependence(i))
+                .collect(),
         };
         let seed = self.seed ^ 0x6A09_E667 ^ self.day().wrapping_mul(0xBB67_AE85_84CA_A73B);
         let newcomers = lc_agents::generate(&spec, seed);
         self.population.extend(newcomers);
         arrivals
+    }
+
+    /// Each day a few households (about one in fifty: when a car wears
+    /// out, a job changes, a child arrives) decide afresh how many cars to
+    /// own, given how much their home needs one. A new tram line or a
+    /// parking charge thins car ownership along it over the months after.
+    pub fn reconsider_cars(&mut self, loc: &Location) {
+        let day = self.day();
+        let pop = &mut self.population;
+        let mut size = vec![0u32; pop.household_count()];
+        for &h in &pop.p_household {
+            size[h as usize] += 1;
+        }
+        for (h, &members) in size.iter().enumerate() {
+            // Each household's own stream: independent of thread count and
+            // of how many households there are.
+            let mut rng = lc_network::rng::Rng::new(
+                self.seed
+                    ^ 0xCA25_0000
+                    ^ day.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ (h as u64).wrapping_mul(0xD1B5_4A32_D192_ED03),
+            );
+            if rng.below(RECONSIDER_CARS_EVERY) != 0 {
+                continue;
+            }
+            let need = loc.car_dependence(pop.hh_home[h] as usize);
+            pop.hh_cars[h] = lc_agents::cars_for(pop.hh_income[h], members, need, &mut rng);
+        }
     }
 
     /// School places: civic buildings, else wherever schools already are.
@@ -476,17 +583,36 @@ impl City {
         seen.into_iter().map(|s| (s, 1.0)).collect()
     }
 
+    /// Lays the land out as lots along every street with frontage (see
+    /// [`lc_land::lots`]): narrow lots facing the street right behind the
+    /// sidewalk, so buildings can stand side by side. Buildings whose lot is
+    /// unchanged stay; buildings on lots that changed are demolished.
+    /// Returns how many were demolished.
+    pub fn lay_out_lots(&mut self) -> usize {
+        let lots = lc_land::frontage_lots(
+            self.network.positions(),
+            &street_sides(&self.network),
+            lc_land::LotParams::default(),
+        );
+        self.land.relayout(&lots)
+    }
+
     /// One development round: developers consider `share` of all parcels
     /// and build where the location, demand and rules make it pay.
     pub fn develop(&mut self, share: f64) -> RoundReport {
         self.apply_policies();
         let loc = self.location();
+        self.develop_at(&loc, share)
+    }
+
+    /// One development round with location quality already measured.
+    fn develop_at(&mut self, loc: &Location, share: f64) -> RoundReport {
         self.market.demand_m2 = self.floor_demand();
         let seed = self.seed ^ 0xDE5E_1095 ^ self.day().wrapping_mul(0x2545_F491_4F6C_DD1D);
         let day = self.day() as u32;
         let report = lc_land::develop(
             &mut self.land,
-            &loc,
+            loc,
             &self.build_rules,
             &self.market,
             share,
@@ -757,6 +883,26 @@ impl City {
     pub fn day(&self) -> u64 {
         self.now / MS_PER_DAY
     }
+}
+
+/// Every street once (from the lower node id), with its setback and
+/// whether buildings may face it, for laying out lots.
+pub fn street_sides(g: &Graph) -> Vec<lc_land::StreetSide> {
+    let mut out = Vec::new();
+    for a in 0..g.node_count() as u32 {
+        for e in g.out_edges(a) {
+            let kind = StreetKind::of_edge(e);
+            if a < e.to && kind != StreetKind::Removed {
+                out.push(lc_land::StreetSide {
+                    a,
+                    b: e.to,
+                    setback_m: kind.setback_m(),
+                    frontage: kind.has_frontage(),
+                });
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

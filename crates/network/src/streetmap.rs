@@ -15,7 +15,7 @@
 //! indexed by node (parcels, homes, stops) stays valid as the map changes.
 //! Streets are rebuilt freely; per-edge data must be rebuilt with them.
 
-use crate::{EdgeSpec, Graph, Modes, NodeId};
+use crate::{Edge, EdgeSpec, Graph, Modes, NodeId};
 
 /// Ends closer than this to a node or street join it, metres.
 pub const SNAP_M: f32 = 15.0;
@@ -58,6 +58,43 @@ impl StreetKind {
             StreetKind::Avenue => 13.9,
             StreetKind::Expressway => 27.8,
         }
+    }
+
+    /// What a network edge is, read from its modes and speed: the inverse
+    /// of [`StreetKind::modes`] and [`StreetKind::speed_mps`].
+    pub fn of_edge(e: &Edge) -> StreetKind {
+        if e.modes == Modes::empty() {
+            StreetKind::Removed
+        } else if !e.modes.contains(Modes::CAR) {
+            StreetKind::CarFree
+        } else if !e.modes.contains(Modes::WALK) {
+            StreetKind::Expressway
+        } else if (e.car_ms as u64) * 10 < (e.length_m as u64) * 1000 {
+            // Faster than 10 m/s: an avenue.
+            StreetKind::Avenue
+        } else {
+            StreetKind::Local
+        }
+    }
+
+    /// From the centre line to where buildings may start: half the paved
+    /// width plus the sidewalk (or verge), metres.
+    pub fn setback_m(self) -> f32 {
+        match self {
+            StreetKind::Removed => 0.0,
+            StreetKind::CarFree => 3.0,
+            StreetKind::Local => 6.5,
+            StreetKind::Avenue => 10.5,
+            StreetKind::Expressway => 11.0,
+        }
+    }
+
+    /// Can buildings face it? Not an expressway: no sidewalk, no door.
+    pub fn has_frontage(self) -> bool {
+        matches!(
+            self,
+            StreetKind::CarFree | StreetKind::Local | StreetKind::Avenue
+        )
     }
 }
 

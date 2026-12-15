@@ -1,0 +1,301 @@
+// Street surfaces: sidewalks, asphalt, lane markings, crossings, a median on
+// expressways and street trees. Draws the street records it is given and
+// contains no simulation rules.
+import * as THREE from "three";
+import { MeshBuilder, hash01 } from "./mesh";
+
+const CAR_FREE = 0;
+const LOCAL = 1;
+const AVENUE = 2;
+const EXPRESSWAY = 3;
+const REMOVED = 4;
+
+/** Paved width between kerbs, by street kind. */
+export const CARRIAGEWAY_M = [6, 8, 14, 19, 0];
+/** Sidewalk (or shoulder) beyond each kerb, by street kind. */
+const SIDEWALK_M = [0, 2.5, 3.5, 1.5, 0];
+
+const ASPHALT = new THREE.Color(0x55595e);
+const PAVING = new THREE.Color(0xd8c9a8);
+const CONCRETE = new THREE.Color(0xbdbab2);
+const SHOULDER = new THREE.Color(0x8b8d8c);
+const WHITE = new THREE.Color(0xf1f1ec);
+const YELLOW = new THREE.Color(0xe3bd43);
+const BARRIER = new THREE.Color(0xc9c7c0);
+const SIDE_COLOR = [PAVING, CONCRETE, CONCRETE, SHOULDER, CONCRETE];
+
+interface Marking {
+  offset: number;
+  width: number;
+  color: THREE.Color;
+  /** Dash and gap lengths; solid if absent. */
+  dash?: [number, number];
+}
+
+/** Lane lines across a street, by kind. Offsets are from the centre line. */
+const MARKINGS: Marking[][] = [
+  [],
+  [{ offset: 0, width: 0.35, color: WHITE, dash: [3, 6] }],
+  [
+    { offset: -0.3, width: 0.25, color: YELLOW },
+    { offset: 0.3, width: 0.25, color: YELLOW },
+    { offset: -3.6, width: 0.25, color: WHITE, dash: [3, 9] },
+    { offset: 3.6, width: 0.25, color: WHITE, dash: [3, 9] },
+  ],
+  [
+    { offset: -1.4, width: 0.3, color: WHITE },
+    { offset: 1.4, width: 0.3, color: WHITE },
+    { offset: -5.1, width: 0.3, color: WHITE, dash: [4, 10] },
+    { offset: 5.1, width: 0.3, color: WHITE, dash: [4, 10] },
+    { offset: -9, width: 0.3, color: WHITE },
+    { offset: 9, width: 0.3, color: WHITE },
+  ],
+  [],
+];
+
+/** Layers drawn bottom to top; each gets a depth offset so none flicker. */
+const Y = { side: 0.12, road: 0.22, mark: 0.3, barrier: 0.32 };
+
+function surface(offset: number, opts: THREE.MeshLambertMaterialParameters = {}): THREE.Material {
+  return new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -offset,
+    polygonOffsetUnits: -offset * 4,
+    ...opts,
+  });
+}
+
+/**
+ * All street meshes for one network. `positions` are node positions in
+ * scene x/z; `streets` are `[a, b, kind, edge]` records.
+ */
+export class Roads {
+  readonly group = new THREE.Group();
+  private road: THREE.Mesh;
+  /** First vertex and vertex count of each street's asphalt, in `road`. */
+  private streetVerts: Int32Array;
+  /** First vertex, vertex count and the incident streets of each junction disc. */
+  private discs: { first: number; count: number; streets: number[]; paved: boolean }[] = [];
+
+  constructor(
+    private readonly streets: Uint32Array,
+    pos: (n: number) => [number, number],
+  ) {
+    const count = streets.length / 4;
+    const live = (i: number) =>
+      streets[4 * i + 2] !== REMOVED && streets[4 * i] !== streets[4 * i + 1];
+
+    // Junction size: the widest street meeting at each node.
+    const radius = new Map<number, number>();
+    const sideRadius = new Map<number, number>();
+    const incident = new Map<number, number[]>();
+    for (let i = 0; i < count; i++) {
+      if (!live(i)) continue;
+      const kind = streets[4 * i + 2];
+      for (const n of [streets[4 * i], streets[4 * i + 1]]) {
+        radius.set(n, Math.max(radius.get(n) ?? 0, CARRIAGEWAY_M[kind] / 2));
+        sideRadius.set(n, Math.max(sideRadius.get(n) ?? 0, CARRIAGEWAY_M[kind] / 2 + SIDEWALK_M[kind]));
+        const list = incident.get(n) ?? [];
+        list.push(i);
+        incident.set(n, list);
+      }
+    }
+    // Streets are listed once per direction for two-way streets; count
+    // distinct neighbours for junction degree.
+    const degree = (n: number) => {
+      const others = new Set<number>();
+      for (const i of incident.get(n) ?? []) {
+        others.add(streets[4 * i] === n ? streets[4 * i + 1] : streets[4 * i]);
+      }
+      return others.size;
+    };
+
+    const side = new MeshBuilder();
+    const road = new MeshBuilder();
+    const mark = new MeshBuilder();
+    const barrier = new MeshBuilder();
+    const trees: [number, number, number][] = [];
+    this.streetVerts = new Int32Array(count * 2);
+
+    for (let i = 0; i < count; i++) {
+      this.streetVerts[2 * i] = road.vertexCount;
+      if (!live(i)) continue;
+      const [a, b, kind] = [streets[4 * i], streets[4 * i + 1], streets[4 * i + 2]];
+      const [ax, az] = pos(a);
+      const [bx, bz] = pos(b);
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.01) continue;
+      const half = CARRIAGEWAY_M[kind] / 2;
+      const sw = SIDEWALK_M[kind];
+      if (sw > 0) side.strip(ax, az, bx, bz, 2 * (half + sw), Y.side, SIDE_COLOR[kind]);
+      road.strip(ax, az, bx, bz, 2 * half, Y.road, kind === CAR_FREE ? PAVING : ASPHALT);
+      this.streetVerts[2 * i + 1] = 4;
+
+      const [dx, dz] = [(bx - ax) / len, (bz - az) / len];
+      const [nx, nz] = [-dz, dx];
+      const t0 = (radius.get(a) ?? 0) + 0.5;
+      const t1 = len - (radius.get(b) ?? 0) - 0.5;
+      const at = (t: number, off: number): [number, number] => [ax + dx * t + nx * off, az + dz * t + nz * off];
+
+      if (t1 > t0) {
+        for (const m of MARKINGS[kind]) {
+          const [step, on] = m.dash ? [m.dash[0] + m.dash[1], m.dash[0]] : [t1 - t0, t1 - t0];
+          for (let t = t0; t < t1; t += step) {
+            const [px, pz] = at(t, m.offset);
+            const [qx, qz] = at(Math.min(t + on, t1), m.offset);
+            mark.strip(px, pz, qx, qz, m.width, Y.mark, m.color);
+          }
+        }
+        if (kind === EXPRESSWAY) {
+          const [px, pz] = at(t0, 0);
+          const [qx, qz] = at(t1, 0);
+          barrier.strip(px, pz, qx, qz, 1.2, Y.barrier, BARRIER);
+        }
+        // Zebra crossings where streets meet, on local streets and avenues.
+        if (kind === LOCAL || kind === AVENUE) {
+          for (const [node, from, dir] of [[a, t0, 1], [b, t1, -1]] as const) {
+            if (degree(node) < 3 || t1 - t0 < 12) continue;
+            for (let off = -half + 0.9; off <= half - 0.6; off += 1.2) {
+              const [px, pz] = at(from + dir * 0.5, off);
+              const [qx, qz] = at(from + dir * 3.5, off);
+              mark.strip(px, pz, qx, qz, 0.6, Y.mark, WHITE);
+            }
+          }
+        }
+      }
+
+      // Street trees: along both sides of car-free streets and avenues.
+      // Two-way streets are listed twice; plant only from the lower id.
+      if ((kind === CAR_FREE || kind === AVENUE) && a < b) {
+        const off = kind === CAR_FREE ? half + 2 : half + sw - 1;
+        const s0 = (sideRadius.get(a) ?? 0) + 4;
+        const s1 = len - (sideRadius.get(b) ?? 0) - 4;
+        for (let t = s0; t <= s1; t += 14) {
+          for (const sgn of [-1, 1]) {
+            const [px, pz] = at(t, sgn * off);
+            trees.push([px, pz, hash01(px, pz)]);
+          }
+        }
+      }
+    }
+
+    // Junction discs round off corners and fill the gaps between streets.
+    for (const [n, list] of incident) {
+      const [x, z] = pos(n);
+      const paved = list.every((i) => streets[4 * i + 2] === CAR_FREE);
+      const sr = sideRadius.get(n)!;
+      const r = radius.get(n)!;
+      if (sr > r) side.disc(x, z, sr, Y.side, paved ? PAVING : CONCRETE, 20);
+      const first = road.vertexCount;
+      road.disc(x, z, r, Y.road, paved ? PAVING : ASPHALT, 20);
+      this.discs.push({ first, count: 20, streets: list, paved });
+    }
+
+    const add = (b: MeshBuilder, mat: THREE.Material, shadows = true) => {
+      if (b.vertexCount === 0) return undefined;
+      const mesh = new THREE.Mesh(b.geometry(), mat);
+      mesh.receiveShadow = shadows;
+      this.group.add(mesh);
+      return mesh;
+    };
+    add(side, surface(1));
+    this.road = new THREE.Mesh(road.geometry(), surface(2));
+    this.road.receiveShadow = true;
+    this.group.add(this.road);
+    add(mark, surface(3));
+    const wall = add(barrier, surface(4));
+    if (wall) wall.castShadow = true;
+    if (trees.length) this.group.add(streetTrees(trees));
+  }
+
+  /**
+   * Colours the asphalt by street kind, or by daily car volume per edge
+   * when given: green when quiet, through yellow, to red on the busiest
+   * street. Streets no car used are pale grey; car-free streets keep their
+   * paving.
+   */
+  color(volume?: Uint32Array) {
+    const recs = this.streets;
+    const count = recs.length / 4;
+    const colors = this.road.geometry.getAttribute("color") as THREE.BufferAttribute;
+    let max = 1;
+    if (volume) for (let i = 0; i < count; i++) max = Math.max(max, volume[recs[4 * i + 3]] ?? 0);
+    const streetColor = (i: number, out: THREE.Color) => {
+      const kind = recs[4 * i + 2];
+      if (kind === CAR_FREE) return out.copy(PAVING);
+      if (!volume) return out.copy(ASPHALT);
+      const v = volume[recs[4 * i + 3]] ?? 0;
+      if (v === 0) return out.set(0xa3a7ab);
+      return out.setHSL((1 - Math.sqrt(v / max)) * 0.33, 0.75, 0.45);
+    };
+    const c = new THREE.Color();
+    const fill = (first: number, n: number) => {
+      for (let v = first; v < first + n; v++) colors.setXYZ(v, c.r, c.g, c.b);
+    };
+    for (let i = 0; i < count; i++) {
+      if (this.streetVerts[2 * i + 1] === 0) continue;
+      streetColor(i, c);
+      fill(this.streetVerts[2 * i], this.streetVerts[2 * i + 1]);
+    }
+    // A junction takes the colour of its busiest street.
+    for (const d of this.discs) {
+      if (d.paved) c.copy(PAVING);
+      else if (!volume) c.copy(ASPHALT);
+      else {
+        let best = -1;
+        for (const i of d.streets) {
+          if (recs[4 * i + 2] === CAR_FREE) continue;
+          if (best < 0 || (volume[recs[4 * i + 3]] ?? 0) > (volume[recs[4 * best + 3]] ?? 0)) best = i;
+        }
+        streetColor(best, c);
+      }
+      fill(d.first, d.count);
+    }
+    colors.needsUpdate = true;
+  }
+
+  dispose() {
+    this.group.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.geometry.dispose();
+        (o.material as THREE.Material).dispose();
+      }
+    });
+  }
+}
+
+/** Instanced trees: a trunk and a rounded crown, sized and tinted by `t`. */
+function streetTrees(spots: [number, number, number][]): THREE.InstancedMesh {
+  const b = new MeshBuilder();
+  const trunk = new THREE.Color(0x6b5340);
+  b.walls(-0.3, -0.3, 0.3, 0.3, 0, 3, trunk);
+  // An octahedron-like crown: two square pyramids, rotated 45 degrees.
+  const crown = new THREE.Color(0xffffff);
+  const r = 3.2;
+  const [lo, mid, hi] = [2.4, 5.2, 9];
+  const ring: [number, number][] = [];
+  for (let i = 0; i < 8; i++) ring.push([r * Math.cos((i * Math.PI) / 4), r * Math.sin((i * Math.PI) / 4)]);
+  for (let i = 0; i < 8; i++) {
+    const [p, q] = [ring[i], ring[(i + 1) % 8]];
+    b.poly([[q[0], mid, q[1]], [p[0], mid, p[1]], [0, hi, 0]], crown);
+    b.poly([[p[0], mid, p[1]], [q[0], mid, q[1]], [0, lo, 0]], crown);
+  }
+  const geo = b.geometry();
+  // The trunk keeps its colour; the crown takes each tree's green.
+  const mesh = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true }), spots.length);
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const c = new THREE.Color();
+  spots.forEach(([x, z, t], i) => {
+    const s = 0.8 + 0.4 * t;
+    q.setFromAxisAngle(up, t * Math.PI);
+    m.compose(new THREE.Vector3(x, 0, z), q, new THREE.Vector3(s, s, s));
+    mesh.setMatrixAt(i, m);
+    mesh.setColorAt(i, c.setHSL(0.24 + 0.08 * t, 0.45, 0.32 + 0.08 * t));
+  });
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}

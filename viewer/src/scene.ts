@@ -2,17 +2,10 @@
 // it is given; contains no simulation rules.
 import * as THREE from "three";
 import { MapControls } from "three/examples/jsm/controls/MapControls.js";
+import { buildBuildings } from "./buildings";
 import type { Line } from "./protocol";
-
-const STRIDE = 9; // floats per building record
-const STOREY_M = 3.2;
-
-// Street kinds from crates/wasm: car-free, local, avenue, expressway, removed.
-const STREET_WIDTH = [4, 8, 14, 20, 0];
-const STREET_COLOR = [0xd9cfb8, 0x8a8f94, 0x6c7176, 0x4f5459, 0xa9bf8f].map((c) => new THREE.Color(c));
-
-// Housing, retail, office, workshop, civic.
-const USE_COLOR = [0xe8d2a6, 0xe07a4f, 0x6f8fc9, 0x9a8f80, 0x7fb07a].map((c) => new THREE.Color(c));
+import { Roads } from "./roads";
+import { Fleet } from "./vehicles";
 
 /** Converts simulation metres (x east, y north) to scene coordinates. */
 function toScene(x: number, y: number, centre: THREE.Vector2): [number, number] {
@@ -28,15 +21,14 @@ export class CityScene {
   private positions?: Float32Array;
   private volume?: Uint32Array;
   private ground?: THREE.Mesh;
-  private streets?: THREE.Mesh;
+  private roads?: Roads;
   private streetRecords?: Uint32Array;
-  private buildings?: THREE.InstancedMesh;
+  private buildings?: THREE.Group;
   private grid?: THREE.GridHelper;
   private sun: THREE.DirectionalLight;
   private lines = new THREE.Group();
   private preview = new THREE.Group();
-  private cars = movers(20000, [14, 5, 6], 0xf4f1ea);
-  private transit = movers(400, [34, 6, 7], 0xffffff);
+  private fleet = new Fleet(20000, 400);
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
@@ -46,13 +38,15 @@ export class CityScene {
     this.scene.background = new THREE.Color(0xcfd8dc);
     this.scene.fog = new THREE.Fog(0xcfd8dc, 6000, 14000);
 
-    this.camera = new THREE.PerspectiveCamera(45, 1, 10, 30000);
+    this.camera = new THREE.PerspectiveCamera(45, 1, 20, 30000);
     this.camera.position.set(700, 1100, 1500);
     this.controls = new MapControls(this.camera, canvas);
     this.controls.maxPolarAngle = Math.PI * 0.45;
     this.controls.minDistance = 100;
     this.controls.maxDistance = 12000;
     this.controls.enableDamping = true;
+    this.controls.screenSpacePanning = false; // pan along the ground
+    this.setBuilding(false);
 
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8d8a7a, 1.6));
     const sun = (this.sun = new THREE.DirectionalLight(0xfff4e0, 2.2));
@@ -65,7 +59,7 @@ export class CityScene {
     s.far = 8000;
     this.scene.add(sun);
 
-    this.scene.add(this.cars, this.transit, this.lines, this.preview);
+    this.scene.add(this.fleet.cars, this.fleet.transit, this.lines, this.preview);
 
     window.addEventListener("resize", () => this.resize());
     this.resize();
@@ -73,6 +67,55 @@ export class CityScene {
       this.controls.update();
       this.renderer.render(this.scene, this.camera);
     });
+  }
+
+  /**
+   * Mouse buttons: right-drag always pans and middle-drag turns. Left-drag
+   * also pans while just looking, and is free for clicks while building.
+   */
+  setBuilding(building: boolean) {
+    this.controls.mouseButtons = {
+      LEFT: building ? null : THREE.MOUSE.PAN,
+      MIDDLE: THREE.MOUSE.ROTATE,
+      RIGHT: THREE.MOUSE.PAN,
+    };
+    // Touch: while looking, one finger pans and two pinch to zoom and drag
+    // to turn. While building, one finger taps and two fingers pan and zoom.
+    this.controls.touches = {
+      ONE: building ? null : THREE.TOUCH.PAN,
+      TWO: building ? THREE.TOUCH.DOLLY_PAN : THREE.TOUCH.DOLLY_ROTATE,
+    };
+  }
+
+  /**
+   * Moves the view from held keys: `forward`/`right` in -1..1 slide over
+   * the ground, `turn` in -1..1 orbits, `zoom` in -1..1 moves closer or
+   * further. Speed scales with height so it feels the same at any zoom.
+   */
+  nudge(dt: number, forward: number, right: number, turn: number, zoom: number) {
+    const cam = this.camera.position;
+    const target = this.controls.target;
+    const offset = cam.clone().sub(target);
+    if (forward || right) {
+      const ahead = new THREE.Vector3(-offset.x, 0, -offset.z).normalize();
+      const side = new THREE.Vector3(-ahead.z, 0, ahead.x);
+      const speed = Math.max(150, offset.length()) * 0.5 * dt;
+      const move = ahead.multiplyScalar(forward * speed).add(side.multiplyScalar(right * speed));
+      cam.add(move);
+      target.add(move);
+    }
+    if (turn) {
+      offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), turn * 1.6 * dt);
+      cam.copy(target).add(offset);
+    }
+    if (zoom) {
+      const len = THREE.MathUtils.clamp(
+        offset.length() * Math.exp(-zoom * 1.5 * dt),
+        this.controls.minDistance,
+        this.controls.maxDistance,
+      );
+      cam.copy(target).add(offset.setLength(len));
+    }
   }
 
   resize() {
@@ -92,14 +135,14 @@ export class CityScene {
     const side = size + 2000;
     this.ground = new THREE.Mesh(
       new THREE.PlaneGeometry(side, side),
-      new THREE.MeshLambertMaterial({ color: 0xa9bf8f }),
+      new THREE.MeshLambertMaterial({ color: 0x9fb784 }),
     );
     this.ground.rotation.x = -Math.PI / 2;
     this.ground.receiveShadow = true;
     // Faint 100 m grid, for judging distances while drawing.
     const cells = Math.round(side / 100);
-    this.grid = new THREE.GridHelper(cells * 100, cells, 0x8fa676, 0x9db384);
-    this.grid.position.y = 0.05;
+    this.grid = new THREE.GridHelper(cells * 100, cells, 0x93ab79, 0x93ab79);
+    this.grid.position.y = 0.03;
     this.scene.add(this.ground, this.grid);
     const sc = this.sun.shadow.camera;
     sc.left = sc.bottom = -size / 2 - 300;
@@ -120,7 +163,7 @@ export class CityScene {
     clearGroup(this.lines);
     // Each frequency line is one route per direction: draw each name once.
     const seen = new Set<string>();
-    const stopGeo = new THREE.CylinderGeometry(9, 9, 2, 16);
+    const stopGeo = new THREE.CylinderGeometry(4.5, 4.5, 1, 16);
     for (const line of lines) {
       if (seen.has(line.name)) continue;
       seen.add(line.name);
@@ -129,14 +172,20 @@ export class CityScene {
       const geo = ribbons(n - 1, (i) => {
         const [ax, az] = pos(line.nodes[i]);
         const [bx, bz] = pos(line.nodes[i + 1]);
-        return { ax, az, bx, bz, width: 5, y: 0.6 };
+        return { ax, az, bx, bz, width: 2.4, y: 0.35 };
       });
-      const mat = new THREE.MeshLambertMaterial({ color });
+      // A coloured track down the street, drawn over the road markings.
+      const mat = new THREE.MeshLambertMaterial({
+        color,
+        polygonOffset: true,
+        polygonOffsetFactor: -5,
+        polygonOffsetUnits: -20,
+      });
       this.lines.add(new THREE.Mesh(geo, mat));
       for (const node of line.nodes) {
         const stop = new THREE.Mesh(stopGeo, mat);
         const [x, z] = pos(node);
-        stop.position.set(x, 1, z);
+        stop.position.set(x, 0.5, z);
         this.lines.add(stop);
       }
     }
@@ -178,25 +227,16 @@ export class CityScene {
     for (const child of this.preview.children) child.renderOrder = 10;
   }
 
-  /** Rebuilds the street surface, e.g. after a street was changed. */
+  /** Rebuilds the street surfaces, e.g. after a street was changed. */
   setStreets(streets: Uint32Array) {
     const positions = this.positions!;
-    const pos = (n: number) => toScene(positions[2 * n], positions[2 * n + 1], this.centre);
-    if (this.streets) {
-      this.scene.remove(this.streets);
-      this.streets.geometry.dispose();
+    if (this.roads) {
+      this.scene.remove(this.roads.group);
+      this.roads.dispose();
     }
     this.streetRecords = streets;
-    this.streets = new THREE.Mesh(
-      ribbons(streets.length / 4, (i) => {
-        const [ax, az] = pos(streets[4 * i]);
-        const [bx, bz] = pos(streets[4 * i + 1]);
-        return { ax, az, bx, bz, width: STREET_WIDTH[streets[4 * i + 2]], y: 0.2 };
-      }),
-      new THREE.MeshLambertMaterial({ vertexColors: true }),
-    );
-    this.streets.receiveShadow = true;
-    this.scene.add(this.streets);
+    this.roads = new Roads(streets, (n) => toScene(positions[2 * n], positions[2 * n + 1], this.centre));
+    this.scene.add(this.roads.group);
     this.colorStreets(this.volume);
   }
 
@@ -227,87 +267,26 @@ export class CityScene {
   /** Colours streets by kind, or by daily car volume when given. */
   colorStreets(volume?: Uint32Array) {
     this.volume = volume;
-    const recs = this.streetRecords;
-    if (!this.streets || !recs) return;
-    const colors = this.streets.geometry.getAttribute("color") as THREE.BufferAttribute;
-    const count = recs.length / 4;
-    let max = 1;
-    if (volume) for (let i = 0; i < count; i++) max = Math.max(max, volume[recs[4 * i + 3]] ?? 0);
-    const c = new THREE.Color();
-    for (let i = 0; i < count; i++) {
-      if (volume) {
-        // Green (empty) through yellow to red (busiest street of the day).
-        // Streets no car used stay grey.
-        const v = volume[recs[4 * i + 3]] ?? 0;
-        if (recs[4 * i + 2] === 0) c.copy(STREET_COLOR[0]);
-        else if (v === 0) c.set(0xb0b4b8);
-        else c.setHSL((1 - Math.sqrt(v / max)) * 0.33, 0.85, 0.45);
-      } else {
-        c.copy(STREET_COLOR[recs[4 * i + 2]]);
-      }
-      for (let v = 0; v < 4; v++) colors.setXYZ(4 * i + v, c.r, c.g, c.b);
-    }
-    colors.needsUpdate = true;
+    this.roads?.color(volume);
   }
 
-  /**
-   * Places cars (4 floats each) and transit vehicles (5 floats each) from
-   * the simulation. Vehicles keep right: each is drawn offset from the
-   * street centre line to the right of its direction of travel.
-   */
+  /** Places cars (5 floats each) and transit vehicles (5 floats each). */
   setMovers(cars: Float32Array, transit: Float32Array) {
-    placeMovers(this.cars, cars, 4, 5, this.centre);
-    placeMovers(this.transit, transit, 5, 3, this.centre, (rec, c) => c.set(TRANSIT_COLOR[rec] ?? 0xffffff));
+    this.fleet.set(cars, transit, (x, y) => toScene(x, y, this.centre));
   }
 
   /** Replaces all buildings with the given records. */
   setBuildings(records: Float32Array) {
-    const count = records.length / STRIDE;
-    if (!this.buildings || this.buildings.instanceMatrix.count < count) {
-      if (this.buildings) {
-        this.scene.remove(this.buildings);
-        this.buildings.dispose();
-      }
-      const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
-      const capacity = Math.max(256, count * 2);
-      this.buildings = new THREE.InstancedMesh(box, new THREE.MeshLambertMaterial(), capacity);
-      this.buildings.castShadow = true;
-      this.buildings.receiveShadow = true;
-      this.scene.add(this.buildings);
+    if (this.buildings) {
+      this.scene.remove(this.buildings);
+      this.buildings.traverse((o) => {
+        if (o instanceof THREE.Mesh) o.geometry.dispose();
+      });
     }
-    const mesh = this.buildings;
-    const m = new THREE.Matrix4();
-    const color = new THREE.Color();
-    for (let i = 0; i < count; i++) {
-      const r = i * STRIDE;
-      const [x, z] = toScene(records[r], records[r + 1], this.centre);
-      const side = Math.sqrt(records[r + 2]);
-      const height = records[r + 3] * STOREY_M;
-      // Sit the building on the block corner opposite the street node, so
-      // it does not cover the intersection.
-      m.makeScale(side, height, side).setPosition(x + 50, 0, z - 50);
-      mesh.setMatrixAt(i, m);
-      mesh.setColorAt(i, dominantUseColor(records, r + 4, color));
-    }
-    mesh.count = count;
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    this.buildings = buildBuildings(records, (x, y) => toScene(x, y, this.centre));
+    this.scene.add(this.buildings);
   }
 }
-
-/** Colour of the use with the most floor space; mixed buildings blend toward it. */
-function dominantUseColor(rec: Float32Array, offset: number, out: THREE.Color): THREE.Color {
-  let best = 0;
-  let total = 0;
-  for (let u = 0; u < 5; u++) {
-    total += rec[offset + u];
-    if (rec[offset + u] > rec[offset + best]) best = u;
-  }
-  out.set(0, 0, 0);
-  for (let u = 0; u < 5; u++) out.add(USE_COLOR[u].clone().multiplyScalar(rec[offset + u] / Math.max(total, 1)));
-  return out.lerp(USE_COLOR[best], 0.5);
-}
-
 /** Removes and frees everything in a group. */
 function clearGroup(g: THREE.Group) {
   for (const c of [...g.children]) {
@@ -334,53 +313,6 @@ function distToSegment(px: number, py: number, ax: number, ay: number, bx: numbe
   const [dx, dy] = [bx - ax, by - ay];
   const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
-const TRANSIT_COLOR = [0x2e86c1, 0xc0392b, 0x8e44ad, 0x2c3e50];
-
-/** An instanced box for vehicles, drawn exaggerated so they show at city scale. */
-function movers(capacity: number, [length, width, height]: number[], color: number): THREE.InstancedMesh {
-  const geo = new THREE.BoxGeometry(length, height, width).translate(0, height / 2 + 0.5, 0);
-  const mesh = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ color }), capacity);
-  mesh.count = 0;
-  mesh.frustumCulled = false;
-  mesh.setColorAt(0, new THREE.Color(color));
-  return mesh;
-}
-
-const _m = new THREE.Matrix4();
-const _q = new THREE.Quaternion();
-const _p = new THREE.Vector3();
-const _s = new THREE.Vector3(1, 1, 1);
-const _up = new THREE.Vector3(0, 1, 0);
-const _c = new THREE.Color();
-
-function placeMovers(
-  mesh: THREE.InstancedMesh,
-  recs: Float32Array,
-  stride: number,
-  keepRightM: number,
-  centre: THREE.Vector2,
-  colorOf?: (kind: number, out: THREE.Color) => void,
-) {
-  const count = Math.min(recs.length / stride, mesh.instanceMatrix.count);
-  for (let i = 0; i < count; i++) {
-    const r = i * stride;
-    const [dx, dy] = [recs[r + 2], recs[r + 3]];
-    // Right of travel in simulation coordinates (y north) is (dy, -dx).
-    const [x, z] = toScene(recs[r] + dy * keepRightM, recs[r + 1] - dx * keepRightM, centre);
-    _p.set(x, 0, z);
-    // Box length runs along scene x; scene z is minus simulation y.
-    _q.setFromAxisAngle(_up, Math.atan2(dy, dx));
-    mesh.setMatrixAt(i, _m.compose(_p, _q, _s));
-    if (colorOf) {
-      colorOf(recs[r + 4], _c);
-      mesh.setColorAt(i, _c);
-    }
-  }
-  mesh.count = count;
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
 }
 
 interface Segment {

@@ -6,16 +6,17 @@
 //! GPU buffers without per-item objects.
 
 use lc_land::parcels::USES;
-use lc_network::Modes;
 use lc_sim::scenario::sandbox_town;
 use lc_sim::{City, StreetKind};
 use lc_transit::Vehicle;
 use wasm_bindgen::prelude::*;
 
 /// Floats per building record in [`Sim::buildings`].
-pub const BUILDING_STRIDE: usize = 9;
-/// Floats per car record in [`Sim::cars_at`].
+pub const BUILDING_STRIDE: usize = 12;
+/// Floats per mover position: `[x, y, dir_x, dir_y]`.
 pub const MOVER_STRIDE: usize = 4;
+/// Floats per car record in [`Sim::cars_at`]: a mover plus the car's id.
+pub const CAR_STRIDE: usize = MOVER_STRIDE + 1;
 /// Values per street record in [`Sim::streets`].
 pub const STREET_STRIDE: usize = 4;
 
@@ -198,17 +199,12 @@ impl Sim {
                 if a >= e.to {
                     continue;
                 }
-                let kind = if e.modes == Modes::empty() {
-                    STREET_REMOVED
-                } else if !e.modes.contains(Modes::CAR) {
-                    STREET_CAR_FREE
-                } else if !e.modes.contains(Modes::WALK) {
-                    STREET_EXPRESSWAY
-                } else if e.car_ms * 10 < e.length_m * 1000 {
-                    // Faster than 10 m/s: an avenue.
-                    STREET_AVENUE
-                } else {
-                    STREET_LOCAL
+                let kind = match StreetKind::of_edge(e) {
+                    StreetKind::Removed => STREET_REMOVED,
+                    StreetKind::CarFree => STREET_CAR_FREE,
+                    StreetKind::Expressway => STREET_EXPRESSWAY,
+                    StreetKind::Avenue => STREET_AVENUE,
+                    StreetKind::Local => STREET_LOCAL,
                 };
                 out.extend_from_slice(&[a, e.to, kind, i as u32]);
             }
@@ -217,15 +213,17 @@ impl Sim {
     }
 
     /// One record per building, [`BUILDING_STRIDE`] floats each:
-    /// `[x, y, footprint_m2, floors, housing_m2, retail_m2, office_m2,
-    /// workshop_m2, civic_m2]`.
+    /// `[x0, y0, x1, y1, lot_depth_m, footprint_m2, floors, housing_m2,
+    /// retail_m2, office_m2, workshop_m2, civic_m2]`. The lot's front edge
+    /// runs along the sidewalk from (x0, y0) to (x1, y1); the lot reaches
+    /// `lot_depth_m` back from it, on the left of that direction.
     pub fn buildings(&self) -> Vec<f32> {
-        let pos = self.city.network.positions();
         let land = &self.city.land;
         let mut out = Vec::with_capacity(land.buildings.len() * BUILDING_STRIDE);
         for b in &land.buildings {
-            let [x, y] = pos[land.parcels[b.parcel as usize].node as usize];
-            out.extend_from_slice(&[x, y, b.footprint_m2, b.floors as f32]);
+            let p = &land.parcels[b.parcel as usize];
+            let [[x0, y0], [x1, y1]] = p.front;
+            out.extend_from_slice(&[x0, y0, x1, y1, p.depth_m, b.footprint_m2, b.floors as f32]);
             for u in USES {
                 out.push(b.floor_m2[u.index()]);
             }
@@ -290,18 +288,19 @@ impl Sim {
     }
 
     /// Cars on the road at `t_ms` (ms since midnight) during the last
-    /// traffic day, [`MOVER_STRIDE`] floats each: `[x, y, dir_x, dir_y]`,
-    /// where `dir` is the unit direction of travel. Empty before the first
-    /// traffic day.
+    /// traffic day, [`CAR_STRIDE`] floats each: `[x, y, dir_x, dir_y, id]`,
+    /// where `dir` is the unit direction of travel and `id` stays the same
+    /// for one car all day. Empty before the first traffic day.
     pub fn cars_at(&self, t_ms: f64) -> Vec<f32> {
         let Some(drive) = &self.city.last_drive else {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for (link, frac) in drive.cars_at(t_ms.max(0.0) as u64) {
+        for (journey, link, frac) in drive.cars_at(t_ms.max(0.0) as u64) {
             let a = self.edge_from[link as usize];
             let b = self.city.network.edge(link as usize).to;
             self.push_mover(&mut out, a, b, frac);
+            out.push(journey as f32);
         }
         out
     }
@@ -488,10 +487,16 @@ mod tests {
         let b = sim.buildings();
         assert!(!b.is_empty() && b.len().is_multiple_of(BUILDING_STRIDE));
         for r in b.chunks(BUILDING_STRIDE) {
-            assert!(r[0] % 100.0 == 0.0 && r[1] % 100.0 == 0.0);
-            assert!(r[3] >= 1.0);
-            let floor: f32 = r[4..].iter().sum();
-            assert!(floor > 0.0 && floor <= r[2] * r[3] * 1.001);
+            // On a lot along a street: about 14 m wide, up to 28 m deep.
+            let frontage = (r[2] - r[0]).hypot(r[3] - r[1]);
+            assert!(
+                (6.0..=25.0).contains(&frontage) && (8.0..=28.0).contains(&r[4]),
+                "{r:?}"
+            );
+            assert!(r[5] <= frontage * r[4] * 1.001);
+            assert!(r[6] >= 1.0);
+            let floor: f32 = r[7..].iter().sum();
+            assert!(floor > 0.0 && floor <= r[5] * r[6] * 1.001);
         }
     }
 
@@ -536,7 +541,7 @@ mod tests {
             peak.len(),
             night.len()
         );
-        assert!(on_map(&peak, MOVER_STRIDE));
+        assert!(on_map(&peak, CAR_STRIDE));
         let transit = sim.transit_at(8.0 * 3.6e6);
         assert!(!transit.is_empty() && on_map(&transit, MOVER_STRIDE + 1));
         assert!(sim.transit_at(2.0 * 3.6e6).is_empty(), "no service at 2 am");
@@ -604,7 +609,9 @@ mod tests {
         }
         assert!(sim.households() > 0);
         sim.traffic_day();
-        assert!(!sim.cars_at(8.0 * 3.6e6).is_empty() || sim.link_volume().iter().all(|&v| v == 0));
+        // Some car is on the road at some point in the day if any drove.
+        let driving = (0..96).any(|q| !sim.cars_at(q as f64 * 15.0 * 60_000.0).is_empty());
+        assert!(driving || sim.link_volume().iter().all(|&v| v == 0));
         // Editing after a traffic day drops the stale replay.
         assert!(sim.draw_street(0.0, 900.0, 800.0, 900.0, STREET_AVENUE));
         assert!(sim.cars_at(8.0 * 3.6e6).is_empty() && sim.link_volume().is_empty());

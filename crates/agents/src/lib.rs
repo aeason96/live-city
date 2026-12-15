@@ -15,4 +15,4 @@ pub mod population;
 
 pub use choice::{plan_trips, ChoiceParams, Network, Opportunities, StopAccess, TravelMode, Trip};
 pub use plan::{Activity, ActivityKind, DayPlan};
-pub use population::{generate, Household, Person, Population, PopulationSpec, Role};
+pub use population::{cars_for, generate, Household, Person, Population, PopulationSpec, Role};
