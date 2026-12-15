@@ -24,8 +24,12 @@ export type ToWorker =
   /** Grow one day, then plan and drive its traffic. */
   | { type: "day" }
   | { type: "policy"; name: string; value: number }
-  /** Who is moving at `t` (ms), each trip slowed `slow` times. */
-  | { type: "movers"; t: number; slow: number }
+  /**
+   * Who is moving at `t` (ms) on traffic day `day`, each trip slowed
+   * `slow` times. `day` may be the one before the worker's latest, which
+   * is worked out ahead in the evening.
+   */
+  | { type: "movers"; t: number; slow: number; day: number }
   | { type: "street"; a: number; b: number; kind: number };
 
 export interface Line {
