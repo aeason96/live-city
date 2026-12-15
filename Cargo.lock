@@ -54,6 +54,7 @@ name = "lc-land"
 version = "0.1.0"
 dependencies = [
  "lc-network",
+ "rayon",
 ]
 
 [[package]]

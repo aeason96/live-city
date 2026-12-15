@@ -1,3 +1,12 @@
-//! Parcels, accessibility, land value and developer agents. No zoning.
+//! Parcels, buildings, accessibility, land value and developers.
 //!
-//! Milestone 3. See `docs/design.md`, section "Land development without zoning".
+//! There is **no zoning**. A building is a stack of floor space, and each
+//! square metre has a use (housing, retail, office, workshop, civic). What
+//! gets built where is decided by developers comparing returns, which come
+//! from accessibility, demand and the limits that policies set.
+
+pub mod accessibility;
+pub mod parcels;
+
+pub use accessibility::{accessibility, AccessParams};
+pub use parcels::{Building, BuildingId, Land, Parcel, ParcelId, Use, USES};

@@ -4,6 +4,7 @@
 pub mod scenario;
 
 use lc_agents::{ChoiceParams, Network, Opportunities, Population, StopAccess, Trip};
+use lc_land::Land;
 use lc_movement::{CarJourney, Links};
 use lc_network::ChQuery;
 use lc_network::{ContractionHierarchy, Graph, Profile};
@@ -27,6 +28,8 @@ pub struct City {
     pub network: Graph,
     pub timetable: Timetable,
     pub population: Population,
+    /// Parcels and buildings.
+    pub land: Land,
     pub opportunities: Opportunities,
     pub choice: ChoiceParams,
     /// Trips planned for the current day.
@@ -94,6 +97,7 @@ impl City {
             network,
             timetable: Timetable::default(),
             population: Population::default(),
+            land: Land::default(),
             opportunities: Opportunities::default(),
             choice: ChoiceParams::default(),
             trips: Vec::new(),
