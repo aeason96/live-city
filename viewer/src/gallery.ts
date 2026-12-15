@@ -447,8 +447,9 @@ renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
 renderer.shadowMap.enabled = true;
 renderer.localClippingEnabled = true;
 const stage = new Stage();
+// A mouse drag stops when its button is released; touch keeps a short glide.
+canvas.addEventListener("pointerdown", (e) => (controls.enableDamping = e.pointerType === "touch"));
 const controls = new OrbitControls(stage.camera, canvas);
-controls.enableDamping = true;
 controls.maxPolarAngle = Math.PI * 0.49;
 controls.autoRotate = !matchMedia("(prefers-reduced-motion: reduce)").matches;
 controls.autoRotateSpeed = 1.2;
