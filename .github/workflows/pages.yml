@@ -5,8 +5,8 @@ name: Pages
 # aeason96/live-city-public, whose GitHub Pages serves it. This repo stays
 # private; only the built site is public.
 #
-# Needs the secret PUBLIC_SITE_DEPLOY_KEY: the private half of an SSH deploy
-# key that has write access on aeason96/live-city-public.
+# Needs the secret PUBLIC_SITE_TOKEN: a fine-grained personal access token
+# limited to aeason96/live-city-public with Contents: read and write.
 on:
   push:
     branches: [main]
@@ -44,7 +44,7 @@ jobs:
       - name: Publish to aeason96/live-city-public
         uses: peaceiris/actions-gh-pages@v4
         with:
-          deploy_key: ${{ secrets.PUBLIC_SITE_DEPLOY_KEY }}
+          personal_token: ${{ secrets.PUBLIC_SITE_TOKEN }}
           external_repository: aeason96/live-city-public
           publish_branch: gh-pages
           publish_dir: viewer/dist
