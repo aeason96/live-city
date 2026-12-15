@@ -44,3 +44,17 @@ day at a time (developers build, people move in). **Run a traffic day** plans
 everyone's trips and drives them; streets are then coloured by car volume
 (grey = unused, green to red = busiest). Add `?seed=N` to the URL for a
 different town. The simulation runs in a Web Worker.
+
+## Model gallery
+
+`gallery.html` shows every model the viewer draws (each building type,
+construction stages, vehicles, people) and every colour list they pick from,
+built by the same code as the city view, so a change to `buildings.ts` or
+`vehicles.ts` shows in both. Each model has a short id (H3, O2, V1...) to
+name it in change requests, and `gallery.html#h3` opens one directly. Online
+at https://aeason96.github.io/live-city/gallery.html .
+
+```sh
+npm run dev           # then open /gallery.html
+npm run gallery       # standalone build into dist-gallery/, no WebAssembly needed
+```

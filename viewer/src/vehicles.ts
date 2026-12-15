@@ -5,7 +5,8 @@
 import * as THREE from "three";
 import { MeshBuilder, hash01, pick } from "./mesh";
 
-const SCALE = 1.5;
+/** Vehicles are drawn this many times life size. */
+export const SCALE = 1.5;
 /** Floats per car record: x, y, dir x, dir y, id. */
 export const CAR_STRIDE = 5;
 /** Floats per transit record: x, y, dir x, dir y, kind. */
@@ -13,15 +14,16 @@ export const TRANSIT_STRIDE = 5;
 
 /** Floats per person record: x, y, dir x, dir y, mode (0 walk, 1 bike), id. */
 export const PERSON_STRIDE = 6;
-const PERSON_SCALE = 2.5;
+/** People are drawn this many times life size. */
+export const PERSON_SCALE = 2.5;
 
 /** Everyday clothing: tops in muted and bright colours. */
-const CLOTHES = [
+export const CLOTHES = [
   0x2d3e50, 0x34495e, 0x7f8c8d, 0xc0392b, 0x27ae60, 0x2980b9, 0xf1c40f, 0x8e44ad, 0xe67e22, 0xecf0f1, 0x5b4636,
 ].map((c) => new THREE.Color(c));
 
 /** Common car paint colours, roughly in proportion to how often they are seen. */
-const PAINT = [
+export const PAINT = [
   0xf2f2f0, 0xf2f2f0, 0xf2f2f0, 0x1d1f22, 0x1d1f22, 0x1d1f22, 0x9a9ea3, 0x9a9ea3, 0x5d6268, 0x5d6268,
   0xa3262a, 0x274b8a, 0x2f5d3e, 0xc8b48c, 0x7a1f2e, 0xd9a02b,
 ].map((c) => new THREE.Color(c));
@@ -30,7 +32,7 @@ const PAINT = [
  * Livery per transit kind (bus, tram, metro, rail), and length, width and
  * height in metres before scaling.
  */
-const TRANSIT: { color: number; size: [number, number, number] }[] = [
+export const TRANSIT: { color: number; size: [number, number, number] }[] = [
   { color: 0x2e86c1, size: [12, 2.55, 3.1] },
   { color: 0xc0392b, size: [32, 2.65, 3.5] },
   { color: 0x8e44ad, size: [60, 2.9, 3.6] },
@@ -42,7 +44,7 @@ const TRANSIT: { color: number; size: [number, number, number] }[] = [
  * body is white so each car's paint colour shows; glass and wheels are
  * dark whatever the paint.
  */
-function carGeometry(): THREE.BufferGeometry {
+export function carGeometry(): THREE.BufferGeometry {
   const b = new MeshBuilder();
   const white = new THREE.Color(1, 1, 1);
   const glass = new THREE.Color(0.16, 0.19, 0.22);
@@ -60,7 +62,7 @@ function carGeometry(): THREE.BufferGeometry {
  * A transit vehicle 1 m long (scaled per kind): body in the livery colour,
  * a dark window band, and a light roof.
  */
-function transitGeometry(): THREE.BufferGeometry {
+export function transitGeometry(): THREE.BufferGeometry {
   const b = new MeshBuilder();
   const white = new THREE.Color(1, 1, 1);
   const band = new THREE.Color(0.18, 0.22, 0.26);
@@ -76,7 +78,7 @@ function transitGeometry(): THREE.BufferGeometry {
  * A person 1.75 m tall facing +x: dark legs, a white top (tinted per
  * person) and a head. With `bike`, seated on a bicycle.
  */
-function personGeometry(bike: boolean): THREE.BufferGeometry {
+export function personGeometry(bike: boolean): THREE.BufferGeometry {
   const b = new MeshBuilder();
   const white = new THREE.Color(1, 1, 1);
   const legs = new THREE.Color(0.2, 0.22, 0.28);
@@ -94,6 +96,16 @@ function personGeometry(bike: boolean): THREE.BufferGeometry {
     b.box(-0.11, -0.11, 0.11, 0.11, 1.5, 1.75, skin);
   }
   return b.geometry().scale(PERSON_SCALE, PERSON_SCALE, PERSON_SCALE);
+}
+
+/**
+ * Scale and livery of a transit vehicle of `kind` (0 bus, 1 tram, 2 metro,
+ * 3 rail): the unit `transitGeometry` stretched to the vehicle's size.
+ */
+export function transitStyle(kind: number, scale: THREE.Vector3, color: THREE.Color) {
+  const t = TRANSIT[kind] ?? TRANSIT[0];
+  scale.set(t.size[0] * 1.2, t.size[2] * 1.2, t.size[1] * 1.2);
+  color.set(t.color);
 }
 
 /** Instanced cars, one colour per car that stays the same all day. */
@@ -132,9 +144,7 @@ export class Fleet {
       c.copy(pick(PAINT, hash01(rec[i + 4])));
     });
     place(this.transit, transit, TRANSIT_STRIDE, 3, toScene, level, (rec, i, s, c) => {
-      const t = TRANSIT[rec[i + 4]] ?? TRANSIT[0];
-      s.set(t.size[0] * 1.2, t.size[2] * 1.2, t.size[1] * 1.2);
-      c.set(t.color);
+      transitStyle(rec[i + 4], s, c);
     });
   }
 

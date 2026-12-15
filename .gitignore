@@ -4,3 +4,4 @@
 *.metrics.json
 /viewer/pkg
 /viewer/pkg-node
+/viewer/dist-gallery

@@ -43,6 +43,19 @@ const SHED_ROOF = new THREE.Color(0x8e9396);
 const CHIMNEY = new THREE.Color(0x8c6a58);
 const PLINTH = new THREE.Color(0xa59c8c);
 
+/** Every colour list buildings pick from, by what it colours. */
+export const PALETTES: Record<string, THREE.Color[]> = {
+  "House walls": HOUSE_WALL,
+  "House roofs": HOUSE_ROOF,
+  "Flat walls": FLAT_WALL,
+  "Shop walls": SHOP_WALL,
+  Awnings: AWNING,
+  "Office walls": OFFICE_WALL,
+  "Workshop walls": SHED_WALL,
+  "Flat roofs": FLAT_ROOFS,
+  "Civic walls and copper": [CIVIC_WALL, COPPER],
+};
+
 type Facade = "house" | "flat" | "office" | "shop" | "shed" | "plain";
 type Parts = Record<Facade, MeshBuilder>;
 

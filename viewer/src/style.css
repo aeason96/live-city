@@ -110,3 +110,4 @@ body.building #view { cursor: crosshair; }
 .land select { flex: 1; padding: 4px; }
 .land button { padding: 5px 8px; border: 1px solid #999; border-radius: 5px; background: #fff; cursor: pointer; }
 @media (pointer: coarse) { .land select, .land button { min-height: 36px; } }
+.gallery-link { margin: 8px 0 0; font-size: 12px; }

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Live City model gallery</title>
+    <meta name="claude:search" content="A browsable catalogue of every 3D model the Live City viewer draws: townhouses, flats, shops, offices, workshops, civic buildings, construction sites, cars, buses, trams, trains, walkers and cyclists. Each model is labelled with a short id, shown as a thumbnail, and opens in a rotatable 3D close-up with its colour variants. A colour section lists every palette the models pick from." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&display=swap" />
+    <link rel="stylesheet" href="./src/gallery.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Every model in the city</h1>
+      <p>These are drawn live by the same code the game uses, so what you see here is what grows on the map. Tap a model to turn it around and page through its colour variants. To ask for a change, comment on a model's name and id (like <b>H3</b>).</p>
+      <nav id="nav" class="scroll"></nav>
+    </header>
+    <main id="models"></main>
+    <dialog id="viewer" aria-labelledby="v-title">
+      <canvas></canvas>
+      <div class="bar">
+        <div class="info">
+          <h2 id="v-title"></h2>
+          <p id="v-note"></p>
+        </div>
+        <div class="controls">
+          <label id="v-progress-box" hidden>Built <input id="v-progress" type="range" min="0" max="1" step="0.01" /></label>
+          <span id="v-variants">
+            <button id="v-prev" aria-label="Previous variant">‹</button>
+            <span id="v-variant"></span>
+            <button id="v-next" aria-label="Next variant">›</button>
+          </span>
+          <button id="v-close">Close</button>
+        </div>
+      </div>
+    </dialog>
+    <script type="module" src="./src/gallery.ts"></script>
+  </body>
+</html>
