@@ -39,6 +39,7 @@ const ROOF_UNIT = new THREE.Color(0xa3a6a9);
 const GLAZING = new THREE.Color(0x4d6170);
 const SHED_ROOF = new THREE.Color(0x8e9396);
 const CHIMNEY = new THREE.Color(0x8c6a58);
+const PLINTH = new THREE.Color(0xa59c8c);
 
 type Facade = "house" | "flat" | "office" | "shop" | "shed" | "plain";
 type Parts = Record<Facade, MeshBuilder>;
@@ -110,7 +111,11 @@ class Frame {
  * Builds every building into a few merged meshes, one per facade texture.
  * `toScene` maps simulation metres to scene x/z.
  */
-export function buildBuildings(records: Float32Array, toScene: (x: number, y: number) => [number, number]): THREE.Group {
+export function buildBuildings(
+  records: Float32Array,
+  toScene: (x: number, y: number) => [number, number],
+  ground: (x: number, y: number) => number = () => 0,
+): THREE.Group {
   const parts: Parts = {
     house: new MeshBuilder(),
     flat: new MeshBuilder(),
@@ -136,6 +141,13 @@ export function buildBuildings(records: Float32Array, toScene: (x: number, y: nu
     const depth = Math.min(lotDepth, Math.max(6, footprint / width));
     const floors = Math.max(1, Math.round(records[r + 6]));
     const uses = Array.from(records.subarray(r + 7, r + 12));
+    // On a slope the ground floor is at street level, at the front door;
+    // where the ground falls away behind, a stone plinth carries it.
+    const at = (u: number, v: number) => ground(x0 + ux * u + vx * v, y0 + uy * u + vy * v);
+    const base = at(width / 2, 0);
+    const foot = Math.min(at(0, 0), at(width, 0), at(0, depth), at(width, depth));
+    for (const b of Object.values(parts)) b.lift = base;
+    if (base - foot > 0.3) f.walls(parts.plain, 0, 0, width, depth, foot - base - 0.5, 0, PLINTH);
     building(parts, f, width, depth, floors, uses, hash01(x0, y0));
   }
   const group = new THREE.Group();

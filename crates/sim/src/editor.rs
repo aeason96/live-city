@@ -7,7 +7,7 @@
 //! node ids; per-edge state (learned driving times, the last day's traffic)
 //! is reset because edge order changes.
 
-use crate::{City, StreetKind, StreetMap};
+use crate::{City, StreetKind, StreetMap, Terrain};
 use lc_network::{dijkstra, Graph, NodeId, Profile};
 use lc_transit::{Timetable, Vehicle};
 
@@ -51,6 +51,13 @@ impl City {
         let mut city = City::new(seed, Graph::from_edges(0, &[]).with_positions(Vec::new()));
         city.street_map = Some(StreetMap::new());
         city.base_jobs = base_jobs;
+        city
+    }
+
+    /// An empty map on `terrain`, ready for the player to draw streets.
+    pub fn blank_on(seed: u64, base_jobs: u32, terrain: Terrain) -> City {
+        let mut city = City::blank(seed, base_jobs);
+        city.set_terrain(Some(terrain));
         city
     }
 
@@ -148,6 +155,7 @@ impl City {
         if let Some(map) = &self.street_map {
             self.network = map.to_graph();
         }
+        self.apply_heights();
         // The blocks changed: lots along the changed streets are laid out
         // anew, and buildings on lots that are gone are demolished.
         self.lay_out_lots();

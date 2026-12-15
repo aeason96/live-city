@@ -1,7 +1,13 @@
 // Messages between the page and the simulation worker.
 
 export type ToWorker =
-  | { type: "init"; seed: number; blank: boolean }
+  | {
+      type: "init";
+      seed: number;
+      blank: boolean;
+      /** Land for a blank map: 0 flat, 1 hills, 2 river valley, 3 lakes, 4 highlands, 5 coast. */
+      landform?: number;
+    }
   | { type: "draw"; from: [number, number]; to: [number, number]; kind: number }
   | { type: "undo" }
   | { type: "addLine"; vehicle: number; stops: number[]; headway: number }
@@ -48,6 +54,12 @@ export type FromWorker =
       positions: Float32Array;
       /** [from, to, kind, edge] per street segment. */
       streets: Uint32Array;
+      /** Height of every node in metres; empty on flat land. */
+      heights: Float32Array;
+      /** 1 for each street segment that is a bridge. */
+      bridges: Uint8Array;
+      /** The land, sent with a new city (not after edits); absent when flat. */
+      terrain?: { info: Float32Array; ground: Float32Array; water: Float32Array };
       lines: Line[];
       drawn: DrawnLine[];
       canUndo: boolean;

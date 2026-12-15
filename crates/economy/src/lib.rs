@@ -52,6 +52,9 @@ impl Default for Policies {
 pub struct Costs {
     /// Maintenance per lane-km of road per year.
     pub road_lane_km_year: f64,
+    /// Maintenance per lane-km of bridge per year: decks, bearings,
+    /// inspections and corrosion make bridges far dearer than roads.
+    pub bridge_lane_km_year: f64,
     /// Transit operating cost per vehicle-hour.
     pub transit_vehicle_hour: f64,
     /// Services (schools, police, parks) per resident per year.
@@ -65,6 +68,7 @@ impl Default for Costs {
     fn default() -> Self {
         Costs {
             road_lane_km_year: 25_000.0,
+            bridge_lane_km_year: 200_000.0,
             transit_vehicle_hour: 120.0,
             services_per_resident_year: 1_500.0,
             public_parking_share: 0.5,
@@ -108,6 +112,8 @@ pub struct BudgetInputs {
     pub car_trips: u64,
     pub car_hours: f64,
     pub road_lane_km: f64,
+    /// Lane-km of streets on bridges, all of which the city maintains.
+    pub bridge_lane_km: f64,
     pub transit_vehicle_hours: f64,
     pub residents: u64,
 }
@@ -121,7 +127,8 @@ pub fn daily_budget(p: &Policies, c: &Costs, i: &BudgetInputs) -> DailyBudget {
         fares: i.transit_trips as f64 * p.transit_fare,
         parking: i.car_trips as f64 * p.parking_price * c.public_parking_share,
         fuel_tax: i.car_hours * p.fuel_tax_per_hour,
-        roads: i.road_lane_km * c.road_lane_km_year * per_day,
+        roads: (i.road_lane_km * c.road_lane_km_year + i.bridge_lane_km * c.bridge_lane_km_year)
+            * per_day,
         transit: i.transit_vehicle_hours * c.transit_vehicle_hour,
         services: i.residents as f64 * c.services_per_resident_year * per_day,
     }
@@ -144,6 +151,7 @@ mod tests {
             car_trips: 2_000,
             car_hours: 500.0,
             road_lane_km: 365.0,
+            bridge_lane_km: 0.0,
             transit_vehicle_hours: 100.0,
             residents: 3_650,
         };

@@ -9,6 +9,8 @@ export type UV = [number, number];
 const NO_UV: UV = [0.5, 0.02];
 
 export class MeshBuilder {
+  /** Added to the height of every vertex: where the current piece stands. */
+  lift = 0;
   private pos: number[] = [];
   private nor: number[] = [];
   private uv: number[] = [];
@@ -29,7 +31,7 @@ export class MeshBuilder {
     const [a, b, c] = corners;
     const n = normal(a, b, c);
     corners.forEach((p, i) => {
-      this.pos.push(p[0], p[1], p[2]);
+      this.pos.push(p[0], p[1] + this.lift, p[2]);
       this.nor.push(n[0], n[1], n[2]);
       const t = uvs?.[i] ?? NO_UV;
       this.uv.push(t[0], t[1]);
@@ -140,6 +142,17 @@ function normal(a: V3, b: V3, c: V3): V3 {
   const n: V3 = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
   const len = Math.hypot(n[0], n[1], n[2]) || 1;
   return [n[0] / len, n[1] / len, n[2] / len];
+}
+
+/**
+ * Raises every vertex of `geo` by `lift(x, z)` at its scene position: drapes
+ * flat-built geometry (streets, markings) over the terrain.
+ */
+export function liftGeometry(geo: THREE.BufferGeometry, lift: (x: number, z: number) => number) {
+  const pos = geo.getAttribute("position") as THREE.BufferAttribute;
+  for (let v = 0; v < pos.count; v++) pos.setY(v, pos.getY(v) + lift(pos.getX(v), pos.getZ(v)));
+  pos.needsUpdate = true;
+  geo.computeBoundingSphere();
 }
 
 /** A stable pseudo-random number in [0, 1) from a few numbers: for looks only. */

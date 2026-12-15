@@ -83,12 +83,17 @@ export class Fleet {
    * Places cars and transit vehicles. Vehicles keep right: each is drawn
    * offset from the street centre line to the right of its direction.
    */
-  set(cars: Float32Array, transit: Float32Array, toScene: (x: number, y: number) => [number, number]) {
-    place(this.cars, cars, CAR_STRIDE, 2.2, toScene, (rec, i, s, c) => {
+  set(
+    cars: Float32Array,
+    transit: Float32Array,
+    toScene: (x: number, y: number) => [number, number],
+    level: (x: number, y: number) => number = () => 0,
+  ) {
+    place(this.cars, cars, CAR_STRIDE, 2.2, toScene, level, (rec, i, s, c) => {
       s.set(1, 1, 1);
       c.copy(pick(PAINT, hash01(rec[i + 4])));
     });
-    place(this.transit, transit, TRANSIT_STRIDE, 3, toScene, (rec, i, s, c) => {
+    place(this.transit, transit, TRANSIT_STRIDE, 3, toScene, level, (rec, i, s, c) => {
       const t = TRANSIT[rec[i + 4]] ?? TRANSIT[0];
       s.set(t.size[0] * 1.2, t.size[2] * 1.2, t.size[1] * 1.2);
       c.set(t.color);
@@ -109,6 +114,7 @@ function place(
   stride: number,
   keepRightM: number,
   toScene: (x: number, y: number) => [number, number],
+  level: (x: number, y: number) => number,
   style: (recs: Float32Array, i: number, scale: THREE.Vector3, color: THREE.Color) => void,
 ) {
   const count = Math.min(Math.floor(recs.length / stride), mesh.instanceMatrix.count);
@@ -116,8 +122,9 @@ function place(
     const r = k * stride;
     const [dx, dy] = [recs[r + 2], recs[r + 3]];
     // Right of travel in simulation coordinates (y north) is (dy, -dx).
-    const [x, z] = toScene(recs[r] + dy * keepRightM, recs[r + 1] - dx * keepRightM);
-    _p.set(x, 0, z);
+    const [sx, sy] = [recs[r] + dy * keepRightM, recs[r + 1] - dx * keepRightM];
+    const [x, z] = toScene(sx, sy);
+    _p.set(x, level(sx, sy), z);
     // Vehicle length runs along scene x; scene z is minus simulation y.
     _q.setFromAxisAngle(_up, Math.atan2(dy, dx));
     style(recs, r, _s, _c);

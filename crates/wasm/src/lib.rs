@@ -7,7 +7,7 @@
 
 use lc_land::parcels::USES;
 use lc_sim::scenario::sandbox_town;
-use lc_sim::{City, StreetKind};
+use lc_sim::{City, Landform, StreetKind, Terrain};
 use lc_transit::Vehicle;
 use wasm_bindgen::prelude::*;
 
@@ -19,6 +19,14 @@ pub const MOVER_STRIDE: usize = 4;
 pub const CAR_STRIDE: usize = MOVER_STRIDE + 1;
 /// Values per street record in [`Sim::streets`].
 pub const STREET_STRIDE: usize = 4;
+
+/// Side of the blank map the viewer shows, metres.
+pub const BLANK_WORLD_M: f32 = 6_000.0;
+/// Generated land reaches this far beyond the blank map on every side, so
+/// hills and water run on past its edge.
+pub const TERRAIN_MARGIN_M: f32 = 1_000.0;
+/// Spacing of the terrain grid, metres.
+pub const TERRAIN_CELL_M: f32 = 25.0;
 
 /// Street kinds in [`Sim::streets`].
 pub const STREET_CAR_FREE: u32 = 0;
@@ -50,6 +58,62 @@ impl Sim {
         Sim::wrap(City::blank(seed as u64, 3_000))
     }
 
+    /// An empty map on generated land: `landform` 0 flat, 1 rolling hills,
+    /// 2 river valley, 3 lakes, 4 highlands, 5 coast. The same seed and
+    /// landform always give the same land.
+    pub fn blank_land(seed: u32, landform: u32) -> Sim {
+        let form = Landform::ALL
+            .get(landform as usize)
+            .copied()
+            .unwrap_or(Landform::Flat);
+        let origin = -TERRAIN_MARGIN_M;
+        let size = BLANK_WORLD_M + 2.0 * TERRAIN_MARGIN_M;
+        let terrain = Terrain::generate(seed as u64, form, [origin, origin], size, TERRAIN_CELL_M);
+        Sim::wrap(City::blank_on(seed as u64, 3_000, terrain))
+    }
+
+    /// The terrain grid, or empty on flat land: `[origin_x, origin_y,
+    /// cell_m, nx, ny]`. Heights in [`Sim::terrain_ground`] and depths in
+    /// [`Sim::terrain_water`] are listed row by row, `i + j * nx`, for the
+    /// point at `origin + (i, j) * cell_m`.
+    pub fn terrain_info(&self) -> Vec<f32> {
+        match &self.city.terrain {
+            Some(t) => vec![t.origin[0], t.origin[1], t.cell_m, t.nx as f32, t.ny as f32],
+            None => Vec::new(),
+        }
+    }
+
+    /// Ground (or lake bed) height per terrain grid point, metres.
+    pub fn terrain_ground(&self) -> Vec<f32> {
+        self.city
+            .terrain
+            .as_ref()
+            .map_or(Vec::new(), |t| t.ground.clone())
+    }
+
+    /// Water depth per terrain grid point, metres; zero on dry land.
+    pub fn terrain_water(&self) -> Vec<f32> {
+        self.city
+            .terrain
+            .as_ref()
+            .map_or(Vec::new(), |t| t.water.clone())
+    }
+
+    /// Height of every node, metres: the ground, or a bridge deck over
+    /// water. Empty on flat land.
+    pub fn node_heights(&self) -> Vec<f32> {
+        self.city.node_heights.clone()
+    }
+
+    /// For each record of [`Sim::streets`], in the same order: 1 if the
+    /// street crosses water (a bridge), else 0.
+    pub fn street_bridges(&self) -> Vec<u8> {
+        let recs = self.streets();
+        recs.chunks(STREET_STRIDE)
+            .map(|r| self.city.is_bridge(r[0], r[1]) as u8)
+            .collect()
+    }
+
     /// True for a city drawn on a blank map (the street editor works).
     pub fn editable(&self) -> bool {
         self.city.street_map.is_some()
@@ -58,7 +122,7 @@ impl Sim {
     /// Side of the square area the viewer shows, metres.
     pub fn world_size(&self) -> f32 {
         if self.editable() {
-            return 6_000.0;
+            return BLANK_WORLD_M;
         }
         let max = self
             .city

@@ -7,6 +7,7 @@ pub mod scenario;
 
 pub use editor::LineSpec;
 pub use lc_network::streetmap::{StreetKind, StreetMap};
+pub use lc_network::terrain::{Landform, Terrain};
 
 use lc_agents::{ChoiceParams, Network, Opportunities, Population, StopAccess, Trip};
 use lc_economy::{BudgetInputs, Costs, DailyBudget, Policies};
@@ -77,7 +78,17 @@ pub struct City {
     pub lines: Vec<LineSpec>,
     /// Earlier (map, lines) states, for undo.
     history: Vec<(StreetMap, Vec<LineSpec>)>,
+    /// The land under the city: hills, lakes and rivers. `None` is flat,
+    /// dry land everywhere.
+    pub terrain: Option<Terrain>,
+    /// Height of every node, metres: the ground, or a bridge deck over
+    /// water. Empty on flat land. Walking and cycling times include the
+    /// slope between nodes.
+    pub node_heights: Vec<f32>,
 }
+
+/// Lots steeper than this (rise over run) are left as open hillside.
+pub const MAX_BUILD_GRADE: f32 = 0.3;
 
 struct StaticRouters {
     fingerprint: u64,
@@ -169,6 +180,8 @@ impl City {
             street_map: None,
             lines: Vec::new(),
             history: Vec::new(),
+            terrain: None,
+            node_heights: Vec::new(),
         }
     }
 
@@ -232,11 +245,17 @@ impl City {
         } else {
             0.0
         };
-        // Roads the city must maintain: those buildings face.
+        // Roads the city must maintain: those buildings face, and every
+        // bridge, which nothing faces but the city still keeps up.
         let mut lane_km = 0.0;
+        let mut bridge_lane_km = 0.0;
         for u in 0..n as u32 {
             for e in self.network.out_edges(u) {
-                if !e.modes.contains(lc_network::Modes::CAR) || !serves(u, e.to) {
+                if !e.modes.contains(lc_network::Modes::CAR) {
+                    continue;
+                }
+                let bridge = self.is_bridge(u, e.to);
+                if !bridge && !serves(u, e.to) {
                     continue;
                 }
                 let kmh = e.length_m as f64 / (e.car_ms.max(1) as f64 / 1000.0) * 3.6;
@@ -247,7 +266,12 @@ impl City {
                 } else {
                     3.0
                 };
-                lane_km += e.length_m as f64 / 1000.0 * lanes;
+                let km = e.length_m as f64 / 1000.0 * lanes;
+                if bridge {
+                    bridge_lane_km += km;
+                } else {
+                    lane_km += km;
+                }
             }
         }
         let transit_vehicle_hours: f64 = self
@@ -271,6 +295,7 @@ impl City {
             car_trips: count(lc_agents::TravelMode::Car),
             car_hours,
             road_lane_km: lane_km,
+            bridge_lane_km,
             transit_vehicle_hours,
             residents: self.population.person_count() as u64,
         };
@@ -589,12 +614,86 @@ impl City {
     /// unchanged stay; buildings on lots that changed are demolished.
     /// Returns how many were demolished.
     pub fn lay_out_lots(&mut self) -> usize {
-        let lots = lc_land::frontage_lots(
+        let mut lots = lc_land::frontage_lots(
             self.network.positions(),
             &street_sides(&self.network),
             lc_land::LotParams::default(),
         );
-        self.land.relayout(&lots)
+        // Nothing is built in the water or on slopes too steep to build.
+        let mut grades = Vec::new();
+        if let Some(t) = &self.terrain {
+            lots.retain(|lot| {
+                let c = lot.corners();
+                let mid = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                let probes = [
+                    c[0],
+                    c[1],
+                    c[2],
+                    c[3],
+                    mid(c[0], c[2]),
+                    mid(c[0], c[1]),
+                    mid(c[2], c[3]),
+                ];
+                !probes.iter().any(|&p| t.is_water(p)) && t.grade_across(&c) <= MAX_BUILD_GRADE
+            });
+            grades = lots
+                .iter()
+                .map(|lot| t.grade_across(&lot.corners()))
+                .collect();
+        }
+        let demolished = self.land.relayout(&lots);
+        for (p, g) in self.land.parcels.iter_mut().zip(grades) {
+            p.grade = g;
+        }
+        demolished
+    }
+
+    /// Puts the city on `terrain` (or flat land): node heights, the slope
+    /// of every street, bridges and which lots can be built change, and
+    /// lots are laid out again.
+    pub fn set_terrain(&mut self, terrain: Option<Terrain>) {
+        self.terrain = terrain;
+        if let Some(map) = &self.street_map {
+            self.network = map.to_graph();
+        }
+        self.apply_heights();
+        self.lay_out_lots();
+        self.car_weights.clear();
+        self.last_day = None;
+        self.last_drive = None;
+    }
+
+    /// Sets node heights from the terrain and the slope of every edge
+    /// from them. Call after the network is rebuilt.
+    fn apply_heights(&mut self) {
+        let Some(t) = &self.terrain else {
+            self.node_heights.clear();
+            return;
+        };
+        self.node_heights = self
+            .network
+            .positions()
+            .iter()
+            .map(|&p| t.street_level_at(p))
+            .collect();
+        let g = std::mem::take(&mut self.network);
+        self.network = g.with_grades(&self.node_heights);
+    }
+
+    /// Is the street from node `a` to node `b` a bridge: does it cross
+    /// water anywhere along its length?
+    pub fn is_bridge(&self, a: u32, b: u32) -> bool {
+        let Some(t) = &self.terrain else {
+            return false;
+        };
+        let pos = self.network.positions();
+        let (p, q) = (pos[a as usize], pos[b as usize]);
+        let len = (q[0] - p[0]).hypot(q[1] - p[1]);
+        let steps = (len / 5.0).ceil().max(1.0) as usize;
+        (0..=steps).any(|k| {
+            let f = k as f32 / steps as f32;
+            t.is_water([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f])
+        })
     }
 
     /// One development round: developers consider `share` of all parcels
@@ -680,6 +779,7 @@ impl City {
             network = network.with_positions(g.positions().to_vec());
         }
         self.network = network;
+        self.apply_heights();
         if self.car_weights.len() == self.network.edge_count() {
             for &i in &changed {
                 self.car_weights[i] = self.network.edge(i).car_ms;

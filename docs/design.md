@@ -19,8 +19,7 @@ not from painted zones.
    reads; its effect is proven by a scenario.
 5. **Built almost entirely by agents.** Verification by numbers.
 
-Out of scope for now: detailed graphics, terrain/water, disasters,
-multiplayer, modding.
+Out of scope for now: detailed graphics, disasters, multiplayer, modding.
 
 ## Simulation model
 
@@ -44,6 +43,21 @@ multiplayer, modding.
 - **Day-to-day learning:** each simulated day a share of agents replans from
   experienced travel times; the city converges to an equilibrium, including
   induced demand.
+
+## Terrain
+
+- Land is a height grid with a water depth per point (`lc_network::terrain`).
+  A blank map can be generated as flat land, rolling hills, a river valley,
+  lakes, highlands or a coast, from a seed; generation is deterministic.
+- Rivers meander edge to edge and only ever flow downhill, carving their
+  valley; lakes and the sea fill everything below a water table.
+- Streets follow the ground. A street over water is a bridge: its deck
+  stands 6 m above the water, nothing faces it, and the city pays bridge
+  upkeep (about 8 times a road's per lane-km) for all of it.
+- Slopes change travel: walking follows Tobler's hiking function and each
+  1% of climb adds about 15% to cycling time; driving is unaffected.
+- No lot is laid out on water or on ground steeper than 30%. Developers pay
+  1% more construction cost per 1% of grade under the lot.
 
 ## Land development without zoning
 
