@@ -1,0 +1,436 @@
+//! Land value, rents and developer decisions. No zoning anywhere.
+//!
+//! Each round, developers look at a random sample of parcels. For each
+//! one they price every project type they know (from a one-storey workshop
+//! to a ten-storey office over shops) at every height the rules allow, and
+//! build the most profitable one if it clears their required margin.
+//!
+//! Rents per use come from location (accessibility) and from scarcity
+//! (demand versus supply of that use citywide). Mixed use is not a rule but
+//! an outcome: on a busy walkable street, ground-floor shops out-earn flats.
+
+use crate::parcels::{Building, Land, Use};
+use lc_network::rng::Rng;
+
+/// The limits policies place on what developers may build.
+#[derive(Clone, Debug)]
+pub struct BuildRules {
+    /// Height limit in floors.
+    pub max_floors: u8,
+    /// Floor area ratio cap: total floor area / parcel area.
+    pub max_far: f32,
+    /// Largest share of the parcel the footprint may cover.
+    pub max_lot_coverage: f32,
+    /// Parking spaces required per home.
+    pub parking_per_home: f32,
+    /// Parking spaces required per 100 m² of shops, offices or workshops.
+    pub parking_per_100m2_commercial: f32,
+}
+
+impl Default for BuildRules {
+    fn default() -> Self {
+        BuildRules {
+            max_floors: 8,
+            max_far: 6.0,
+            max_lot_coverage: 0.7,
+            parking_per_home: 0.0,
+            parking_per_100m2_commercial: 0.0,
+        }
+    }
+}
+
+/// Market conditions developers respond to.
+#[derive(Clone, Debug)]
+pub struct Market {
+    /// Floor area people and firms want, per use (m²), citywide.
+    pub demand_m2: [f32; 5],
+    /// How strongly rents respond to scarcity.
+    pub scarcity_elasticity: f32,
+    /// Construction cost per m² for a one-storey building; rises with height.
+    pub build_cost_m2: f32,
+    pub build_cost_per_floor_m2: f32,
+    /// Cost of one structured parking space; a surface space is free but
+    /// uses 25 m² of land.
+    pub structured_parking_cost: f32,
+    /// Yearly net operating income is divided by this to value a building.
+    pub cap_rate: f32,
+    /// Profit over cost a developer requires before building.
+    pub required_margin: f32,
+}
+
+impl Default for Market {
+    fn default() -> Self {
+        Market {
+            demand_m2: [0.0; 5],
+            scarcity_elasticity: 1.0,
+            build_cost_m2: 1_800.0,
+            build_cost_per_floor_m2: 60.0,
+            structured_parking_cost: 30_000.0,
+            cap_rate: 0.05,
+            required_margin: 0.15,
+        }
+    }
+}
+
+/// Location quality inputs per parcel, each normalised to 0..1.
+#[derive(Clone, Debug, Default)]
+pub struct Location {
+    /// Jobs reachable on foot.
+    pub walk_jobs: Vec<f32>,
+    /// Jobs reachable by car.
+    pub car_jobs: Vec<f32>,
+    /// People reachable on foot: customers for shops.
+    pub walk_people: Vec<f32>,
+    /// Shops and services reachable on foot: amenity for residents.
+    pub walk_retail: Vec<f32>,
+}
+
+/// Base yearly rent per m² for each use at a location before scarcity.
+pub fn location_rent(loc: &Location, parcel: usize) -> [f32; 5] {
+    let wj = loc.walk_jobs[parcel];
+    let cj = loc.car_jobs[parcel];
+    let wp = loc.walk_people[parcel];
+    let wr = loc.walk_retail[parcel];
+    let housing = 120.0 + 140.0 * wj.max(cj * 0.8) + 120.0 * wr;
+    // Shops live on foot traffic.
+    let retail = 40.0 + 520.0 * wp;
+    // Offices want access to a large labour pool and to each other.
+    let office = 60.0 + 260.0 * wj + 140.0 * cj;
+    // Workshops want road access and cheap land.
+    let workshop = 80.0 + 90.0 * cj;
+    [housing, retail, office, workshop, 0.0]
+}
+
+/// A project type: which use goes on the ground floor and which above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Template {
+    pub ground: Use,
+    pub upper: Use,
+    pub min_floors: u8,
+    pub max_floors: u8,
+}
+
+pub const TEMPLATES: [Template; 7] = [
+    // Flats.
+    Template {
+        ground: Use::Housing,
+        upper: Use::Housing,
+        min_floors: 1,
+        max_floors: 30,
+    },
+    // Shop with flats above: the classic main street building.
+    Template {
+        ground: Use::Retail,
+        upper: Use::Housing,
+        min_floors: 2,
+        max_floors: 30,
+    },
+    // A single-storey shop.
+    Template {
+        ground: Use::Retail,
+        upper: Use::Retail,
+        min_floors: 1,
+        max_floors: 1,
+    },
+    // Offices over shops.
+    Template {
+        ground: Use::Retail,
+        upper: Use::Office,
+        min_floors: 2,
+        max_floors: 30,
+    },
+    // Office building.
+    Template {
+        ground: Use::Office,
+        upper: Use::Office,
+        min_floors: 1,
+        max_floors: 30,
+    },
+    // Workshop or light industry.
+    Template {
+        ground: Use::Workshop,
+        upper: Use::Workshop,
+        min_floors: 1,
+        max_floors: 2,
+    },
+    // Live-work: workshop below, homes above.
+    Template {
+        ground: Use::Workshop,
+        upper: Use::Housing,
+        min_floors: 2,
+        max_floors: 4,
+    },
+];
+
+/// A priced building option.
+#[derive(Clone, Copy, Debug)]
+pub struct Proposal {
+    pub building: Building,
+    pub value: f32,
+    pub cost: f32,
+}
+
+impl Proposal {
+    pub fn margin(&self) -> f32 {
+        (self.value - self.cost) / self.cost.max(1.0)
+    }
+}
+
+/// Expected income multiplier per use from citywide scarcity: rents move
+/// with demand over supply, and once supply exceeds demand the extra space
+/// also sits partly empty (occupancy = demand / supply).
+pub fn scarcity(market: &Market, supply_m2: &[f32; 5]) -> [f32; 5] {
+    let mut out = [1.0; 5];
+    for u in 0..5 {
+        let d = market.demand_m2[u].max(1.0);
+        let s = supply_m2[u].max(1.0);
+        let rent = (d / s).powf(market.scarcity_elasticity).clamp(0.2, 3.0);
+        let occupancy = (d / s).min(1.0);
+        out[u] = rent * occupancy;
+    }
+    out
+}
+
+/// Prices one template at one height on a parcel. `None` if the rules
+/// make it impossible.
+pub fn price(
+    t: &Template,
+    floors: u8,
+    parcel_area: f32,
+    rent: &[f32; 5],
+    rules: &BuildRules,
+    market: &Market,
+) -> Option<Proposal> {
+    if floors < t.min_floors || floors > t.max_floors || floors > rules.max_floors {
+        return None;
+    }
+    // Footprint shrinks if surface parking is needed; try surface parking
+    // first and fall back to structured parking.
+    let max_fp = parcel_area * rules.max_lot_coverage;
+    let far_fp = parcel_area * rules.max_far / floors as f32;
+    let mut best: Option<Proposal> = None;
+    for structured in [false, true] {
+        // Fixed point: footprint depends on parking which depends on area.
+        let mut fp = max_fp.min(far_fp);
+        let mut spaces = 0.0;
+        for _ in 0..4 {
+            let (ground, upper) = (fp, fp * (floors - 1) as f32);
+            let mut floor = [0.0f32; 5];
+            floor[t.ground.index()] += ground;
+            floor[t.upper.index()] += upper;
+            let homes = floor[Use::Housing.index()] / Use::Housing.m2_per_unit();
+            let commercial = floor[Use::Retail.index()]
+                + floor[Use::Office.index()]
+                + floor[Use::Workshop.index()];
+            spaces = (homes * rules.parking_per_home
+                + commercial / 100.0 * rules.parking_per_100m2_commercial)
+                .ceil();
+            if structured {
+                break;
+            }
+            let free_land = parcel_area - spaces * 25.0;
+            fp = fp.min(free_land.max(0.0)).min(max_fp).min(far_fp);
+        }
+        if fp < 40.0 {
+            continue;
+        }
+        let mut floor = [0.0f32; 5];
+        floor[t.ground.index()] += fp;
+        floor[t.upper.index()] += fp * (floors - 1) as f32;
+        let total: f32 = floor.iter().sum();
+        let income: f32 = floor.iter().zip(rent).map(|(a, r)| a * r).sum::<f32>() * 0.7;
+        let value = income / market.cap_rate;
+        let cost_m2 = market.build_cost_m2 + market.build_cost_per_floor_m2 * floors as f32;
+        let parking_cost = if structured {
+            spaces * market.structured_parking_cost
+        } else {
+            0.0
+        };
+        let cost = total * cost_m2 + parking_cost;
+        let p = Proposal {
+            building: Building {
+                parcel: 0,
+                footprint_m2: fp,
+                floors,
+                floor_m2: floor,
+                parking: spaces as u32,
+                built_day: 0,
+            },
+            value,
+            cost,
+        };
+        if best.is_none_or(|b| p.value - p.cost > b.value - b.cost) {
+            best = Some(p);
+        }
+    }
+    best
+}
+
+/// Summary of one development round.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoundReport {
+    pub considered: usize,
+    pub built: usize,
+    pub added_m2: [f32; 5],
+}
+
+/// Runs one development round: developers consider `share` of parcels in
+/// random order and build where profitable. Supply is updated as they go,
+/// so the market tightens and loosens within a round.
+pub fn develop(
+    land: &mut Land,
+    loc: &Location,
+    rules: &BuildRules,
+    market: &Market,
+    share: f64,
+    day: u32,
+    seed: u64,
+) -> RoundReport {
+    let mut rng = Rng::new(seed);
+    let mut supply = [0.0f32; 5];
+    for b in &land.buildings {
+        for (s, a) in supply.iter_mut().zip(b.floor_m2) {
+            *s += a;
+        }
+    }
+    let mut order: Vec<usize> = (0..land.parcels.len()).collect();
+    for i in (1..order.len()).rev() {
+        let j = rng.below(i as u64 + 1) as usize;
+        order.swap(i, j);
+    }
+    let take = ((order.len() as f64) * share).ceil() as usize;
+    let mut report = RoundReport::default();
+    for &p in order.iter().take(take) {
+        report.considered += 1;
+        let scarce = scarcity(market, &supply);
+        let base = location_rent(loc, p);
+        let mut rent = [0.0; 5];
+        for u in 0..5 {
+            rent[u] = base[u] * scarce[u];
+        }
+        let area = land.parcels[p].area_m2;
+        let mut best: Option<Proposal> = None;
+        for t in &TEMPLATES {
+            for floors in 1..=rules.max_floors {
+                if let Some(prop) = price(t, floors, area, &rent, rules, market) {
+                    if best.is_none_or(|b| prop.value - prop.cost > b.value - b.cost) {
+                        best = Some(prop);
+                    }
+                }
+            }
+        }
+        let Some(mut prop) = best else { continue };
+        if prop.margin() < market.required_margin {
+            continue;
+        }
+        // Redevelop only if the new building is worth far more than the old.
+        if let Some(old) = land.occupant[p] {
+            let old = land.buildings[old as usize];
+            let old_income: f32 = old
+                .floor_m2
+                .iter()
+                .zip(&rent)
+                .map(|(a, r)| a * r)
+                .sum::<f32>()
+                * 0.7;
+            if prop.value - prop.cost < 1.5 * old_income / market.cap_rate {
+                continue;
+            }
+            for (s, a) in supply.iter_mut().zip(old.floor_m2) {
+                *s -= a;
+            }
+        }
+        prop.building.parcel = p as u32;
+        prop.building.built_day = day;
+        for (u, (s, a)) in supply.iter_mut().zip(prop.building.floor_m2).enumerate() {
+            *s += a;
+            report.added_m2[u] += a;
+        }
+        land.build(prop.building);
+        report.built += 1;
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat_location(n: usize, v: f32) -> Location {
+        Location {
+            walk_jobs: vec![v; n],
+            car_jobs: vec![v; n],
+            walk_people: vec![v; n],
+            walk_retail: vec![v; n],
+        }
+    }
+
+    #[test]
+    fn parking_minimum_shrinks_homes() {
+        let rent = [300.0, 0.0, 0.0, 0.0, 0.0];
+        let market = Market::default();
+        let t = TEMPLATES[0];
+        let free = price(&t, 4, 2_500.0, &rent, &BuildRules::default(), &market).unwrap();
+        let strict = BuildRules {
+            parking_per_home: 2.0,
+            ..BuildRules::default()
+        };
+        let p = price(&t, 4, 2_500.0, &rent, &strict, &market).unwrap();
+        let homes = |p: &Proposal| p.building.units(Use::Housing);
+        assert!(homes(&p) < homes(&free) || p.cost > free.cost);
+        assert!(p.value - p.cost < free.value - free.cost);
+    }
+
+    #[test]
+    fn height_limit_respected() {
+        let mut land = Land::one_parcel_per_node(200, 100.0);
+        let loc = flat_location(200, 1.0);
+        let rules = BuildRules {
+            max_floors: 3,
+            ..BuildRules::default()
+        };
+        let market = Market {
+            demand_m2: [1e7; 5],
+            ..Market::default()
+        };
+        develop(&mut land, &loc, &rules, &market, 1.0, 0, 1);
+        assert!(!land.buildings.is_empty());
+        assert!(land.buildings.iter().all(|b| b.floors <= 3));
+    }
+
+    #[test]
+    fn nothing_built_without_demand_or_location() {
+        let mut land = Land::one_parcel_per_node(100, 100.0);
+        let loc = flat_location(100, 0.0);
+        let market = Market::default(); // zero demand
+        let r = develop(&mut land, &loc, &BuildRules::default(), &market, 1.0, 0, 1);
+        assert_eq!(r.built, 0);
+    }
+
+    #[test]
+    fn scarcity_stops_overbuilding() {
+        let mut land = Land::one_parcel_per_node(400, 100.0);
+        let loc = flat_location(400, 0.8);
+        let market = Market {
+            demand_m2: [100_000.0, 10_000.0, 30_000.0, 10_000.0, 0.0],
+            ..Market::default()
+        };
+        for round in 0..10 {
+            develop(
+                &mut land,
+                &loc,
+                &BuildRules::default(),
+                &market,
+                0.2,
+                round,
+                round as u64,
+            );
+        }
+        let housing: f32 = land.buildings.iter().map(|b| b.floor_m2[0]).sum();
+        assert!(
+            housing < 2.0 * 100_000.0,
+            "built {housing} m² for 100k m² of demand"
+        );
+        assert!(housing > 0.4 * 100_000.0, "built only {housing} m²");
+    }
+}
