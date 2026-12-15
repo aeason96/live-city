@@ -11,3 +11,4 @@ path = "src/main.rs"
 
 [dependencies]
 lc-sim.workspace = true
+lc-network.workspace = true

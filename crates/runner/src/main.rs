@@ -4,6 +4,9 @@
 //!   live-city list               List scenarios
 //!   live-city run <name>         Run one scenario, print metrics as JSON
 //!   live-city run-all            Run every scenario; exit 1 if any fails
+//!   live-city bench-routing [N]  Benchmark routing on an N x N grid city (default 316)
+
+mod bench;
 
 use lc_sim::scenario;
 use std::process::ExitCode;
@@ -53,8 +56,13 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+        Some("bench-routing") => {
+            let size = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(316);
+            bench::routing(size);
+            ExitCode::SUCCESS
+        }
         _ => {
-            eprintln!("usage: live-city <list | run <scenario> | run-all>");
+            eprintln!("usage: live-city <list | run <scenario> | run-all | bench-routing [N]>");
             ExitCode::from(2)
         }
     }
