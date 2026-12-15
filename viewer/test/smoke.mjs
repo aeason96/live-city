@@ -38,6 +38,21 @@ assert.ok(sim.set_policy("transit_fare", 3));
 assert.ok(!sim.set_policy("zoning", 1));
 JSON.parse(sim.budget_json());
 
+// A blank map: draw a small grid and a tram, then grow.
+const blank = Sim.blank(3);
+for (let i = 0; i <= 6; i++) {
+  const v = i * 100;
+  assert.ok(blank.draw_street(0, v, 600, v, 1));
+  assert.ok(blank.draw_street(v, 0, v, 600, 1));
+}
+assert.equal(blank.node_positions().length, 2 * 49);
+const west = blank.nearest_node(0, 300, 5);
+const east = blank.nearest_node(600, 300, 5);
+assert.ok(blank.add_line(1, new Uint32Array([west, east]), 5));
+for (let d = 0; d < 5; d++) blank.grow_day();
+assert.ok(blank.households() > 0, "people move into the drawn town");
+assert.ok(blank.undo() && blank.can_undo());
+
 console.log(
   `ok: ${sim.households()} households, ${buildings.length / 9} buildings, ` +
     `10 growth days in ${growMs.toFixed(0)} ms, traffic day in ${trafficMs.toFixed(0)} ms ` +

@@ -1,7 +1,11 @@
 //! The simulation facade: owns the whole city state, advances time, and
 //! exposes the scenario harness used by tests, the CLI runner and CI.
 
+pub mod editor;
 pub mod scenario;
+
+pub use editor::LineSpec;
+pub use lc_network::streetmap::{StreetKind, StreetMap};
 
 use lc_agents::{ChoiceParams, Network, Opportunities, Population, StopAccess, Trip};
 use lc_economy::{BudgetInputs, Costs, DailyBudget, Policies};
@@ -62,6 +66,13 @@ pub struct City {
     /// Walking and cycling routers do not depend on congestion, so they are
     /// reused across days until the network or timetable changes.
     static_routers: Option<StaticRouters>,
+    /// The editable street map, for cities drawn by the player. When set,
+    /// `network` is always built from it.
+    pub street_map: Option<StreetMap>,
+    /// Transit lines drawn by the player; the timetable is built from them.
+    pub lines: Vec<LineSpec>,
+    /// Earlier (map, lines) states, for undo.
+    history: Vec<(StreetMap, Vec<LineSpec>)>,
 }
 
 struct StaticRouters {
@@ -74,41 +85,6 @@ struct StaticRouters {
 impl std::fmt::Debug for StaticRouters {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "StaticRouters({:x})", self.fingerprint)
-    }
-}
-
-/// What a street is built as. Speeds match the synthetic grid towns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StreetKind {
-    /// Gone: nobody can use it (kept as an edge so indices stay stable).
-    Removed,
-    /// Walking and cycling only.
-    CarFree,
-    /// 30 km/h, one lane each way, open to all.
-    Local,
-    /// 50 km/h, two lanes each way, open to all.
-    Avenue,
-    /// 100 km/h, three lanes each way, cars only.
-    Expressway,
-}
-
-impl StreetKind {
-    pub fn modes(self) -> Modes {
-        let walk_bike = Modes::WALK | Modes::BIKE;
-        match self {
-            StreetKind::Removed => Modes::empty(),
-            StreetKind::CarFree => walk_bike,
-            StreetKind::Local | StreetKind::Avenue => walk_bike | Modes::CAR,
-            StreetKind::Expressway => Modes::CAR,
-        }
-    }
-
-    pub fn speed_mps(self) -> f32 {
-        match self {
-            StreetKind::Removed | StreetKind::CarFree | StreetKind::Local => 8.3,
-            StreetKind::Avenue => 13.9,
-            StreetKind::Expressway => 27.8,
-        }
     }
 }
 
@@ -185,6 +161,9 @@ impl City {
             record_drives: false,
             last_drive: None,
             static_routers: None,
+            street_map: None,
+            lines: Vec::new(),
+            history: Vec::new(),
         }
     }
 
@@ -586,6 +565,9 @@ impl City {
     /// Sets the street between nodes `a` and `b` (both directions) to
     /// `kind`. Returns false if no street joins them.
     pub fn set_street(&mut self, a: u32, b: u32, kind: StreetKind) -> bool {
+        if self.street_map.is_some() {
+            return self.edit_map(|m| m.set_kind(a, b, kind));
+        }
         let n = self.rebuild_streets(|u, v, _| {
             ((u, v) == (a, b) || (u, v) == (b, a)).then(|| (kind.speed_mps(), kind.modes()))
         });

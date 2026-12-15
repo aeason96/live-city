@@ -10,6 +10,7 @@
 
 pub mod ch;
 pub mod rng;
+pub mod streetmap;
 pub mod synthetic;
 
 pub use ch::{ChQuery, ContractionHierarchy, Route};

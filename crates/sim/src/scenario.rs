@@ -85,6 +85,7 @@ pub fn all() -> Vec<Scenario> {
         fuel_tax(),
         far_limit(),
         lot_coverage_limit(),
+        drawn_tram_frequency(),
     ]
 }
 
@@ -311,6 +312,88 @@ fn mixed_use_emerges() -> Scenario {
             // Random placement would put 25% there.
             if r < 0.35 {
                 return Err(format!("only {:.0}% of shop space is in the busiest quarter", r * 100.0));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// A town drawn on a blank map like a player would: a 4 km by 1.2 km
+/// street grid with avenues every 400 m, an east-west tram along the middle
+/// avenue running every `headway_min` minutes, grown for 30 days.
+fn drawn_town(seed: u64, headway_min: u32) -> City {
+    let mut city = City::blank(seed, 3_000);
+    let kind = |i: u32| {
+        if i.is_multiple_of(4) {
+            crate::StreetKind::Avenue
+        } else {
+            crate::StreetKind::Local
+        }
+    };
+    for i in 0..=12 {
+        let y = i as f32 * 100.0;
+        city.draw_street([0.0, y], [4000.0, y], kind(i));
+    }
+    for i in 0..=40 {
+        let x = i as f32 * 100.0;
+        city.draw_street([x, 0.0], [x, 1200.0], kind(i));
+    }
+    let map = city.street_map.as_ref().unwrap();
+    let stops: Vec<u32> = (0..=10)
+        .map(|i| map.nearest_node([i as f32 * 400.0, 400.0], 1.0).unwrap())
+        .collect();
+    assert!(city.add_line(crate::LineSpec {
+        name: "Tram A".into(),
+        vehicle: Vehicle::Tram,
+        stops,
+        headway_min,
+    }));
+    for _ in 0..30 {
+        city.grow_day(0.2);
+    }
+    city.plan_trips();
+    city
+}
+
+fn drawn_tram_frequency() -> Scenario {
+    Scenario {
+        name: "drawn_tram_frequency_raises_ridership",
+        description: "On a town drawn from a blank map, a 4 km tram every 5 minutes carries a larger share of trips along its avenue than the same tram every 30 minutes.",
+        seed: 81,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let share = |c: &City| {
+                // Trips that start and end within 300 m of the tram avenue.
+                let pos = c.network.positions();
+                let near = |n: u32| (pos[n as usize][1] - 400.0).abs() <= 300.0;
+                let corridor: Vec<_> = c.trips.iter().filter(|t| near(t.from) && near(t.to)).collect();
+                let transit = corridor.iter().filter(|t| t.mode == TravelMode::Transit).count();
+                (transit as f64 / corridor.len().max(1) as f64, corridor.len() as f64, c.population.household_count() as f64)
+            };
+            let (slow, n_slow, hh_slow) = share(&drawn_town(city.seed, 30));
+            let (fast, n_fast, hh_fast) = share(&drawn_town(city.seed, 5));
+            let mut m = Metrics::default();
+            m.set("corridor_transit_share_every_30_min", slow);
+            m.set("corridor_transit_share_every_5_min", fast);
+            m.set("corridor_trips_every_30_min", n_slow);
+            m.set("corridor_trips_every_5_min", n_fast);
+            m.set("households_every_30_min", hh_slow);
+            m.set("households_every_5_min", hh_fast);
+            m
+        },
+        check: |m| {
+            let (slow, fast) = (
+                m.get("corridor_transit_share_every_30_min").unwrap(),
+                m.get("corridor_transit_share_every_5_min").unwrap(),
+            );
+            if m.get("households_every_5_min").unwrap() < 300.0 {
+                return Err("the drawn town barely grew".into());
+            }
+            // Ridership responds to frequency (service elasticity around
+            // +0.4 to +0.7 in the literature); a sixfold rise must show.
+            if fast <= slow * 1.2 || fast < 0.02 {
+                return Err(format!("frequent tram share {fast:.3} vs infrequent {slow:.3}"));
             }
             Ok(())
         },
