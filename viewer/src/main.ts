@@ -46,7 +46,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     return;
   }
   if (m.type === "network") {
-    if (!m.edit) view.setWorld(m.worldSize);
+    if (!m.edit) view.setWorld(m.worldSize, m.terrain);
     if (m.edit) {
       // Edge numbers changed: the last traffic day no longer applies.
       volume = undefined;
@@ -57,7 +57,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       view.setMovers(new Float32Array(), new Float32Array());
       $("congestion").textContent = "–";
     }
-    view.setNetwork(m.positions, m.streets, m.lines);
+    view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges);
     editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable);
     setBusy(false);
     return;
@@ -244,19 +244,35 @@ function showPolicies(values: Record<string, number>) {
 }
 
 const params = new URLSearchParams(location.search);
-const seed = Number(params.get("seed") ?? 7);
+let seed = Number(params.get("seed") ?? 7);
+const landSelect = $<HTMLSelectElement>("landform");
+if (params.get("land") !== null) landSelect.value = params.get("land")!;
+const LAND_HINTS = [
+  "",
+  " Rolling hills: streets climb, and bikes slow on the slopes.",
+  " A river winds through: streets that cross it become bridges.",
+  " Lakes everywhere: nothing is built on the water.",
+  " Highlands: steep slopes stay open, so build in the valleys.",
+  " A coast: the sea lies along one side.",
+];
 function newCity(blank: boolean) {
   playing = false;
   showPlaying();
   setBusy(true);
   editor.reset();
+  const landform = Number(landSelect.value);
   status.textContent = blank
-    ? "A blank map. Draw some streets, then press Grow and watch people move in."
+    ? "A blank map. Draw some streets, then press Grow and watch people move in." + LAND_HINTS[landform]
     : "The demo town. Press Grow to watch it fill up.";
-  send({ type: "init", seed, blank });
+  send({ type: "init", seed, blank, landform });
 }
 $("new-blank").onclick = () => newCity(true);
 $("new-demo").onclick = () => newCity(false);
+landSelect.onchange = () => newCity(true);
+$("reroll").onclick = () => {
+  seed = (seed * 1103515245 + 12345) % 2147483647;
+  newCity(true);
+};
 newCity(params.get("demo") === null);
 // Debug hook for automated screenshots: window.liveCity.grow(n).
 (window as unknown as { liveCity: object }).liveCity = {
@@ -265,6 +281,7 @@ newCity(params.get("demo") === null);
     send({ type: "grow", days });
   },
   traffic: () => trafficBtn.click(),
+  draw: (from: [number, number], to: [number, number], kind = 1) => send({ type: "draw", from, to, kind }),
   editor,
   at: (hours: number) => {
     clock = hours * 3600;

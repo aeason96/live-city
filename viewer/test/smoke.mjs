@@ -53,6 +53,24 @@ for (let d = 0; d < 5; d++) blank.grow_day();
 assert.ok(blank.households() > 0, "people move into the drawn town");
 assert.ok(blank.undo() && blank.can_undo());
 
+// Generated land: a river valley. Streets that cross the river become
+// bridges, nodes carry heights, and nothing is built in the water.
+const valley = Sim.blank_land(7, 2);
+const info = valley.terrain_info();
+assert.equal(info.length, 5);
+assert.equal(valley.terrain_ground().length, info[3] * info[4]);
+assert.ok(valley.terrain_water().some((d) => d > 1), "a river runs through");
+assert.equal(Sim.blank(1).terrain_info().length, 0, "a plain blank map is flat");
+for (let i = 0; i <= 20; i++) {
+  const v = 1000 + i * 200;
+  assert.ok(valley.draw_street(1000, v, 5000, v, 1));
+}
+assert.equal(valley.node_heights().length, valley.node_positions().length / 2);
+assert.equal(valley.street_bridges().length, valley.streets().length / 4);
+assert.ok(valley.street_bridges().some((b) => b === 1), "streets across the river are bridges");
+for (let d = 0; d < 5; d++) valley.grow_day();
+assert.ok(valley.households() > 0, "people move into the valley");
+
 console.log(
   `ok: ${sim.households()} households, ${buildings.length / 12} buildings, ` +
     `10 growth days in ${growMs.toFixed(0)} ms, traffic day in ${trafficMs.toFixed(0)} ms ` +

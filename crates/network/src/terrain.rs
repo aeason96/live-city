@@ -62,19 +62,19 @@ impl Landform {
         match self {
             Landform::Flat => base,
             Landform::Hills => TerrainParams {
-                relief_m: 70.0,
+                relief_m: 110.0,
                 water_share: 0.03,
                 ..base
             },
             Landform::RiverValley => TerrainParams {
-                relief_m: 45.0,
+                relief_m: 80.0,
                 feature_m: 2_400.0,
                 rivers: 1,
-                river_width_m: 70.0,
+                river_width_m: 80.0,
                 ..base
             },
             Landform::Lakes => TerrainParams {
-                relief_m: 40.0,
+                relief_m: 60.0,
                 feature_m: 1_300.0,
                 water_share: 0.16,
                 ..base
@@ -89,7 +89,7 @@ impl Landform {
                 ..base
             },
             Landform::Coast => TerrainParams {
-                relief_m: 35.0,
+                relief_m: 60.0,
                 feature_m: 2_000.0,
                 water_share: 0.22,
                 rivers: 1,
