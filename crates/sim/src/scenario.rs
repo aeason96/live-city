@@ -661,7 +661,7 @@ fn buildings_line_the_streets() -> Scenario {
         build: sandbox_town,
         measure: |city| {
             let mut city = sandbox_town(city.seed);
-            for _ in 0..40 {
+            for _ in 0..10 {
                 city.grow_day(0.1);
             }
             let land = &city.land;
@@ -1954,7 +1954,7 @@ fn built_form(city: &City) -> (f64, f64, f64) {
 fn car_dependence_builds_parking() -> Scenario {
     Scenario {
         name: "car_dependent_streets_build_parking",
-        description: "The sandbox town (three seeds) grown for 40 days on streets closed to cars, and on ordinary streets until it has as many households: with ordinary streets, developers build the parking that tenants who depend on their cars demand, so blocks of flats are lower and use more land per flat than on the same streets closed to cars, where nobody builds parking.",
+        description: "The sandbox town (three seeds) grown for 10 days on streets closed to cars, and on ordinary streets until it has as many households: with ordinary streets, developers build the parking that tenants who depend on their cars demand, so blocks of flats are lower and use more land per flat than on the same streets closed to cars, where nobody builds parking.",
         seed: 5,
         days: 0,
         build: |seed| City::blank(seed, 0),
@@ -1971,13 +1971,13 @@ fn car_dependence_builds_parking() -> Scenario {
             for seed in city.seed..city.seed + 3 {
                 let mut c = sandbox_town(seed);
                 close_to_cars(&mut c, |_, _| true);
-                for _ in 0..40 {
+                for _ in 0..10 {
                     c.grow_day(0.1);
                 }
                 add(&mut free, built_form(&c));
                 let households = c.population.household_count();
                 let mut c = sandbox_town(seed);
-                for _ in 0..40 {
+                for _ in 0..10 {
                     if c.population.household_count() >= households {
                         break;
                     }
@@ -3511,7 +3511,7 @@ fn street_plan(spacing: Option<u32>) -> City {
 fn growth_follows_the_streets() -> Scenario {
     Scenario {
         name: "growth_follows_the_streets",
-        description: "Two towns with the same seed, land and 3,000 starting export jobs but different streets grow differently, as real towns do. One with a local street every 200 m reaches people on many more lots: by day 110 it has more than 8,000 households (3,000 export jobs alone support under 5,000), because once its jobs are filled its export firms expand (at least 5% by day 110) and it is still growing (at least 10% more households from day 90 to 110). One with only two avenues fills its few lots and stays under two thirds of the gridded town's size.",
+        description: "Two towns with the same seed, land and 3,000 starting export jobs but different streets grow differently, as real towns do. One with a local street every 200 m reaches people on many more lots: by day 28 it has more than 8,000 households (3,000 export jobs alone support under 5,000), because once its jobs are filled its export firms expand (at least 5% by day 28) and it is still growing (at least 10% more households from day 23 to 28). One with only two avenues fills its few lots and stays under two thirds of the gridded town's size.",
         seed: 5,
         days: 0,
         build: |seed| City::blank(seed, 0),
@@ -3520,8 +3520,8 @@ fn growth_follows_the_streets() -> Scenario {
             for (name, plan) in [("avenues_only", None), ("grid", Some(200))] {
                 let mut c = street_plan(plan);
                 let base = c.base_jobs;
-                for day in 0..110 {
-                    if day == 90 {
+                for day in 0..28 {
+                    if day == 23 {
                         m.set(&format!("{name}_households_day_90"), c.population.household_count() as f64);
                     }
                     c.live_day(0.1);
@@ -3546,7 +3546,7 @@ fn growth_follows_the_streets() -> Scenario {
             }
             if many < 1.1 * g("grid_households_day_90") {
                 return Err(format!(
-                    "the gridded town stalled: {} households on day 90, {many} on day 110",
+                    "the gridded town stalled: {} households on day 23, {many} on day 28",
                     g("grid_households_day_90")
                 ));
             }

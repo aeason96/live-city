@@ -1055,7 +1055,12 @@ impl City {
                 let l = self.location();
                 self.appeal = self.measure_appeal(&l);
                 self.reconsider_cars(&l);
-                let workers = self.population.p_work.iter().filter(|w| w.is_some()).count();
+                let workers = self
+                    .population
+                    .p_work
+                    .iter()
+                    .filter(|w| w.is_some())
+                    .count();
                 let openings = self.job_demand().iter().sum::<f32>() - workers as f32;
                 self.grow_economy(openings);
                 self.break_ground(&l, develop_share, round as u64);
