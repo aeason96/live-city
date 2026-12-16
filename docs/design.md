@@ -59,8 +59,9 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
 - Bridge approaches climb on embankments no steeper than 6%.
 - The viewer's demo town is generated on the chosen land (`lc_sim::demo`),
   laid out like a town that grew rather than one grid: around the flattest
-  dry spot, an old town (a market square, crooked lanes, a lane halfway
-  out, alleys between) inside a ring boulevard; 5 to 7 radial boulevards
+  dry spot, an old town (a built-up market square, straight gate
+  streets and gently curving lanes, a lane halfway out, alleys in the
+  outer blocks) inside a ring boulevard; 5 to 7 radial boulevards
   out to the edge, crossing an outer ring avenue at roundabouts (no
   signals); between the boulevards, districts each with their own layout
   (a grid lined up with a boulevard or the centre, arcs round the centre,
