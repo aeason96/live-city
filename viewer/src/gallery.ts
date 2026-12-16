@@ -284,6 +284,8 @@ const CATEGORIES: Category[] = [
       { id: "S4", name: "Main-street false front", note: "Old American main street: a square parapet rising above the roof, cornice and a painted sign band.", make: building(10, 18, 1, R, { style: "false-front" }), variants: 6 },
       { id: "S5", name: "Brick main-street shop", note: "Two storeys of brick behind the false front.", make: building(12, 18, 2, R, { style: "false-front" }), variants: 6 },
       { id: "S6", name: "Glass pavilion", note: "Mid-century modern: glass walls under a thin roof that floats out past them.", make: building(20, 16, 1, R, { style: "pavilion" }), variants: 4 },
+      { id: "S7", name: "Yokocho izakaya", note: "A lane bar on a 7 m alley lot: timber front, noren curtain, red paper lanterns under a shallow eave, a vertical sign.", make: building(7, 12, 1, R, { style: "izakaya" }), variants: 6 },
+      { id: "S8", name: "Izakaya with rooms above", note: "Two floors over the bar, as in Tokyo's Omoide Yokocho.", make: building(6, 12, 3, R, { style: "izakaya" }), variants: 6 },
     ],
   },
   {

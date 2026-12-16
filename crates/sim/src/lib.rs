@@ -777,6 +777,16 @@ impl City {
         for (p, g) in self.land.parcels.iter_mut().zip(grades) {
             p.grade = g;
         }
+        // A pedestrian street still takes deliveries in the morning; an
+        // alley is too narrow for any van.
+        let g = &self.network;
+        for p in &mut self.land.parcels {
+            let [a, b] = p.street;
+            p.vehicle_access = !g
+                .out_edges(a)
+                .iter()
+                .any(|e| e.to == b && StreetKind::of_edge(e) == StreetKind::Alley);
+        }
         demolished
     }
 
@@ -1182,6 +1192,7 @@ pub fn street_sides(g: &Graph) -> Vec<lc_land::StreetSide> {
                     b: e.to,
                     setback_m: kind.setback_m(),
                     frontage: kind.has_frontage(),
+                    lot_frontage_m: kind.lot_frontage_m(),
                 });
             }
         }

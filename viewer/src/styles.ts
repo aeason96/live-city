@@ -50,6 +50,12 @@ const TOWER_GLASS = hex([0x8fb3c9, 0x7e9aa8, 0x7fa89a, 0x9aa7b8]);
 const CROWN = hex([0x9aa3a8, 0x5c9a85, 0xb08d57]);
 const FALSE_FRONT = hex([0x9b4a36, 0xd9c9a8, 0x6f8a8a, 0xb88a5a, 0x7d2f2f, 0xe8e0cc]);
 const SIGN = hex([0x1f4e79, 0x8b1e1e, 0x2f5d3e, 0x1d1f22, 0xc9862a]);
+const IZAKAYA_TIMBER = hex([0x4a3426, 0x5b3b28, 0x3a2c24, 0x6b4a32]);
+const IZAKAYA_UPPER = hex([0xd9d0bf, 0xc8bfae, 0xb8afa2, 0xe3ddd0, 0x9a948a]);
+const NOREN = hex([0x23395b, 0x8e2a22, 0x2b2b2b, 0xe8e2d4, 0x7a5a2b]);
+const LANTERN = hex([0xd13b2a, 0xe0552f, 0xf2e6c8]);
+const SHOJI = new THREE.Color(0xf0cf8f);
+const EAVE = new THREE.Color(0x3d3f42);
 const HANGAR = hex([0xa9adab, 0x8a9a86, 0x9b6b4f, 0xb9b39f]);
 const MILL_BRICK = hex([0x8a3f2c, 0x9b5136, 0x7a4a3a]);
 const LIMESTONE = hex([0xeee8da, 0xe6dcc8, 0xf2efe7]);
@@ -68,6 +74,7 @@ export const STYLE_PALETTES: Record<string, THREE.Color[]> = {
   Concrete: CONCRETE,
   "Tower glass": TOWER_GLASS,
   "False fronts and signs": [...FALSE_FRONT, ...SIGN],
+  "Izakaya timber, noren and lanterns": [...IZAKAYA_TIMBER, ...NOREN, ...LANTERN],
   "Hangars and mills": [...HANGAR, ...MILL_BRICK],
   "Civic stone, domes and cladding": [...LIMESTONE, ...LEAD, ...CORTEN],
 };
@@ -590,4 +597,51 @@ export function contemporaryCivic(L: Lot) {
   // Columns under the overhang and a broad entrance.
   for (const u of [a + 1, w - 1]) prism(parts.plain, f, u, v0 + 1, 0.3, 0, g, PAVING, 8, false);
   door(parts, f, w * 0.55, 3, 4, 3, ENTRANCE);
+}
+
+/**
+ * Yokocho izakaya: a narrow bar or eatery in a lane, as in Tokyo's
+ * Omoide Yokocho. A dark timber front with a lit sliding door behind a
+ * noren curtain, a shallow eave, red paper lanterns under it, a vertical
+ * sign board and plain rendered floors above. Everything that hangs over
+ * the paving stays within 0.8 m of the wall, so a 4 m lane stays open.
+ */
+export function izakaya(L: Lot) {
+  const { parts, f, w, d, floors, t } = L;
+  const k = knob(t);
+  const timber = pick(IZAKAYA_TIMBER, k(1));
+  const ground = 3;
+  f.walls(parts.plain, 0, 0, w, d, 0, ground, timber);
+  // A lit sliding door and a window beside it, in the front wall.
+  const dw = Math.min(2.4, w * 0.4);
+  const du = k(2) < 0.5 ? 0.6 : w - 0.6 - dw;
+  f.face(parts.plain, [[du, -0.04, 0.1], [du + dw, -0.04, 0.1], [du + dw, -0.04, 2.3], [du, -0.04, 2.3]], SHOJI, [0, -1, 0]);
+  const [wu0, wu1] = du < w / 2 ? [du + dw + 0.6, w - 0.6] : [0.6, du - 0.6];
+  if (wu1 - wu0 > 0.8) f.face(parts.plain, [[wu0, -0.04, 1], [wu1, -0.04, 1], [wu1, -0.04, 2.2], [wu0, -0.04, 2.2]], SHOJI, [0, -1, 0]);
+  // The noren: a short split curtain across the top of the doorway.
+  const noren = pick(NOREN, k(3));
+  const strips = Math.max(2, Math.round(dw / 0.6));
+  for (let i = 0; i < strips; i++) {
+    const [u0, u1] = [du + (dw * i) / strips + 0.03, du + (dw * (i + 1)) / strips - 0.03];
+    f.face(parts.plain, [[u0, -0.12, 1.55], [u1, -0.12, 1.55], [u1, -0.12, 2.3], [u0, -0.12, 2.3]], noren, [0, -1, 0]);
+  }
+  // A shallow eave over the shopfront.
+  f.face(parts.plain, [[0, 0, ground + 0.15], [w, 0, ground + 0.15], [w, -0.8, ground - 0.15], [0, -0.8, ground - 0.15]], EAVE, [0, -1, 1]);
+  f.under(parts.plain, 0, -0.8, w, 0, ground - 0.16, EAVE);
+  // Red paper lanterns hung from the eave, either side of the door.
+  const lantern = pick(LANTERN, k(4));
+  for (const u of [Math.max(0.3, du - 0.35), Math.min(w - 0.3, du + dw + 0.35)]) {
+    prism(parts.plain, f, u, -0.45, 0.22, 2.0, 2.65, lantern, 8, true);
+    f.box(parts.plain, u - 0.02, -0.47, u + 0.02, -0.43, 2.65, ground - 0.15, EAVE);
+  }
+  // Floors above, with a vertical sign board standing out from the wall.
+  const top = ground + (floors - 1) * STOREY_M;
+  if (floors > 1) f.walls(parts.flat, 0, 0, w, d, ground, top, pick(IZAKAYA_UPPER, k(5)), BAY.flat, STOREY_M);
+  const sign = pick(SIGN, k(6));
+  const su = k(7) < 0.5 ? 0.25 : w - 0.4;
+  f.box(parts.plain, su, -0.75, su + 0.15, -0.05, ground + 0.3, Math.max(ground + 2.2, top - 0.4), sign);
+  f.top(parts.plain, 0, 0, w, d, top, flatRoof(t));
+  f.walls(parts.plain, 0, 0, w, d, top, top + 0.5, pick(IZAKAYA_UPPER, k(5)));
+  // An air-conditioning unit or two on the roof.
+  for (let i = 0; i < 1 + Math.floor(k(8) * 2); i++) f.box(parts.plain, 0.5 + i * 1.2, d - 2, 1.3 + i * 1.2, d - 1.3, top, top + 0.7, STEEL);
 }

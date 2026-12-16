@@ -17,7 +17,7 @@ export interface TerrainData {
 type ToScene = (x: number, y: number) => [number, number];
 
 /** Street half-widths including the sidewalk, by kind (see roads.ts). */
-const STREET_HALF_M = [3, 6.5, 10.5, 11, 0];
+const STREET_HALF_M = [3, 6.5, 10.5, 11, 0, 2];
 const REMOVED = 4;
 const WET_M = 0.05;
 /** Ground tiles are this many grid cells on a side. */

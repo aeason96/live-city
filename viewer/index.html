@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#121922" />
+    <meta name="theme-color" content="#f3ecd9" />
     <title>Live City</title>
     <link rel="stylesheet" href="./src/style.css" />
   </head>
@@ -24,14 +24,13 @@
           <span class="day">Day <b id="top-day">0</b></span>
           <span id="top-clock" class="time">00:00</span>
         </div>
-        <select id="speed" aria-label="Speed" title="How fast the clock runs">
-          <option value="10">10 s/s</option>
-          <option value="60">1 min/s</option>
-          <option value="300" selected>5 min/s</option>
-          <option value="1200">20 min/s</option>
-          <option value="3600">1 h/s</option>
-          <option value="fast">Growth only</option>
+        <!-- Three clock speeds: game minutes per real second. The buttons set this select. -->
+        <select id="speed" hidden>
+          <option value="300">1×</option>
+          <option value="1200" selected>2×</option>
+          <option value="6000">3×</option>
         </select>
+        <div id="speeds" class="speeds" role="radiogroup" aria-label="Speed"></div>
         <i id="dayfill" aria-hidden="true"></i>
       </div>
       <ul id="chips" aria-label="City at a glance">
@@ -146,6 +145,7 @@
             <button data-tool="road" data-kind="1" data-icon="street" title="Draw a local street (30 km/h)">Local street</button>
             <button data-tool="road" data-kind="2" data-icon="avenue" title="Draw an avenue (50 km/h, two lanes each way)">Avenue</button>
             <button data-tool="road" data-kind="0" data-icon="carfree" title="Draw a car-free street for walking and cycling">Car-free</button>
+            <button data-tool="road" data-kind="5" data-icon="alley" title="Draw a narrow alley between buildings: 4 m wall to wall, walking and slow cycling, lined with small bars and shops">Alley</button>
             <button data-tool="road" data-kind="3" data-icon="expressway" title="Draw an expressway (100 km/h, cars only)">Expressway</button>
             <button data-tool="bulldoze" data-icon="remove" title="Click a street to remove it">Remove</button>
             <button data-tool="signal" data-icon="signal" title="Click a junction to switch its traffic lights on or off">Lights</button>
@@ -169,7 +169,7 @@
           <span class="group-label">Layers</span>
           <div class="group-btns">
             <button id="show-traffic" class="layer" data-icon="traffic" aria-pressed="false" title="Colour streets by how busy they were on the last traffic day">Traffic</button>
-            <button id="show-lines" class="layer" data-icon="lines" aria-pressed="true" title="Show or hide the transit lines drawn along the streets">Lines</button>
+            <button id="show-lines" class="layer" data-icon="lines" aria-pressed="false" title="Show or hide the transit lines drawn along the streets">Lines</button>
           </div>
         </div>
       </div>

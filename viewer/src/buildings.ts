@@ -31,6 +31,9 @@ const OFFICE = 2;
 const WORKSHOP = 3;
 const CIVIC = 4;
 
+/** Shopfronts narrower than this (m) are small lane bars and eateries. */
+const NARROW_SHOP_M = 9;
+
 /** Floor m² of one home, as the simulation counts them (land::Use::Housing). */
 const HOME_M2 = 75;
 
@@ -78,9 +81,11 @@ export const STYLES: Style[] = [
   { id: "haussmann", name: "Haussmann block", form: "flats", fits: (n) => n >= 4 && n <= 9, build: S.haussmann },
   { id: "modernist", name: "Modernist slab", form: "flats", fits: (n, w) => n >= 4 && n <= 16 && w >= 12, build: S.modernist },
   { id: "res-tower", name: "Residential tower", form: "flats", fits: (n, w) => n >= 10 && w >= 16, build: S.residentialTower },
-  { id: "high-street", name: "High-street shop", form: "shop", build: (L) => shop(L.parts, L.f, L.w, L.d, L.floors, L.t) },
-  { id: "false-front", name: "Main-street false front", form: "shop", fits: (n) => n <= 3, build: S.falseFront },
-  { id: "pavilion", name: "Glass pavilion", form: "shop", fits: (n) => n === 1, build: S.pavilion },
+  // Narrow shopfronts (the small lots along alleys) are lane bars and eateries.
+  { id: "high-street", name: "High-street shop", form: "shop", fits: (n, w) => n > 3 || w >= NARROW_SHOP_M, build: (L) => shop(L.parts, L.f, L.w, L.d, L.floors, L.t) },
+  { id: "false-front", name: "Main-street false front", form: "shop", fits: (n, w) => n <= 3 && w >= NARROW_SHOP_M, build: S.falseFront },
+  { id: "pavilion", name: "Glass pavilion", form: "shop", fits: (n, w) => n === 1 && w >= NARROW_SHOP_M, build: S.pavilion },
+  { id: "izakaya", name: "Yokocho izakaya", form: "shop", fits: (n, w) => n <= 3 && w < NARROW_SHOP_M, build: S.izakaya },
   { id: "glass-box", name: "Glass office", form: "office", build: (L) => glassOffice(L) },
   { id: "art-deco", name: "Art Deco tower", form: "office", fits: (n) => n >= 6, build: S.artDeco },
   { id: "brutalist", name: "Brutalist block", form: "office", fits: (n, w) => n >= 3 && n <= 14 && w >= 12, build: S.brutalist },
@@ -330,7 +335,9 @@ function shopFront(parts: Parts, f: Frame, w: number, d: number, t: number, wall
   f.walls(parts.flat, 0, 0, w, d, 0, top, wall, BAY.flat, SHOP_STOREY_M, parts.shop, pick(SHOP_WALL, hash01(t, 5)));
   const awning = pick(AWNING, hash01(t, 6));
   const inset = Math.min(0.6, w * 0.05);
-  f.face(parts.plain, [[inset, 0, 3.3], [w - inset, 0, 3.3], [w - inset, -1.6, 2.7], [inset, -1.6, 2.7]], awning, [0, -1, 1]);
+  // A narrow shopfront (along an alley) keeps its awning short.
+  const reach = w < NARROW_SHOP_M ? 0.8 : 1.6;
+  f.face(parts.plain, [[inset, 0, 3.3], [w - inset, 0, 3.3], [w - inset, -reach, 3.3 - reach * 0.375], [inset, -reach, 3.3 - reach * 0.375]], awning, [0, -1, 1]);
   return top;
 }
 

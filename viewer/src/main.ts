@@ -3,6 +3,9 @@ import { CAR_STRIDE, PERSON_STRIDE, TRANSIT_STRIDE } from "./vehicles";
 import { CityScene } from "./scene";
 import { Editor } from "./editor";
 import { decorate, icon } from "./icons";
+import "@fontsource/archivo/500.css";
+import "@fontsource/archivo/700.css";
+import "@fontsource/archivo-black/400.css";
 import type { FromWorker, ToWorker } from "./protocol";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -229,7 +232,9 @@ function continueHeadStart(day: number, households: number) {
   }
   headStart = 0;
   showOverlay("loading", false);
-  status.textContent = `Day ${day}: ${fmt.format(households)} households live here. Press Run to watch the day unfold, or keep building.`;
+  status.textContent = `Day ${day}: ${fmt.format(households)} households live here, and their day is under way. Pause any time, or keep building.`;
+  // A grown city starts running, so there is something to watch at once.
+  setPlaying(true);
 }
 
 /** "Growth only": days pass as fast as the worker can grow them. */
@@ -388,9 +393,8 @@ function showClock() {
  * slower, so on screen things move at about 5 times real speed. Every mode
  * (walking, cycling, cars, buses, trams, metro) gets the same factor, set
  * once in the simulation, so they keep their real speeds relative to one
- * another. Trips are then under way for longer, so more of them are seen
- * at once. Buses and trams show one trip in this many, so lines keep their
- * real number of vehicles.
+ * another. Trips then last that many times longer, so only one trip in
+ * that many is shown: the numbers on the street stay the real ones.
  */
 const MOTION_SPEED = 5;
 const MAX_SLOW = 120;
@@ -424,7 +428,29 @@ function showMotionNote() {
 }
 showMotionNote();
 
+// Speed buttons (1×, 2×, 3×) drive the hidden select the clock reads.
+const speedBox = $("speeds");
+const SPEED_TIPS: Record<string, string> = { "300": "5 game minutes a second", "1200": "20 game minutes a second", "6000": "100 game minutes a second" };
+for (const o of speed.options) {
+  const b = document.createElement("button");
+  b.textContent = o.textContent;
+  b.dataset.speed = o.value;
+  b.setAttribute("role", "radio");
+  b.setAttribute("aria-label", `Speed ${o.textContent}: ${SPEED_TIPS[o.value] ?? ""}`);
+  b.onclick = () => {
+    speed.value = o.value;
+    speed.dispatchEvent(new Event("change"));
+  };
+  speedBox.appendChild(b);
+}
+function showSpeed() {
+  for (const b of speedBox.querySelectorAll<HTMLButtonElement>("button")) {
+    b.setAttribute("aria-checked", String(b.dataset.speed === speed.value));
+  }
+}
+showSpeed();
 speed.onchange = () => {
+  showSpeed();
   showMotionNote();
   // Leaving "growth only" while running: pick the day back up at midnight.
   if (playing) setPlaying(true);
@@ -484,7 +510,7 @@ showClock();
 
 // Map layers the player can switch off: they explain the city but can hide
 // what is happening on the streets. Choices are remembered.
-const layers = { traffic: false, lines: true, ...JSON.parse(localStorage.getItem("layers") ?? "{}") };
+const layers = { traffic: false, lines: false, ...JSON.parse(localStorage.getItem("layers") ?? "{}") };
 function applyLayers() {
   showTraffic.setAttribute("aria-pressed", String(layers.traffic));
   showLines.setAttribute("aria-pressed", String(layers.lines));
