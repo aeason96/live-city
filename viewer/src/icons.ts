@@ -24,6 +24,7 @@ const ICONS: Record<string, string> = {
   dice: `<rect x="4" y="4" width="16" height="16" rx="3.5"/><circle cx="9" cy="9" r=".9" fill="currentColor"/><circle cx="15" cy="15" r=".9" fill="currentColor"/><circle cx="15" cy="9" r=".9" fill="currentColor"/><circle cx="9" cy="15" r=".9" fill="currentColor"/>`,
   blank: `<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M12 9v6M9 12h6"/>`,
   town: `<path d="M3 20h18"/><path d="M4 20v-7l4-3 4 3v7"/><path d="M12 20V8l4-3 4 3v12"/><path d="M7 20v-3h2v3M15 11h2M15 14h2"/>`,
+  menu: `<path d="M4 7h16M4 12h16M4 17h10"/>`,
   close: `<path d="M6 6l12 12M18 6L6 18"/>`,
   check: `<path d="M5 12.5l4.5 4.5L19 7.5"/>`,
   stop: `<rect x="6" y="6" width="12" height="12" rx="2"/>`,
