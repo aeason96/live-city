@@ -12,6 +12,11 @@ export interface TerrainData {
   ground: Float32Array;
   /** Water depth per point; 0 on dry land. */
   water: Float32Array;
+  /**
+   * The grid is already fine enough to draw (see `Sim::terrain_detail`);
+   * otherwise it is drawn on a grid twice as fine.
+   */
+  detail?: boolean;
 }
 
 type ToScene = (x: number, y: number) => [number, number];
@@ -246,13 +251,14 @@ export class Land {
       this.hilly = true;
       this.ox = ox;
       this.oy = oy;
-      this.cell = cell / 2;
-      this.nx = 2 * (snx - 1) + 1;
-      this.ny = 2 * (sny - 1) + 1;
+      const k = data.detail ? 1 : 2;
+      this.cell = cell / k;
+      this.nx = k * (snx - 1) + 1;
+      this.ny = k * (sny - 1) + 1;
       this.natural = new Float32Array(this.nx * this.ny);
       this.depth = new Float32Array(this.nx * this.ny);
       const sample = (f: Float32Array, i: number, j: number) => {
-        const [fi, fj] = [i / 2, j / 2];
+        const [fi, fj] = [i / k, j / k];
         const [i0, j0] = [Math.min(Math.floor(fi), snx - 2), Math.min(Math.floor(fj), sny - 2)];
         const [tx, ty] = [fi - i0, fj - j0];
         const at = (a: number, b: number) => f[a + b * snx];
@@ -261,11 +267,46 @@ export class Land {
           (at(i0, j0 + 1) * (1 - tx) + at(i0 + 1, j0 + 1) * tx) * ty
         );
       };
+      // The water surface, spread a few grid points onto the dry land
+      // round it: interpolated, it stays level up to the shore instead of
+      // bulging where wet and dry points are averaged.
+      const surface = new Float32Array(snx * sny).fill(NaN);
+      for (let v = 0; v < surface.length; v++) if (data.water[v] > WET_M) surface[v] = data.ground[v] + data.water[v];
+      spreadMax(surface, snx, sny, 3);
+      const wetData = data.water.map((w) => (w > WET_M ? 1 : 0));
+      const wet = new Float32Array(this.nx * this.ny);
+      const level = new Float32Array(this.nx * this.ny);
       for (let j = 0; j < this.ny; j++) {
         for (let i = 0; i < this.nx; i++) {
-          this.natural[i + j * this.nx] = sample(data.ground, i, j);
-          this.depth[i + j * this.nx] = sample(data.water, i, j);
+          const v = i + j * this.nx;
+          this.natural[v] = sample(data.ground, i, j);
+          level[v] = sample(surface, i, j);
+          wet[v] = sample(wetData, i, j);
         }
+      }
+      // Steep banks and ridge crests that run across the grid at a slant
+      // come out as steps; a light smoothing rounds them off.
+      smoothGrid(this.natural, this.nx, this.ny, 2);
+      // The shore. The grid only says which points are wet, and a bank
+      // jumps from below the water to above it between two points, so a
+      // shore drawn where the ground meets the water follows the grid in
+      // steps. Instead the shore is where the smoothed share of wet points
+      // around crosses one half, a smooth curve that keeps straight shores
+      // where they were. The ground is reshaped across it: down through
+      // the water level there, blending back to the land and the bed
+      // within a few metres either side.
+      smoothGrid(wet, this.nx, this.ny, 1);
+      const SHORE_DROP_M = 4;
+      for (let v = 0; v < level.length; v++) {
+        if (Number.isNaN(level[v])) continue;
+        const s = wet[v] - 0.5;
+        const w = 1 - smooth(0, 0.5, Math.abs(s));
+        let g = (level[v] - SHORE_DROP_M * s) * w + this.natural[v] * (1 - w);
+        // Strictly below the water inside the shore, above it outside.
+        if (s > 0) g = Math.min(g, level[v] - 0.6 * s);
+        else g = Math.max(g, level[v] - 0.6 * s);
+        this.natural[v] = g;
+        this.depth[v] = Math.max(0, level[v] - g);
       }
     } else {
       // Flat land: a coarse grid is enough.
@@ -658,6 +699,54 @@ export class Land {
       }
     });
     this.grid?.dispose();
+  }
+}
+
+/**
+ * Spreads the defined (non-NaN) values of an nx by ny grid `passes` points
+ * onto undefined neighbours, taking the highest neighbour.
+ */
+function spreadMax(f: Float32Array, nx: number, ny: number, passes: number) {
+  for (let pass = 0; pass < passes; pass++) {
+    const prev = f.slice();
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        const v = i + j * nx;
+        if (!Number.isNaN(prev[v])) continue;
+        let best = NaN;
+        for (let dj = -1; dj <= 1; dj++) {
+          for (let di = -1; di <= 1; di++) {
+            const [a, b] = [i + di, j + dj];
+            if (a < 0 || b < 0 || a >= nx || b >= ny) continue;
+            const w = prev[a + b * nx];
+            if (!Number.isNaN(w) && !(w <= best)) best = w;
+          }
+        }
+        f[v] = best;
+      }
+    }
+  }
+}
+
+/** Blurs an nx by ny grid in place: `passes` of a 1-4-6-4-1 filter each way. */
+function smoothGrid(f: Float32Array, nx: number, ny: number, passes: number) {
+  const K = [1 / 16, 4 / 16, 6 / 16, 4 / 16, 1 / 16];
+  const tmp = new Float32Array(f.length);
+  for (let pass = 0; pass < passes; pass++) {
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        let sum = 0;
+        for (let k = -2; k <= 2; k++) sum += K[k + 2] * f[Math.max(0, Math.min(nx - 1, i + k)) + j * nx];
+        tmp[i + j * nx] = sum;
+      }
+    }
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        let sum = 0;
+        for (let k = -2; k <= 2; k++) sum += K[k + 2] * tmp[i + Math.max(0, Math.min(ny - 1, j + k)) * nx];
+        f[i + j * nx] = sum;
+      }
+    }
   }
 }
 

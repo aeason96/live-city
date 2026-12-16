@@ -203,6 +203,20 @@ impl Sim {
             .map_or(Vec::new(), |t| t.water.clone())
     }
 
+    /// The land again on a grid twice as fine, for drawing smooth shores
+    /// and banks: `[origin_x, origin_y, cell_m, nx, ny]`, then the ground
+    /// heights, then the water depths, as in [`Sim::terrain_info`].
+    /// Empty on flat land and on hand-made land, which has no finer grid.
+    pub fn terrain_detail(&self) -> Vec<f32> {
+        let Some(t) = self.city.terrain.as_ref().and_then(|t| t.refined(2)) else {
+            return Vec::new();
+        };
+        let mut out = vec![t.origin[0], t.origin[1], t.cell_m, t.nx as f32, t.ny as f32];
+        out.extend_from_slice(&t.ground);
+        out.extend_from_slice(&t.water);
+        out
+    }
+
     /// Height of every node, metres: the ground, or a bridge deck over
     /// water. Empty on flat land.
     pub fn node_heights(&self) -> Vec<f32> {
@@ -1703,6 +1717,22 @@ mod tests {
         assert_eq!(built.terrain_ground(), sim.terrain_ground());
         assert_eq!(built.drawn_lines_json(), sim.drawn_lines_json());
         assert!(Sim::new(1).layout_json("Grid").is_err());
+    }
+
+    #[test]
+    fn detailed_land_is_twice_as_fine() {
+        let sim = Sim::blank_land(3, 2);
+        let info = sim.terrain_info();
+        let detail = sim.terrain_detail();
+        let (nx, ny) = (detail[3] as usize, detail[4] as usize);
+        assert_eq!(detail[2], info[2] / 2.0);
+        assert_eq!(nx, 2 * (info[3] as usize - 1) + 1);
+        assert_eq!(detail.len(), 5 + 2 * nx * ny);
+        assert!(
+            detail[5 + nx * ny..].iter().any(|&w| w > 0.0),
+            "the river is there"
+        );
+        assert!(Sim::new(1).terrain_detail().is_empty());
     }
 
     #[test]

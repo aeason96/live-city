@@ -1,6 +1,7 @@
 // Runs the simulation off the main thread so the view stays smooth.
 import init, { Sim } from "../pkg/lc_wasm.js";
 import type { FromWorker, ToWorker } from "./protocol";
+import type { TerrainData } from "./terrain";
 import type { SaveSummary } from "./saves";
 
 /** Floats per building record in `Sim.buildings`. */
@@ -13,6 +14,17 @@ function post(msg: FromWorker, transfer: Transferable[] = []) {
   (self as unknown as Worker).postMessage(msg, transfer);
 }
 
+/** The land to draw: the finer grid where the land has one. */
+function terrainData(sim: Sim): TerrainData | undefined {
+  const detail = sim.terrain_detail();
+  if (detail.length) {
+    const n = detail[3] * detail[4];
+    return { info: detail.slice(0, 5), ground: detail.slice(5, 5 + n), water: detail.slice(5 + n), detail: true };
+  }
+  const info = sim.terrain_info();
+  return info.length ? { info, ground: sim.terrain_ground(), water: sim.terrain_water() } : undefined;
+}
+
 function sendNetwork(edit: boolean, ok = true) {
   if (!sim) return;
   const positions = sim.node_positions();
@@ -20,8 +32,7 @@ function sendNetwork(edit: boolean, ok = true) {
   const heights = sim.node_heights();
   const bridges = sim.street_bridges();
   const signals = sim.signals();
-  const info = sim.terrain_info();
-  const terrain = !edit && info.length ? { info, ground: sim.terrain_ground(), water: sim.terrain_water() } : undefined;
+  const terrain = edit ? undefined : terrainData(sim);
   const transfer: Transferable[] = [positions.buffer, streets.buffer, heights.buffer, bridges.buffer, signals.buffer];
   if (terrain) transfer.push(terrain.ground.buffer, terrain.water.buffer);
   post(
