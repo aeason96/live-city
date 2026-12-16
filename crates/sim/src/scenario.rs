@@ -99,6 +99,7 @@ pub fn all() -> Vec<Scenario> {
         demo_towns_grow_on_any_land(),
         curved_streets_work_like_straight_ones(),
         bus_lines_follow_the_streets(),
+        vehicles_lay_over_at_termini(),
     ]
 }
 
@@ -1059,6 +1060,70 @@ fn bus_lines_follow_the_streets() -> Scenario {
             }
             if g("stops") != 3.0 || g("corners_passed") < 10.0 {
                 return Err("only the clicked corners should be stops".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+fn vehicles_lay_over_at_termini() -> Scenario {
+    Scenario {
+        name: "vehicles_lay_over_at_termini",
+        description: "A bus every 6 minutes on a 1.8 km line runs a fixed fleet through the day: a vehicle that finishes a trip waits at the terminus and turns round for a later departure, so from the morning to the evening the same number of buses is on show every minute, enough to cover the round trip with a short break at each end, so none appears or vanishes along the line.",
+        seed: 3,
+        days: 0,
+        build: |seed| {
+            let mut city = City::blank(seed, 0);
+            for i in 0..=2 {
+                let c = i as f32 * 100.0;
+                city.draw_street([0.0, c], [1600.0, c], crate::StreetKind::Local);
+            }
+            for i in 0..=16 {
+                let c = i as f32 * 100.0;
+                city.draw_street([c, 0.0], [c, 200.0], crate::StreetKind::Local);
+            }
+            let map = city.street_map.as_ref().unwrap();
+            let stops = [[0.0, 0.0], [800.0, 100.0], [1600.0, 200.0]]
+                .map(|p| map.nearest_node(p, 1.0).unwrap())
+                .to_vec();
+            assert!(city.add_line(crate::LineSpec {
+                name: "Bus 1".into(),
+                vehicle: Vehicle::Bus,
+                stops,
+                headway_min: 6,
+            }));
+            city
+        },
+        measure: |city| {
+            let tt = &city.timetable;
+            let minute = 60_000;
+            let counts: Vec<usize> = (7 * 60..21 * 60).map(|m| tt.vehicles_at(m * minute).len()).collect();
+            let trip = &tt.routes[0].trips[0];
+            let one_way_ms = trip[trip.len() - 1].0 - trip[0].1;
+            let mut m = Metrics::default();
+            m.set("fewest_vehicles_7_to_21", *counts.iter().min().unwrap() as f64);
+            m.set("most_vehicles_7_to_21", *counts.iter().max().unwrap() as f64);
+            m.set("one_way_minutes", one_way_ms as f64 / minute as f64);
+            // Round trip with the shortest break at each end, in headways.
+            let cycle = 2 * (one_way_ms + lc_transit::MIN_LAYOVER_MS);
+            m.set("fleet_needed", cycle.div_ceil(6 * minute) as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("fewest_vehicles_7_to_21") != g("most_vehicles_7_to_21") {
+                return Err(format!(
+                    "the fleet on show swings from {} to {}: vehicles pop in and out",
+                    g("fewest_vehicles_7_to_21"),
+                    g("most_vehicles_7_to_21")
+                ));
+            }
+            if g("most_vehicles_7_to_21") != g("fleet_needed") {
+                return Err(format!(
+                    "{} buses on show, but the round trip needs {}",
+                    g("most_vehicles_7_to_21"),
+                    g("fleet_needed")
+                ));
             }
             Ok(())
         },
