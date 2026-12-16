@@ -22,6 +22,8 @@ import {
   transitStyle,
   walkOffsetM,
 } from "./vehicles";
+import { MeshBuilder as MeshBuilderEmpty } from "./mesh";
+import { busStation, busStop, metroStop, subwayStation, tramStation, tramStop, tramTrack } from "./stations";
 
 type Ground = (x: number, y: number) => number;
 
@@ -126,6 +128,54 @@ const transit = (kind: number) => (): Built => {
   const c = new THREE.Color();
   transitStyle(kind, s, c);
   return tinted(transitGeometry(), c, s);
+};
+
+/** Line colours to try transit models in. */
+const ACCENTS = [0x16a085, 0xc0392b, 0x2e86c1, 0x8e44ad, 0xd68910].map((c) => new THREE.Color(c));
+
+/**
+ * A transit model beside a stretch of local street, placed as the city view
+ * places it: x along the street, the model out from the right-hand kerb.
+ * With `vehicle`, one stands at the stop the way it does between trips.
+ */
+const onStreet = (make: (accent: THREE.Color) => THREE.BufferGeometry, vehicle?: number, track = false) => (v: number): Built => {
+  const group = new THREE.Group();
+  const kerb = CARRIAGEWAY_M[1] / 2;
+  const model = new THREE.Mesh(make(ACCENTS[v % ACCENTS.length]), new THREE.MeshLambertMaterial({ vertexColors: true }));
+  model.castShadow = true;
+  model.receiveShadow = true;
+  // Scene z is minus y: the model's right-hand side (its +z) faces away from the street at y = kerb.
+  model.position.set(0, 0, kerb);
+  group.add(model);
+  const box = new THREE.Box3().setFromObject(model);
+  const [x0, x1] = [Math.min(box.min.x, -20) - 6, Math.max(box.max.x, 10) + 6];
+  const strip = (z0: number, z1: number, color: number, top: number) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, top, z1 - z0).translate((x0 + x1) / 2, top / 2, (z0 + z1) / 2), new THREE.MeshLambertMaterial({ color }));
+    m.receiveShadow = true;
+    group.add(m);
+  };
+  strip(-kerb, kerb, 0x55595e, SURFACE_Y.road - 0.02);
+  strip(-kerb - SIDEWALK_M[1], -kerb, 0xbdbab2, SURFACE_Y.side);
+  if (track) {
+    const t = new THREE.Mesh(tramTrack([[x0, 0], [x1, 0]], SURFACE_Y.road - 0.02), new THREE.MeshLambertMaterial({ vertexColors: true }));
+    group.add(t);
+  }
+  if (vehicle !== undefined) {
+    const sc = new THREE.Vector3();
+    const c = new THREE.Color();
+    transitStyle(vehicle, sc, c);
+    const m = new THREE.Mesh(transitGeometry(), vehicleMat(c));
+    m.scale.copy(sc);
+    m.position.set(0, SURFACE_Y.road, kerb - 1);
+    m.castShadow = true;
+    group.add(m);
+  }
+  group.position.x = -(x0 + x1) / 2;
+  // Turned round so the street is in front, toward the camera.
+  const outer = new THREE.Group();
+  outer.add(group);
+  outer.rotation.y = Math.PI;
+  return { object: outer, pad: Math.max((x1 - x0) / 2, box.max.z) + 4, dispose: () => disposeMeshes(outer) };
 };
 
 /**
@@ -297,6 +347,20 @@ const CATEGORIES: Category[] = [
       { id: "V3", name: "Tram", note: `${TRANSIT[1].size[0]} m long.`, make: transit(1), variants: 1 },
       { id: "V4", name: "Metro train", note: `${TRANSIT[2].size[0]} m long.`, make: transit(2), variants: 1 },
       { id: "V5", name: "Rail train", note: `${TRANSIT[3].size[0]} m long.`, make: transit(3), variants: 1 },
+    ],
+  },
+  {
+    key: "transit",
+    title: "Transit stations and stops",
+    blurb: "Every line starts at a station of its kind; its other stops get a shelter, platform or entrance. Shown on a local street in a line colour (switch colours with the variants). Vehicles lay over at a station behind its first stop.",
+    models: [
+      { id: "T1", name: "Bus station", note: "Three bus bays along the kerb under a long canopy, a glazed waiting hall, a departure board and a sign pylon.", make: onStreet(busStation, 0), variants: ACCENTS.length },
+      { id: "T2", name: "Tram station", note: "A 40 m platform at tram-floor height under a glass canopy with wind screens, a siding behind for waiting trams, and a brick waiting room.", make: onStreet(tramStation, 1, true), variants: ACCENTS.length },
+      { id: "T3", name: "Subway station", note: "A glass ticket hall on a small plaza, stairs down under a glass canopy, the metro sign cube, and a ventilation kiosk.", make: onStreet(subwayStation), variants: ACCENTS.length },
+      { id: "T4", name: "Bus stop", note: "A sign pole and a glass shelter with a bench on the sidewalk.", make: onStreet(busStop), variants: ACCENTS.length },
+      { id: "T5", name: "Tram stop", note: "A raised platform for one tram with a shelter.", make: onStreet(tramStop, undefined, true), variants: ACCENTS.length },
+      { id: "T6", name: "Metro stop", note: "Every metro stop is a subway station; along a line it shows as a stair entrance on the sidewalk.", make: onStreet(metroStop), variants: ACCENTS.length },
+      { id: "T7", name: "Tram track", note: "Two tracks set in the street, one each way, 3 m either side of the centre line, at standard gauge (1.435 m).", make: onStreet(() => new MeshBuilderEmpty().geometry(), undefined, true), variants: 1 },
     ],
   },
   {

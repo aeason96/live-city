@@ -311,6 +311,41 @@ impl Sim {
         }
     }
 
+    /// Places a station for `vehicle` (0 bus, 1 tram, 2 metro) at `node`.
+    /// Returns its index in `stations_json`, or -1 if one is already there
+    /// or it cannot stand there (a bus station needs a street cars use, a
+    /// tram station one open to walking).
+    pub fn place_station(&mut self, vehicle: u32, node: u32) -> i32 {
+        // Streets and timetable stay as they are: nothing to refresh.
+        let placed = vehicle_of(vehicle).and_then(|v| self.city.place_station(node, v));
+        placed.map_or(-1, |i| i as i32)
+    }
+
+    /// Removes station `index` and the lines that start or end there.
+    pub fn remove_station(&mut self, index: u32) -> bool {
+        let ok = self.city.remove_station(index as usize);
+        self.refresh();
+        ok
+    }
+
+    /// Stations as JSON: `[{"node": 12, "vehicle": "bus"}, ...]`, in the
+    /// order `remove_station` uses.
+    pub fn stations_json(&self) -> String {
+        let items: Vec<String> = self
+            .city
+            .stations
+            .iter()
+            .map(|s| {
+                format!(
+                    "{{\"node\":{},\"vehicle\":\"{}\"}}",
+                    s.node,
+                    vehicle_name(s.vehicle)
+                )
+            })
+            .collect();
+        format!("[{}]", items.join(","))
+    }
+
     /// Removes the drawn line at `index` (its position in `drawn_lines_json`).
     pub fn remove_line(&mut self, index: u32) -> bool {
         let ok = self.city.remove_line(index as usize);
@@ -1335,6 +1370,12 @@ mod tests {
         let b = sim.nearest_node(800.0, 400.0, 5.0);
         assert!(a >= 0 && b >= 0);
         assert_eq!(sim.nearest_node(5000.0, 5000.0, 50.0), -1);
+        assert!(
+            !sim.add_line(1, vec![a as u32, b as u32], 5),
+            "no station yet"
+        );
+        assert_eq!(sim.place_station(1, a as u32), 0);
+        assert!(sim.stations_json().contains("\"vehicle\":\"tram\""));
         assert!(sim.add_line(1, vec![a as u32, b as u32], 5));
         assert!(!sim.add_line(7, vec![a as u32, b as u32], 5));
         assert!(sim.drawn_lines_json().contains("\"Tram 1\""));
@@ -1434,6 +1475,7 @@ mod tests {
         let b = sim.nearest_node(300.0, 300.0, 5.0) as u32;
         let preview = sim.line_path(0, vec![a, b]);
         assert_eq!(preview.len(), 7, "six blocks along the streets");
+        assert!(sim.place_station(0, a) >= 0);
         assert!(sim.add_line(0, vec![a, b], 5));
         let lines = sim.lines_json();
         let want = preview

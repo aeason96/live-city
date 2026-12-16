@@ -13,7 +13,7 @@
 // the simulation is busy wait their turn instead of being lost.
 import type { CityScene, PreviewLayer } from "./scene";
 import { lineColor } from "./scene";
-import type { DrawnLine, ToWorker } from "./protocol";
+import type { DrawnLine, Station, ToWorker } from "./protocol";
 import { bend, circle, dist, freeform, length, project, type Point } from "./curves";
 
 type Tool = "look" | "road" | "bulldoze" | "line" | "signal";
@@ -41,6 +41,15 @@ const LIGHTS_OFF_COLOR = 0x95a5a6;
 const ROAD_COLOR = ["#d9cfb8", "#8a8f94", "#6c7176", "#4f5459"].map((c) => parseInt(c.slice(1), 16));
 const ROAD_WIDTH = [4, 8, 14, 20];
 const VEHICLE_NAMES = ["bus", "tram", "metro"];
+const STATION_NAMES = ["bus station", "tram station", "subway station"];
+/** Why a station could not go where it was clicked. */
+const STATION_FAIL = [
+  "No bus station there: it needs a street buses can drive on, and none of its kind already there.",
+  "No tram station there: it needs a street with room for track (not an expressway), and none already there.",
+  "No subway station there: one is already there.",
+];
+/** How near a click must be to a station to pick it, m. */
+const STATION_PICK_M = 30;
 const JOIN_COLOR = 0x27ae60;
 const GUIDE_COLOR = 0x3498db;
 const FREE_COLOR = 0xffffff;
@@ -75,6 +84,8 @@ export class Editor {
   private tangent?: Point;
   /** Line being drawn: chosen stop nodes. */
   private stops: number[] = [];
+  /** Stations placed so far; lines start at one. */
+  private stations: Station[] = [];
   /** The way the simulation says the line being drawn runs, by stops key. */
   private routed = { key: "", path: [] as number[] };
   /** Key of the last way asked for. */
@@ -231,7 +242,9 @@ export class Editor {
     edit = true,
     ok = true,
     signals: Uint32Array = new Uint32Array(),
+    stations: Station[] = [],
   ) {
+    this.stations = stations;
     this.positions = positions;
     this.streets = streets;
     this.used = new Uint8Array(positions.length / 2);
@@ -342,13 +355,17 @@ export class Editor {
         case "signal":
           h.textContent = `${touch ? "Tap" : "Click"} a junction to switch its traffic lights on or off. ${this.lit.size} junctions have lights; by default every junction on an avenue does.`;
           break;
-        case "line":
+        case "line": {
+          const name = STATION_NAMES[this.vehicle];
+          const have = this.stations.some((st) => st.vehicle === VEHICLE_NAMES[this.vehicle]);
           h.textContent = this.stops.length
-            ? `${this.stops.length} stop${this.stops.length > 1 ? "s" : ""}. Click more stops, then Finish line (Enter).`
-            : this.vehicle === 2
-              ? "Click street corners for stations. Metro runs underground in straight lines."
-              : "Click street corners for stops. Vehicles follow the streets between them.";
+            ? `${this.stops.length} stop${this.stops.length > 1 ? "s" : ""}. Click more stops, then Finish line (Enter).` +
+              (this.vehicle === 2 ? " Each metro stop gets a subway station; trains run straight underground." : " Vehicles follow the streets between stops.")
+            : have
+              ? `Click a ${name} to start a line from it, or a street corner to build another ${name}.`
+              : `Click a street corner to build a ${name}. Lines start from stations.`;
           break;
+        }
       }
     }
     ($("undo") as HTMLButtonElement).disabled = !this.canUndo && !this.pts.length && !this.stops.length;
@@ -609,6 +626,21 @@ export class Editor {
     return best;
   }
 
+  /** The station nearest `p` within `radius` m (of kind `vehicle` if given), or -1. */
+  private stationNear(p: Point, vehicle?: string, radius = STATION_PICK_M): number {
+    let best = -1;
+    let bestD = radius;
+    this.stations.forEach((st, i) => {
+      if (vehicle && st.vehicle !== vehicle) return;
+      const d = dist(this.node(st.node), p);
+      if (d <= bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    return best;
+  }
+
   private node(n: number): Point {
     return [this.positions[2 * n], this.positions[2 * n + 1]];
   }
@@ -631,6 +663,12 @@ export class Editor {
         break;
       }
       case "bulldoze": {
+        const st = this.stationNear(p, undefined, STATION_PICK_M / 2);
+        if (st >= 0) {
+          this.edit({ type: "removeStation", index: st }, [], "Nothing changed.");
+          this.flash(`Removing that ${STATION_NAMES[VEHICLE_NAMES.indexOf(this.stations[st].vehicle)]} and its lines…`, false);
+          break;
+        }
         const street = this.view.pickStreet(x, y);
         if (street) {
           this.edit({ type: "street", a: street[0], b: street[1], kind: 4 });
@@ -647,6 +685,25 @@ export class Editor {
         break;
       }
       case "line": {
+        const name = VEHICLE_NAMES[this.vehicle];
+        if (!this.stops.length) {
+          // Not building yet: click a station to start a line from it,
+          // anywhere else to place one.
+          const st = this.stationNear(p, name);
+          if (st >= 0) {
+            this.stops = [this.stations[st].node];
+            this.flash(`Line from this ${STATION_NAMES[this.vehicle]}: click its stops in order, then Finish line (Enter).`, false);
+            break;
+          }
+          const n = this.nearestNode(p, STOP_PICK_M);
+          if (n < 0) {
+            this.flash(`A ${STATION_NAMES[this.vehicle]} goes on a street corner: click nearer to one.`, true);
+            return;
+          }
+          this.edit({ type: "placeStation", vehicle: this.vehicle, node: n }, [], STATION_FAIL[this.vehicle]);
+          this.flash(`Building a ${STATION_NAMES[this.vehicle]}… then click it to start a line.`, false);
+          break;
+        }
         const n = this.nearestNode(p, STOP_PICK_M);
         if (n < 0) {
           this.flash("Stops go on street corners: click nearer to one.", true);
@@ -654,6 +711,18 @@ export class Editor {
         }
         if (this.stops[this.stops.length - 1] === n) return;
         this.stops.push(n);
+        break;
+      }
+      case "look": {
+        // Clicking a station starts a line from it.
+        const st = this.stationNear(p);
+        if (st < 0 || !this.editable) return;
+        const kind = VEHICLE_NAMES.indexOf(this.stations[st].vehicle);
+        const b = document.querySelector<HTMLButtonElement>(`#tools button[data-tool="line"][data-vehicle="${kind}"]`);
+        if (!b) return;
+        this.choose(b);
+        this.stops = [this.stations[st].node];
+        this.flash(`Line from this ${STATION_NAMES[kind]}: click its stops in order, then Finish line (Enter).`, false);
         break;
       }
       default:
@@ -782,8 +851,18 @@ export class Editor {
       const pts = this.stops.map((n) => this.node(n));
       const hover = this.cursor ? this.nearestNode(this.cursor, STOP_PICK_M) : -1;
       const way = hover >= 0 && hover !== this.stops[this.stops.length - 1] ? [...this.stops, hover] : this.stops;
-      layers.push({ line: this.wayOf(way), width: 5, dots: pts, dot: 7 * px, color });
-      if (hover >= 0) layers.push({ rings: [this.node(hover)], ring: 11 * px, color: JOIN_COLOR, opacity: 0.95 });
+      if (!this.stops.length) {
+        // Stations of this kind are where lines start: ring them all.
+        const name = VEHICLE_NAMES[this.vehicle];
+        const mine = this.stations.filter((st) => st.vehicle === name).map((st) => this.node(st.node));
+        if (mine.length) layers.push({ rings: mine, ring: 16 * px, color, opacity: 0.9 });
+        const st = this.cursor ? this.stationNear(this.cursor, name) : -1;
+        if (st >= 0) layers.push({ rings: [this.node(this.stations[st].node)], ring: 20 * px, color: JOIN_COLOR, opacity: 0.95 });
+        else if (hover >= 0) layers.push({ rings: [this.node(hover)], ring: 11 * px, color: JOIN_COLOR, opacity: 0.6 });
+      } else {
+        layers.push({ line: this.wayOf(way), width: 5, dots: pts, dot: 7 * px, color });
+        if (hover >= 0) layers.push({ rings: [this.node(hover)], ring: 11 * px, color: JOIN_COLOR, opacity: 0.95 });
+      }
     } else if (this.tool === "signal" && this.cursor) {
       // The junction a click would switch: green if it has lights.
       const n = this.nearestJunction(this.cursor);
@@ -821,7 +900,7 @@ export class Editor {
     if (!drawn.length) {
       const li = document.createElement("li");
       li.className = "empty";
-      li.textContent = this.editable ? "No lines yet. Pick Tram, Bus or Metro line below." : "The demo town's lines are fixed.";
+      li.textContent = this.editable ? "No lines yet. Build a station from the Transit tools, then click it to start a line." : "The demo town's lines are fixed.";
       list.appendChild(li);
       return;
     }

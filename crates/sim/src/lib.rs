@@ -7,7 +7,7 @@ pub mod editor;
 pub mod foot;
 pub mod scenario;
 
-pub use editor::LineSpec;
+pub use editor::{LineSpec, Station};
 pub use lc_network::curve::Shape;
 pub use lc_network::streetmap::{StreetKind, StreetMap};
 pub use lc_network::terrain::{Landform, Terrain};
@@ -82,8 +82,10 @@ pub struct City {
     pub street_map: Option<StreetMap>,
     /// Transit lines drawn by the player; the timetable is built from them.
     pub lines: Vec<LineSpec>,
-    /// Earlier (map, lines) states, for undo.
-    history: Vec<(StreetMap, Vec<LineSpec>)>,
+    /// Transit stations the player placed. Every line starts at one.
+    pub stations: Vec<Station>,
+    /// Earlier (map, lines, stations) states, for undo.
+    history: Vec<(StreetMap, Vec<LineSpec>, Vec<Station>)>,
     /// The land under the city: hills, lakes and rivers. `None` is flat,
     /// dry land everywhere.
     pub terrain: Option<Terrain>,
@@ -238,6 +240,7 @@ impl City {
             static_routers: None,
             street_map: None,
             lines: Vec::new(),
+            stations: Vec::new(),
             history: Vec::new(),
             terrain: None,
             node_heights: Vec::new(),

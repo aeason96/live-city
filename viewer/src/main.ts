@@ -116,8 +116,8 @@ function handle(m: FromWorker) {
       // again on the new ones and carry on to midnight.
       pending = undefined;
       view.setMovers(new Float32Array(), new Float32Array());
-      view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals);
-      editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals);
+      view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
+      editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals, m.stations);
       setBusy(false);
       ahead = true;
       send({ type: "traffic" });
@@ -132,8 +132,8 @@ function handle(m: FromWorker) {
       view.setTimeOfDay(86400);
       setStat("congestion", "–");
     }
-    view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals);
-    editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals);
+    view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
+    editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals, m.stations);
     setBusy(false);
     // Running when the streets changed: re-plan the rest of today on them.
     if (m.edit && playing && !fast()) replanToday();
