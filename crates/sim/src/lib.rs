@@ -9,6 +9,7 @@ pub mod layout;
 pub mod save;
 pub mod scenario;
 pub mod showcase;
+pub mod station_site;
 
 pub use editor::{LineSpec, Station};
 pub use lc_network::curve::Shape;
@@ -119,7 +120,7 @@ pub struct City {
     pub stations: Vec<Station>,
     /// Earlier (map, lines, stations) states, for undo.
     #[serde(skip)]
-    history: Vec<(StreetMap, Vec<LineSpec>, Vec<Station>)>,
+    pub(crate) history: Vec<(StreetMap, Vec<LineSpec>, Vec<Station>)>,
     /// The land under the city: hills, lakes and rivers. `None` is flat,
     /// dry land everywhere. Generated land is saved as how it was
     /// generated and made again on load (see [`save`]).
@@ -728,9 +729,10 @@ impl City {
 
     /// Lays out park on the open ground of cell `c` (see
     /// [`lc_land::ParkCell`]), or clears it (`on` false): how a park
-    /// reaches past the lots along its street. A new cell must touch the
-    /// park (a park lot or another cell), stand off every lot, street
-    /// and water, and counts as park at the street corner nearest it.
+    /// reaches past the lots along its street, or fills land no lot
+    /// covers (a block's empty middle). A new cell must stand off every
+    /// lot, street and water, and counts as park at the street corner
+    /// nearest it.
     /// Returns whether anything changed.
     pub fn set_park_cell(&mut self, c: (i32, i32), on: bool) -> bool {
         if !on {
@@ -739,7 +741,6 @@ impl City {
         let sides = street_sides(&self.network);
         if self.land.park_cell(c).is_some()
             || !self.open_ground(&sides, lc_land::parcels::cell_centre(c))
-            || !self.land.touches_park(c)
         {
             return false;
         }
@@ -1540,6 +1541,13 @@ impl City {
                 .collect();
         let mut lots = kept.clone();
         lots.extend(lc_land::lots::clear_of(fresh, &kept));
+        // Nothing is built on the ground a station stands on.
+        let stations = self.sited_station_footprints();
+        lots.retain(|lot| {
+            !stations
+                .iter()
+                .any(|f| station_site::quads_overlap(&lot.corners(), f))
+        });
         // Nothing is built in the water or on slopes too steep to build.
         let mut grades = Vec::new();
         if let Some(t) = &self.terrain {

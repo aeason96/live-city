@@ -106,6 +106,7 @@ pub fn all() -> Vec<Scenario> {
         bus_lines_follow_the_streets(),
         vehicles_lay_over_at_termini(),
         lines_start_at_stations(),
+        stations_fit_beside_streets(),
         car_free_streets_are_trails(),
         alleys_fill_with_small_shops(),
         round_plazas_fill(),
@@ -1622,6 +1623,78 @@ fn car_free_streets_are_trails() -> Scenario {
                     "only {} lots in the blocks beside the trail",
                     g("lots_beside_car_free_street")
                 ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn stations_fit_beside_streets() -> Scenario {
+    Scenario {
+        name: "stations_fit_beside_streets",
+        description: "A station is a building beside its street and needs room: pointed at a corner of a grid it slides along the street until it is clear of the junction; a second one pointed at the same spot moves on to free ground rather than overlap the first; one pointed at a stretch too short for it is refused; and after weeks of growth no lot is laid out, or built, on the ground the stations take.",
+        seed: 9,
+        days: 0,
+        build: |seed| {
+            // The station grid, with jobs to draw people in.
+            let mut city = City::blank(seed, 1_500);
+            let grid = station_town(seed);
+            city.street_map = grid.street_map;
+            city.rebuild_network();
+            // At a corner, then the same spot again, on the 200 m streets.
+            city.place_station_at([200.0, 195.0], Vehicle::Bus);
+            city.place_station_at([200.0, 195.0], Vehicle::Tram);
+            city.place_station_at([600.0, 605.0], Vehicle::Metro);
+            // A 30 m spur: too short for any station.
+            city.draw_street([800.0, 400.0], [830.0, 400.0], crate::StreetKind::Local);
+            city.place_station_at([815.0, 395.0], Vehicle::Bus);
+            for _ in 0..20 {
+                city.grow_day(0.2);
+            }
+            city
+        },
+        measure: |city| {
+            let mut m = Metrics::default();
+            let feet: Vec<_> = city.stations.iter().filter_map(|st| city.station_footprint(st)).collect();
+            m.set("stations", city.stations.len() as f64);
+            let mut overlaps = 0;
+            for i in 0..feet.len() {
+                for j in i + 1..feet.len() {
+                    overlaps += crate::station_site::quads_overlap(&feet[i], &feet[j]) as u32;
+                }
+            }
+            m.set("stations_overlapping", overlaps as f64);
+            // Clear of the junctions: no station ground within 4 m of a
+            // crossing street's kerb (4 m half-width).
+            let pos = city.network.positions();
+            let junction_near = feet.iter().filter(|f| {
+                (0..pos.len()).any(|n| {
+                    city.network.out_edges(n as u32).len() >= 6
+                        && crate::station_site::quads_overlap(f, &[[pos[n][0] - 8.0, pos[n][1] - 8.0], [pos[n][0] + 8.0, pos[n][1] - 8.0], [pos[n][0] + 8.0, pos[n][1] + 8.0], [pos[n][0] - 8.0, pos[n][1] + 8.0]])
+                })
+            });
+            m.set("stations_on_junctions", junction_near.count() as f64);
+            let lots_on = city.land.parcels.iter().filter(|p| p.depth_m > 0.0 && feet.iter().any(|f| crate::station_site::quads_overlap(&p.corners(), f))).count();
+            m.set("lots_on_station_ground", lots_on as f64);
+            m.set("buildings", city.land.buildings.len() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("stations") != 3.0 {
+                return Err(format!("{} stations stand: expected the bus, tram and subway stations, and none on the short spur", g("stations")));
+            }
+            if g("stations_overlapping") != 0.0 {
+                return Err(format!("{} pairs of stations overlap", g("stations_overlapping")));
+            }
+            if g("stations_on_junctions") != 0.0 {
+                return Err(format!("{} stations stand on a junction", g("stations_on_junctions")));
+            }
+            if g("lots_on_station_ground") != 0.0 {
+                return Err(format!("{} lots are laid out on station ground", g("lots_on_station_ground")));
+            }
+            if g("buildings") < 20.0 {
+                return Err(format!("only {} buildings: the town did not grow round the stations", g("buildings")));
             }
             Ok(())
         },
@@ -3935,7 +4008,7 @@ fn parks_survive_a_street_drawn_through_them() -> Scenario {
 fn parks_spread_over_open_ground() -> Scenario {
     Scenario {
         name: "parks_spread_over_open_ground",
-        description: "On a blank map with a grid of 200 m blocks, the player makes three lots along one street a park, then drags the park 80 m back over the open middle of the block (lots in a block that big reach 48 m deep round it), away from any street. The open ground joins the park: the park at least doubles in area, a square of park off by itself or on a street is refused, and the street corners by the park score better for parks on foot. A new street drawn across the block later takes the open ground under it; lots laid out along it mostly on the park stay park, and at least 60% of the park's area is left.",
+        description: "On a blank map with a grid of 200 m blocks, the player makes three lots along one street a park, then drags the park 80 m back over the open middle of the block (lots in a block that big reach 48 m deep round it), away from any street. The open ground joins the park: the park at least doubles in area, a park can also start on its own in the open middle of another block (no lot there), but never on a street, and the street corners by the park score better for parks on foot. A new street drawn across the block later takes the open ground under it; lots laid out along it mostly on the park stay park, and at least 60% of the park's area is left.",
         seed: 7,
         days: 0,
         build: |seed| City::blank(seed, 0),
@@ -3979,12 +4052,12 @@ fn parks_spread_over_open_ground() -> Scenario {
             m.set("cells_added", added as f64);
             m.set("park_m2_after", c.land.park_m2() as f64);
             m.set("walk_parks_after", c.walk_parks()[node] as f64);
-            m.set("lone_cell_taken", c.set_park_cell(cell(100.0, 300.0), true) as u8 as f64);
+            m.set("block_middle_taken", c.set_park_cell(cell(100.0, 300.0), true) as u8 as f64);
             m.set("street_cell_taken", c.set_park_cell(cell(300.0, 400.0), true) as u8 as f64);
             // A street across the block, through the open ground.
             c.draw_street([200.0, 300.0], [400.0, 300.0], crate::StreetKind::Local);
             m.set("cells_after_street", c.land.park_cells.len() as f64);
-            let on_street = c.land.park_cells.iter().filter(|k| (k.centre()[1] - 300.0).abs() < 6.0).count();
+            let on_street = c.land.park_cells.iter().filter(|k| (k.centre()[1] - 300.0).abs() < 6.0 && (200.0..=400.0).contains(&k.centre()[0])).count();
             m.set("cells_on_new_street", on_street as f64);
             m.set("park_m2_after_street", c.land.park_m2() as f64);
             m
@@ -3997,8 +4070,11 @@ fn parks_spread_over_open_ground() -> Scenario {
             if g("park_m2_after") < 2.0 * g("park_m2_lots") {
                 return Err(format!("the park grew only from {} to {} m²", g("park_m2_lots"), g("park_m2_after")));
             }
-            if g("lone_cell_taken") > 0.0 || g("street_cell_taken") > 0.0 {
-                return Err("park was laid out away from any park, or on a street".into());
+            if g("block_middle_taken") < 1.0 {
+                return Err("no park could start in the open middle of a block".into());
+            }
+            if g("street_cell_taken") > 0.0 {
+                return Err("park was laid out on a street".into());
             }
             if g("walk_parks_after") <= g("walk_parks_before") {
                 return Err("the bigger park scores no better on foot".into());

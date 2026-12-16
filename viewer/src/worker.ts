@@ -5,7 +5,7 @@ import type { TerrainData } from "./terrain";
 import type { SaveSummary } from "./saves";
 
 /** Floats per building record in `Sim.buildings`. */
-const BUILDING_STRIDE = 15;
+const BUILDING_STRIDE = 16;
 
 let sim: Sim | undefined;
 const ready = init();
@@ -182,6 +182,12 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
       case "placeStation":
         sendNetwork(true, (sim?.place_station(m.vehicle, m.node) ?? -1) >= 0);
         break;
+      case "placeStationAt":
+        sendNetwork(true, (sim?.place_station_at(m.vehicle, m.x, m.y) ?? -1) >= 0);
+        break;
+      case "stationSite":
+        post({ type: "stationSite", key: m.key, site: Array.from(sim?.station_site(m.vehicle, m.x, m.y) ?? []) });
+        break;
       case "removeStation":
         sendNetwork(true, sim?.remove_station(m.index) ?? false);
         break;
@@ -229,6 +235,23 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
       case "park": {
         if (!sim) break;
         const ok = sim.set_park_at(m.x, m.y, m.on);
+        const buildings = sim.buildings();
+        const parks = sim.parks();
+        const lots = sim.lots();
+        post({ type: "land", buildings, parks, lots, ok, budget: JSON.parse(sim.budget_json()) }, [buildings.buffer, parks.buffer, lots.buffer]);
+        break;
+      }
+      case "parkStroke": {
+        if (!sim) break;
+        // In order, and again while it still spreads: a stroke drawn
+        // toward a park fills back from where it meets it.
+        let ok = false;
+        for (let pass = 0; pass < 4; pass++) {
+          let changed = false;
+          for (let i = 0; i + 1 < m.points.length; i += 2) changed = sim.set_park_at(m.points[i], m.points[i + 1], m.on) || changed;
+          ok ||= changed;
+          if (!changed || !m.on) break;
+        }
         const buildings = sim.buildings();
         const parks = sim.parks();
         const lots = sim.lots();

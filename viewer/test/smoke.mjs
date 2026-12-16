@@ -19,7 +19,7 @@ const growMs = performance.now() - t0;
 assert.ok(arrived > 0, "people move in");
 assert.equal(sim.households(), arrived);
 const buildings = sim.buildings();
-assert.ok(buildings instanceof Float32Array && buildings.length > 0 && buildings.length % 15 === 0);
+assert.ok(buildings instanceof Float32Array && buildings.length > 0 && buildings.length % 16 === 0);
 // The lot inspector: the first building's lot, found by a point on it.
 {
   const [x0, y0, x1, y1] = buildings;
@@ -75,7 +75,8 @@ const west = blank.nearest_node(0, 300, 5);
 const east = blank.nearest_node(600, 300, 5);
 assert.ok(!blank.add_line(1, new Uint32Array([west, east]), 5), "lines start at a station");
 assert.equal(blank.place_station(1, west), 0);
-assert.deepEqual(JSON.parse(blank.stations_json()), [{ node: west, vehicle: "tram" }]);
+const [station] = JSON.parse(blank.stations_json());
+assert.deepEqual([station.node, station.vehicle, station.outline.length], [west, "tram", 8]);
 assert.ok(blank.add_line(1, new Uint32Array([west, east]), 5));
 for (let d = 0; d < 5; d++) blank.grow_day();
 assert.ok(blank.households() > 0, "people move into the drawn town");
@@ -136,7 +137,7 @@ assert.throws(() => Sim.load(new Uint8Array([1, 2, 3])), /not a Live City save/)
 console.log(`save: ${(saved.length / 1e6).toFixed(2)} MB in ${saveMs.toFixed(0)} ms (format ${Sim.save_version()})`);
 
 console.log(
-  `ok: ${sim.households()} households, ${buildings.length / 15} buildings, ` +
+  `ok: ${sim.households()} households, ${buildings.length / 16} buildings, ` +
     `10 growth days in ${growMs.toFixed(0)} ms, traffic day in ${trafficMs.toFixed(0)} ms ` +
     `(${stats.trips} trips, congestion ${stats.congestion_index})`,
 );

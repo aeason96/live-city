@@ -2,7 +2,7 @@
 // it is given; contains no simulation rules.
 import * as THREE from "three";
 import { MapControls } from "three/examples/jsm/controls/MapControls.js";
-import { BUILT_DAY, LANE, STRIDE as BUILDING_STRIDE, Site, WEALTH, buildBuildings } from "./buildings";
+import { BUILT_DAY, LANE, PUBLIC, STRIDE as BUILDING_STRIDE, Site, WEALTH, buildBuildings } from "./buildings";
 import { hash01, liftGeometry } from "./mesh";
 import { buildParks } from "./parks";
 import type { Line, Station } from "./protocol";
@@ -484,6 +484,13 @@ export class CityScene {
     for (const st of stations) {
       const kind = st.vehicle as TransitKind;
       const key = `${st.vehicle}:${st.node}`;
+      if (st.dir) {
+        // Placed beside its street: it stands where the simulation sited it.
+        const [x, y] = [positions[2 * st.node], positions[2 * st.node + 1]];
+        const color = startColor.get(key) ?? STATION_COLOR[kind];
+        this.transit.add(this.sitedStation(kind, new THREE.Color(color), [x, y], st.dir, st.outline ?? []));
+        continue;
+      }
       // The way its line leaves, else along any street there.
       const line = lines.find((l) => l.vehicle === st.vehicle && (l.path?.length ? l.path : l.nodes)[0] === st.node);
       const way = line ? (line.path?.length ? line.path : line.nodes) : undefined;
@@ -570,6 +577,32 @@ export class CityScene {
   }
 
   /**
+   * A station of `kind` whose stop is at `at` on its street's centre line
+   * (simulation metres), facing `dir` along the street and standing on the
+   * right of it; `outline` is the ground it takes (`Sim.station_site`),
+   * whose front starts at the kerb.
+   */
+  sitedStation(kind: TransitKind, accent: THREE.Color, at: [number, number], dir: [number, number], outline: number[]): THREE.Mesh {
+    const [dx, dy] = dir;
+    // Right of the way it faces, in simulation metres (y north).
+    const [rx, ry] = [dy, -dx];
+    const kerb = outline.length >= 2 ? (outline[0] - at[0]) * rx + (outline[1] - at[1]) * ry : 4;
+    const m = new THREE.Mesh(stationGeometry(kind, accent, kerb), this.transitMat);
+    const [sx, sz] = toScene(at[0] + rx * kerb, at[1] + ry * kerb, this.centre);
+    m.position.set(sx, this.streetHeight(at[0], at[1]), sz);
+    // Scene z runs south: the model's x axis turns to (dx, -dy).
+    m.rotation.y = Math.atan2(dy, dx);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    return m;
+  }
+
+  /** A station as `sitedStation` places it, in its colour before any line starts there. */
+  siteModel(kind: TransitKind, at: [number, number], dir: [number, number], outline: number[]): THREE.Object3D {
+    return this.sitedStation(kind, new THREE.Color(STATION_COLOR[kind]), at, dir, outline);
+  }
+
+  /**
    * A station (`stop` false) or a stop of `kind` at node `node`, facing
    * along the street to `toward` (or back from it), as the scene draws
    * one built there. Without `toward`, along the first street there, as a
@@ -598,9 +631,10 @@ export class CityScene {
    * What the city puts up on a lot: a park (`floors` 0) on its corners
    * (front start, front end, back end, back start), else a public
    * building of `floors` storeys covering `footprint` m², as in
-   * `Sim.buildings`. `lane` for a lot no van can reach.
+   * `Sim.buildings`. `lane` for a lot no van can reach; `kind` (2 school,
+   * 3 library, 4 clinic) picks the model the city builds for it.
    */
-  lotModel(corners: [number, number][], footprint: number, floors: number, lane = false): THREE.Object3D {
+  lotModel(corners: [number, number][], footprint: number, floors: number, lane = false, kind = 0): THREE.Object3D {
     const toS = (x: number, y: number) => toScene(x, y, this.centre);
     const ground = (x: number, y: number) => this.groundHeight(x, y);
     if (floors <= 0) return buildParks(new Float32Array([...corners.flat(), 0]), toS, ground);
@@ -612,6 +646,8 @@ export class CityScene {
     record[BUILT_DAY] = -1;
     record[WEALTH] = 0.5;
     record[LANE] = lane ? 1 : 0;
+    // The model the city builds for this kind (school, library, clinic).
+    record[PUBLIC] = kind;
     return buildBuildings(record, toS, ground);
   }
 

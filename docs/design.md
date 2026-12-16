@@ -129,8 +129,9 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   and entering at the ends of each run, a clearing (a pond in a park of
   2,500 m² or more). Dragging on from a park spreads it over open ground
   off the lots (`lc_land::ParkCell`, 5 m squares, a 3-square brush): across
-  gaps between lots and back from any street, as long as each square
-  touches the park and keeps clear of lots, streets and water. Squares
+  gaps between lots, back from any street, or on its own in a block's
+  empty middle, as long as each square keeps clear of lots, streets and
+  water. Squares
   count as park at the street corner nearest them. A new street takes the
   squares under it; a new lot standing mostly on squares is park; a park
   or public building whose lot a new street cuts moves onto the lots left
@@ -146,7 +147,11 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   `Location::walk_services` (2,000 m² by the door scores 1; 37% at 10
   generalised minutes, nothing past 30), and the city pays
   `Costs::civic_m2_year` to run them. Scenario
-  `public_buildings_serve_their_neighbourhoods`.
+  `public_buildings_serve_their_neighbourhoods`. Each has a model of its
+  own (`viewer/src/publics.ts`, gallery section "Public buildings"): a
+  brick school with a bell cupola and a playground, a stone library with
+  a columned porch and a reading garden, a white clinic with a lit green
+  cross and an ambulance bay; building records carry the kind.
 - **Developer agents** pick the best-return project per parcel (e.g. shop with
   flats above, office tower, workshop) given land value, demand per use,
   construction cost and policy limits. Mixed use is a normal outcome.

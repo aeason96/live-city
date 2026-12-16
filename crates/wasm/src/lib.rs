@@ -20,7 +20,7 @@ pub const SHAPE_FREEFORM: u32 = 2;
 pub const SHAPE_CIRCLE: u32 = 3;
 
 /// Floats per building record in [`Sim::buildings`].
-pub const BUILDING_STRIDE: usize = 15;
+pub const BUILDING_STRIDE: usize = 16;
 /// Floats per lot record in [`Sim::lots`].
 pub const LOT_STRIDE: usize = 8;
 /// Floats per mover position: `[x, y, dir_x, dir_y]`.
@@ -387,6 +387,39 @@ impl Sim {
         placed.map_or(-1, |i| i as i32)
     }
 
+    /// Places a station for `vehicle` (0 bus, 1 tram, 2 metro) beside the
+    /// street the player pointed at (x, y): see `City::place_station_at`.
+    /// The street gets a node for its stop and the lots under it are
+    /// cleared. Returns its index in `stations_json`, or -1 if it does not
+    /// fit there.
+    pub fn place_station_at(&mut self, vehicle: u32, x: f32, y: f32) -> i32 {
+        let placed = vehicle_of(vehicle).and_then(|v| self.city.place_station_at([x, y], v));
+        if placed.is_some() {
+            self.refresh();
+        }
+        placed.map_or(-1, |i| i as i32)
+    }
+
+    /// Where a station for `vehicle` pointed at (x, y) would stand (see
+    /// `City::station_site`): `[x, y, dir_x, dir_y, fits, c0x, c0y, ..
+    /// c3x, c3y]`, its stop on the street's centre line, the way it faces,
+    /// 1 if it fits there (else 0), and the corners of the ground it takes.
+    /// Empty if no street it can use is near.
+    pub fn station_site(&self, vehicle: u32, x: f32, y: f32) -> Vec<f32> {
+        let Some(s) = vehicle_of(vehicle).and_then(|v| self.city.station_site([x, y], v)) else {
+            return Vec::new();
+        };
+        let mut out = vec![
+            s.at[0],
+            s.at[1],
+            s.siting.dir[0],
+            s.siting.dir[1],
+            if s.fits { 1.0 } else { 0.0 },
+        ];
+        out.extend(s.footprint.iter().flatten());
+        out
+    }
+
     /// Removes station `index` and the lines that start or end there.
     pub fn remove_station(&mut self, index: u32) -> bool {
         let ok = self.city.remove_station(index as usize);
@@ -394,18 +427,29 @@ impl Sim {
         ok
     }
 
-    /// Stations as JSON: `[{"node": 12, "vehicle": "bus"}, ...]`, in the
-    /// order `remove_station` uses.
+    /// Stations as JSON: `[{"node": 12, "vehicle": "bus", "dir": [1, 0],
+    /// "outline": [x0, y0, .. x3, y3]}, ...]`, in the order
+    /// `remove_station` uses. `dir` (the way it faces along its street,
+    /// standing on the right of it) only for a station placed beside its
+    /// street; `outline` is the ground it takes (see
+    /// `City::station_footprint`), empty if it has no street.
     pub fn stations_json(&self) -> String {
         let items: Vec<String> = self
             .city
             .stations
             .iter()
             .map(|s| {
+                let dir = s.siting.map_or(String::new(), |t| {
+                    format!(",\"dir\":[{},{}]", t.dir[0], t.dir[1])
+                });
+                let outline: Vec<String> = self.city.station_footprint(s).map_or(Vec::new(), |f| {
+                    f.iter().flatten().map(|v| format!("{v:.2}")).collect()
+                });
                 format!(
-                    "{{\"node\":{},\"vehicle\":\"{}\"}}",
+                    "{{\"node\":{},\"vehicle\":\"{}\"{dir},\"outline\":[{}]}}",
                     s.node,
-                    vehicle_name(s.vehicle)
+                    vehicle_name(s.vehicle),
+                    outline.join(",")
                 )
             })
             .collect();
@@ -496,11 +540,12 @@ impl Sim {
     /// One record per building, [`BUILDING_STRIDE`] floats each:
     /// `[x0, y0, x1, y1, lot_depth_m, footprint_m2, floors, housing_m2,
     /// retail_m2, office_m2, workshop_m2, civic_m2, built_day, wealth,
-    /// lane]`, where `built_day` is the day whose night it went up in:
+    /// lane, public]`, where `built_day` is the day whose night it went up in:
     /// buildings put up overnight before [`Sim::day`] `d` carry `d - 1`;
     /// `wealth` is how well off its neighbourhood is, 0..1 (see
     /// `City::area_wealth`); `lane` is 1 on a lot no van can reach (an
-    /// alley), else 0. The lot's front edge
+    /// alley), else 0; `public` is which of the city's buildings it is,
+    /// numbered as in [`Sim::public_at`] (0 for any other). The lot's front edge
     /// runs along the sidewalk from (x0, y0) to (x1, y1); the lot reaches
     /// `lot_depth_m` back from it, on the left of that direction.
     pub fn buildings(&self) -> Vec<f32> {
@@ -517,6 +562,11 @@ impl Sim {
             out.push(b.built_day as f32);
             out.push(wealth[b.parcel as usize]);
             out.push(if p.vehicle_access { 0.0 } else { 1.0 });
+            out.push(
+                b.public
+                    .and_then(|k| PUBLICS.iter().position(|&q| q == k))
+                    .map_or(0.0, |i| i as f32 + 1.0),
+            );
         }
         out
     }
@@ -1464,7 +1514,21 @@ mod tests {
             assert!(r[12] <= sim.day() as f32, "built on a past day");
             assert!(floor > 0.0 && floor <= r[5] * r[6] * 1.001);
             assert!((0.0..=1.0).contains(&r[13]) && (r[14] == 0.0 || r[14] == 1.0));
+            assert_eq!(r[15], 0.0, "developers build none of the city's buildings");
         }
+        // A library on the first building's lot: its record says so.
+        let (x, y) = (
+            (b[0] + b[2]) / 2.0 + 0.01 * (b[1] - b[3]),
+            (b[1] + b[3]) / 2.0 + 0.01 * (b[2] - b[0]),
+        );
+        assert!(sim.set_public_at(x, y, 3));
+        let kinds: Vec<f32> = sim
+            .buildings()
+            .chunks(BUILDING_STRIDE)
+            .map(|r| r[15])
+            .collect();
+        assert_eq!(kinds.iter().filter(|&&k| k == 3.0).count(), 1);
+        assert!(kinds.iter().all(|&k| k == 0.0 || k == 3.0));
     }
 
     #[test]
@@ -1538,6 +1602,30 @@ mod tests {
         let len = (q[0] - p[0]).hypot(q[1] - p[1]);
         let (nx, ny) = (-(q[1] - p[1]) / len * d, (q[0] - p[0]) / len * d);
         [p, q, [q[0] + nx, q[1] + ny], [p[0] + nx, p[1] + ny]]
+    }
+
+    #[test]
+    fn stations_go_beside_the_street_pointed_at_and_never_overlap() {
+        let mut sim = Sim::blank(3);
+        // A 100 m street has room for one bus station on each side.
+        assert!(sim.draw_shape(0, &[0.0, 0.0, 100.0, 0.0], 1));
+        let site = sim.station_site(0, 60.0, -10.0);
+        assert_eq!(site.len(), 13);
+        assert_eq!(site[4], 1.0, "fits");
+        assert_eq!(sim.place_station_at(0, 60.0, -10.0), 0);
+        assert_eq!(
+            sim.station_site(0, 60.0, -10.0)[4],
+            0.0,
+            "no room left beside the first"
+        );
+        assert_eq!(sim.place_station_at(1, 60.0, -10.0), -1);
+        assert_eq!(sim.place_station_at(1, 60.0, 10.0), 1, "across the street");
+        let json = sim.stations_json();
+        assert!(
+            json.contains("\"dir\":[1,0]") && json.contains("\"outline\":["),
+            "{json}"
+        );
+        assert!(sim.station_site(0, 60.0, 90.0).is_empty(), "no street near");
     }
 
     #[test]
