@@ -244,11 +244,15 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
       case "parkStroke": {
         if (!sim) break;
         // In order, and again while it still spreads: a stroke drawn
-        // toward a park fills back from where it meets it.
+        // toward a park fills back from where it meets it. Painting only
+        // takes empty lots and open ground: it never knocks anything down.
         let ok = false;
         for (let pass = 0; pass < 4; pass++) {
           let changed = false;
-          for (let i = 0; i + 1 < m.points.length; i += 2) changed = sim.set_park_at(m.points[i], m.points[i + 1], m.on) || changed;
+          for (let i = 0; i + 1 < m.points.length; i += 2) {
+            const [x, y] = [m.points[i], m.points[i + 1]];
+            changed = (m.on ? sim.paint_park_at(x, y) : sim.set_park_at(x, y, false)) || changed;
+          }
           ok ||= changed;
           if (!changed || !m.on) break;
         }
