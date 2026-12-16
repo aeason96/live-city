@@ -94,6 +94,8 @@ export function showLot(el: HTMLElement, r: LotReport | null) {
   table.append(body);
   el.append(table);
   if (r.park_rent >= 1) para(`Parks within a short walk add $${Math.round(r.park_rent)} a year to each m² of home here.`, "hint");
+  if (r.noise_rent >= 1) para(`Traffic noise here is ${Math.round(r.noise_db)} dB: it takes $${Math.round(r.noise_rent)} a year off each m² of home.`, "hint");
+  else if (r.noise_db > 0) para(`Traffic noise here is ${Math.round(r.noise_db)} dB: quiet enough not to touch rents.`, "hint");
   if (r.service_rent >= 1) para(`Schools, libraries and clinics within a walk add $${Math.round(r.service_rent)} a year to each m² of home here.`, "hint");
   const site: string[] = [];
   if (r.site_cost_share > 0.001) site.push(`building here costs ${pct(r.site_cost_share)} extra`);

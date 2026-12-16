@@ -6,6 +6,7 @@ pub mod demo;
 pub mod editor;
 pub mod foot;
 pub mod layout;
+pub mod noise;
 pub mod save;
 pub mod scenario;
 pub mod showcase;
@@ -676,6 +677,7 @@ impl City {
             passers: self.passers(),
             walk_parks: self.walk_parks(),
             walk_services: self.walk_services(),
+            noise_db: self.noise_db(),
         }
         .with_margin(self.land.parcels.iter().map(|p| p.node as usize))
     }
@@ -691,6 +693,17 @@ impl City {
             .into_iter()
             .map(|a| access::score(a, access::REF_PARK_M2))
             .collect()
+    }
+
+    /// Road traffic noise at every node, dB (see [`noise`]): from the
+    /// last traffic day's volumes, or what streets of each kind typically
+    /// carry before there is one.
+    pub fn noise_db(&self) -> Vec<f32> {
+        let volume = self
+            .last_day
+            .as_ref()
+            .map_or(&[][..], |d| &d.link_volume[..]);
+        noise::node_noise_db(&self.network, volume)
     }
 
     /// Civic floor space of the city's schools, libraries and clinics
