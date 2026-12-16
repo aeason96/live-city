@@ -107,6 +107,7 @@ pub fn all() -> Vec<Scenario> {
         leisure_trips_go_somewhere(),
         towns_trade_commuters_with_the_region(),
         alleys_cut_only_what_they_cross(),
+        busy_alleys_fill_with_shops(),
         saved_city_resumes_exactly(),
         layout_files_build_towns(),
     ]
@@ -3111,6 +3112,95 @@ fn layout_files_build_towns() -> Scenario {
                     "the demo town rebuilt from its layout grew differently on {} of 10 days",
                     g("rebuilt_demo_days_that_differ")
                 ));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// The alley town grown 20 days, then lived 15 days (people walk the
+/// streets and alleys each day while it keeps growing), with shop rents
+/// paying for passing trade or not.
+fn walked_alley_town(seed: u64, passing_trade: bool) -> City {
+    let mut city = alley_town(seed, true, 20);
+    city.record_drives = false;
+    if !passing_trade {
+        city.market.rent_per_passer_doubling = 0.0;
+    }
+    for _ in 0..30 {
+        city.live_day(0.1);
+    }
+    city
+}
+
+fn busy_alleys_fill_with_shops() -> Scenario {
+    Scenario {
+        name: "busy_alleys_fill_with_shops",
+        description: "The alley town lived for 15 days, once with shop rents that pay for passing trade and once without: with it, the alley lots most people walk past hold more shop floor space than without, and more than the quiet alleys.",
+        seed: 83,
+        days: 0,
+        build: |seed| alley_town(seed, false, 0),
+        measure: |city| {
+            use crate::StreetKind;
+            let mut m = Metrics::default();
+            for (label, on) in [("with", true), ("without", false)] {
+                let city = walked_alley_town(city.seed, on);
+                let (land, g) = (&city.land, &city.network);
+                let passers = city.passers();
+                let is_alley = |p: usize| {
+                    let [a, b] = land.parcels[p].street;
+                    g.find_edge(a, b, lc_network::Profile::Walk, None)
+                        .is_some_and(|e| StreetKind::of_edge(g.edge(e)) == StreetKind::Alley)
+                };
+                let mut shops = vec![0.0f32; land.parcels.len()];
+                for b in &land.buildings {
+                    shops[b.parcel as usize] += b.floor_m2[Use::Retail.index()];
+                }
+                // Alley lots from the quietest to the busiest.
+                let mut lots: Vec<usize> = (0..land.parcels.len()).filter(|&p| is_alley(p)).collect();
+                lots.sort_by(|&a, &b| passers[a].total_cmp(&passers[b]).then(a.cmp(&b)));
+                let q = lots.len() / 4;
+                let mean = |ps: &[usize], v: &[f32]| ps.iter().map(|&p| v[p] as f64).sum::<f64>() / ps.len().max(1) as f64;
+                let (quiet, busy) = (&lots[..q], &lots[lots.len() - q..]);
+                m.set(&format!("alley_lots_{label}"), lots.len() as f64);
+                m.set(&format!("busy_alley_passers_per_day_{label}"), mean(busy, &passers));
+                m.set(&format!("quiet_alley_passers_per_day_{label}"), mean(quiet, &passers));
+                m.set(&format!("busy_alley_shop_m2_per_lot_{label}"), mean(busy, &shops));
+                m.set(&format!("quiet_alley_shop_m2_per_lot_{label}"), mean(quiet, &shops));
+                let total: f64 = shops.iter().map(|&s| s as f64).sum();
+                m.set(&format!("shop_m2_{label}"), total);
+                m.set(
+                    &format!("busy_alley_share_of_shop_m2_{label}"),
+                    busy.iter().map(|&p| shops[p] as f64).sum::<f64>() / total.max(1.0),
+                );
+                m.set(&format!("households_{label}"), city.population.household_count() as f64);
+                // How many walk past the average m² of shop, and of home,
+                // across the whole town.
+                let mut homes = vec![0.0f32; land.parcels.len()];
+                for b in &land.buildings {
+                    homes[b.parcel as usize] += b.floor_m2[Use::Housing.index()];
+                }
+                let weighted = |v: &[f32]| {
+                    let w: f64 = v.iter().map(|&x| x as f64).sum();
+                    v.iter().zip(&passers).map(|(&x, &p)| x as f64 * p as f64).sum::<f64>() / w.max(1.0)
+                };
+                m.set(&format!("passers_per_day_at_shops_{label}"), weighted(&shops));
+                m.set(&format!("passers_per_day_at_homes_{label}"), weighted(&homes));
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("busy_alley_passers_per_day_with") < 3.0 * g("quiet_alley_passers_per_day_with").max(1.0) {
+                return Err("busy and quiet alleys should differ in how many walk them".into());
+            }
+            let (on, off) = (g("busy_alley_shop_m2_per_lot_with"), g("busy_alley_shop_m2_per_lot_without"));
+            if on < 1.3 * off || on <= 0.0 {
+                return Err(format!("busy alley lots hold {on:.0} m² of shops with passing trade, {off:.0} m² without"));
+            }
+            let quiet = g("quiet_alley_shop_m2_per_lot_with");
+            if on < 2.0 * quiet {
+                return Err(format!("busy alley lots hold {on:.0} m² of shops, quiet ones {quiet:.0} m²"));
             }
             Ok(())
         },

@@ -106,6 +106,12 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
 - **Accessibility** per parcel: jobs, people, shops, services reachable in
   10/20/30 minutes by each mode, computed by the routing engine.
 - **Land value** from accessibility, amenities, noise/pollution, neighbours.
+- **Passing trade.** Each traffic day counts the people who walk along
+  every street and alley (`foot::walk_volume`, averaged with earlier
+  days). Shop rent on a lot rises with each doubling of the people
+  walking past its door (`Market::rent_per_passer_doubling`), so the
+  streets and alleys people actually walk fill with shops, bars and
+  eateries.
 - **Developer agents** pick the best-return project per parcel (e.g. shop with
   flats above, office tower, workshop) given land value, demand per use,
   construction cost and policy limits. Mixed use is a normal outcome.

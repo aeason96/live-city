@@ -33,6 +33,47 @@ pub struct RecordedFoot {
     wait_ms: Vec<u32>,
 }
 
+/// Walking trips along each edge of `graph` in a day: every trip made on
+/// foot, routed on the `walk` router as people walk it, counted once on
+/// each edge it uses (edges are one-way, so each direction of a street
+/// counts its own). Trips are routed in parallel; counts are whole numbers
+/// summed, so the result never depends on the number of threads.
+pub fn walk_volume(graph: &Graph, walk: &ContractionHierarchy, trips: &[Trip]) -> Vec<u32> {
+    use rayon::prelude::*;
+    let edges = graph.edge_count();
+    trips
+        .par_chunks(2048)
+        .fold(
+            || vec![0u32; edges],
+            |mut count, chunk| {
+                let mut q = ChQuery::new(walk);
+                for t in chunk {
+                    if t.mode != TravelMode::Walk || t.from == t.to {
+                        continue;
+                    }
+                    let Some(route) = q.route(t.from, t.to) else {
+                        continue;
+                    };
+                    for w in route.nodes.windows(2) {
+                        if let Some(e) = graph.find_edge(w[0], w[1], Profile::Walk, None) {
+                            count[e] += 1;
+                        }
+                    }
+                }
+                count
+            },
+        )
+        .reduce(
+            || vec![0u32; edges],
+            |mut a, b| {
+                for (x, y) in a.iter_mut().zip(b) {
+                    *x += y;
+                }
+                a
+            },
+        )
+}
+
 /// Someone walking or cycling at a moment: the edge they are on (from,
 /// to) and how far along it, 0..1.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -214,6 +255,47 @@ mod tests {
             expected_ms: 0,
             purpose: ActivityKind::Work,
         }
+    }
+
+    #[test]
+    fn walk_volume_counts_shortest_walks_edge_by_edge() {
+        let g = grid_city(12, 12, 5);
+        let walk = ContractionHierarchy::build(&g, Profile::Walk);
+        let mut rng = Rng::new(9);
+        let n = g.node_count() as u64;
+        let trips: Vec<Trip> = (0..5000)
+            .map(|k| {
+                let mode = [TravelMode::Walk, TravelMode::Bike, TravelMode::Car][k % 3];
+                trip(rng.below(n) as NodeId, rng.below(n) as NodeId, 0, mode)
+            })
+            .collect();
+        let vol = walk_volume(&g, &walk, &trips);
+        assert_eq!(vol.len(), g.edge_count());
+        // Oracle: the walking time the counts add up to is the sum of
+        // Dijkstra's shortest walks, whichever of equal routes was taken.
+        let counted: u64 = vol
+            .iter()
+            .enumerate()
+            .map(|(e, &c)| c as u64 * g.edge(e).travel_ms(Profile::Walk).unwrap_or(0) as u64)
+            .sum();
+        let best: u64 = trips
+            .iter()
+            .filter(|t| t.mode == TravelMode::Walk)
+            .map(|t| dijkstra(&g, t.from, Profile::Walk)[t.to as usize].expect("connected grid"))
+            .sum();
+        assert_eq!(counted, best);
+        // The same routes as the viewer's record, edge for edge.
+        let bike = ContractionHierarchy::build(&g, Profile::Bike);
+        let rec = RecordedFoot::record(&g, &walk, &bike, &trips, &Signals::default());
+        let mut seen = vec![0u32; g.edge_count()];
+        for i in 0..rec.len() {
+            if rec.mode[i] == FootMode::Walk {
+                for w in rec.route(i).windows(2) {
+                    seen[g.find_edge(w[0], w[1], Profile::Walk, None).unwrap()] += 1;
+                }
+            }
+        }
+        assert_eq!(vol, seen);
     }
 
     #[test]

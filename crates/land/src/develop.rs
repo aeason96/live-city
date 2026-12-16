@@ -68,6 +68,26 @@ pub struct Market {
     /// grade under the lot (rise over run): excavation, retaining walls and
     /// stepped foundations. 1.0 makes a 10% slope cost 10% more.
     pub slope_cost_per_grade: f32,
+    /// What passing trade adds to a shop's yearly rent per m², for each
+    /// doubling of the people walking past its door (counted from
+    /// [`REF_PASSERS`]): shopkeepers pay for a busy pavement, so busy
+    /// streets and alleys fill with shops, bars and eateries.
+    #[serde(default = "default_rent_per_passer_doubling")]
+    pub rent_per_passer_doubling: f32,
+}
+
+/// People walking past a door in a day that count as one doubling of
+/// passing trade in [`Market::rent_per_passer_doubling`].
+pub const REF_PASSERS: f32 = 100.0;
+
+fn default_rent_per_passer_doubling() -> f32 {
+    100.0
+}
+
+/// Passing trade at a door `passers` people walk past a day: 0 for none,
+/// 1 at [`REF_PASSERS`], and one more for each doubling after.
+pub fn passing_trade(passers: f32) -> f32 {
+    (1.0 + passers.max(0.0) / REF_PASSERS).log2()
 }
 
 impl Default for Market {
@@ -83,6 +103,7 @@ impl Default for Market {
             building_tax_rate: 0.0,
             pioneer_cost_share: 0.05,
             slope_cost_per_grade: 1.0,
+            rent_per_passer_doubling: default_rent_per_passer_doubling(),
         }
     }
 }
@@ -107,6 +128,9 @@ pub struct Location {
     pub margin: [f32; 5],
     /// Cars per household, citywide.
     pub cars_per_household: f32,
+    /// People walking past each parcel's front in a day, both ways along
+    /// its street, by parcel; empty before anyone has walked.
+    pub passers: Vec<f32>,
 }
 
 impl Location {
@@ -419,10 +443,18 @@ pub fn price(
 }
 
 /// Expected rent per m² for each use on parcel `p`: location rent at its
-/// front door node times citywide scarcity. Workshop space earns nothing
-/// where no van can reach the door.
-fn site_rent(loc: &Location, land: &Land, p: usize, scarce: &[f32; 5]) -> [f32; 5] {
-    let base = location_rent(loc, land.parcels[p].node as usize);
+/// front door node, plus passing trade for shops, times citywide scarcity.
+/// Workshop space earns nothing where no van can reach the door.
+fn site_rent(
+    loc: &Location,
+    land: &Land,
+    p: usize,
+    scarce: &[f32; 5],
+    market: &Market,
+) -> [f32; 5] {
+    let mut base = location_rent(loc, land.parcels[p].node as usize);
+    let passers = loc.passers.get(p).copied().unwrap_or(0.0);
+    base[Use::Retail.index()] += market.rent_per_passer_doubling * passing_trade(passers);
     let mut rent = [0.0; 5];
     for u in 0..5 {
         rent[u] = base[u] * scarce[u];
@@ -542,7 +574,7 @@ pub fn develop(
     let mut ranked: Vec<(f32, usize)> = order
         .iter()
         .map(|&p| {
-            let rent = site_rent(loc, land, p, &scarce);
+            let rent = site_rent(loc, land, p, &scarce, market);
             let area = land.parcels[p].area_m2;
             let rules = &rules_at(rules, loc, land.parcels[p].node as usize);
             let best =
@@ -557,7 +589,7 @@ pub fn develop(
         report.considered += 1;
         let scarce = scarcity(market, &supply);
         // Location is measured at the node the parcel's front door opens onto.
-        let rent = site_rent(loc, land, p, &scarce);
+        let rent = site_rent(loc, land, p, &scarce, market);
         let area = land.parcels[p].area_m2;
         let site_rules = rules_at(rules, loc, land.parcels[p].node as usize);
         let Some(mut prop) =
@@ -612,6 +644,7 @@ mod tests {
             car_share: 0.7,
             margin: [0.0; 5],
             cars_per_household: 0.0,
+            passers: Vec::new(),
         }
     }
 
