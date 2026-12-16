@@ -124,6 +124,7 @@ pub fn all() -> Vec<Scenario> {
         public_buildings_serve_their_neighbourhoods(),
         dead_ends_are_built_round(),
         odd_blocks_are_cut_into_lots(),
+        expressway_noise_lowers_nearby_rents(),
     ]
 }
 
@@ -4419,6 +4420,112 @@ fn odd_blocks_are_cut_into_lots() -> Scenario {
             Ok(())
         },
     }
+}
+
+fn expressway_noise_lowers_nearby_rents() -> Scenario {
+    Scenario {
+        name: "expressway_noise_lowers_nearby_rents",
+        description: "In a demo town grown for 12 days, the player drives an expressway right across town 300 m from the middle. After a day of traffic on it, street corners within 60 m of it are at least 10 dB louder, and the rent their location earns for homes falls at least 5% further than it does over 800 m away (where the new road's better car access is all anyone notices). Noise also sets how loud each corner is: busy avenues are louder than quiet local streets.",
+        seed: 7,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = crate::demo::demo_town(city.seed, crate::Landform::Flat, 6_000.0, 1_000.0);
+            for _ in 0..12 {
+                c.live_day(0.1);
+            }
+            let mut m = Metrics::default();
+            let pos = |c: &City| c.network.positions().to_vec();
+            let n = c.land.buildings.len().max(1) as f32;
+            let centre = c.land.buildings.iter().fold([0.0f32; 2], |a, b| {
+                let [[x0, y0], [x1, y1]] = c.land.parcels[b.parcel as usize].front;
+                [a[0] + (x0 + x1) / 2.0 / n, a[1] + (y0 + y1) / 2.0 / n]
+            });
+            let y = centre[1] + 300.0;
+            let (x0, x1) = (centre[0] - 3_000.0, centre[0] + 3_000.0);
+            // Corners by their distance from the line the road will take,
+            // among those that stay (so the same corners before and after).
+            let before_pos = pos(&c);
+            let loc = c.location();
+            let noise_before = c.noise_db();
+            let kinds_noise = |c: &City, noise: &[f32]| {
+                let (mut avenue, mut local) = ((0.0, 0.0), (0.0, 0.0));
+                for u in 0..c.network.node_count() as u32 {
+                    for e in c.network.out_edges(u) {
+                        let slot = match crate::StreetKind::of_edge(e) {
+                            crate::StreetKind::Avenue => &mut avenue,
+                            crate::StreetKind::Local => &mut local,
+                            _ => continue,
+                        };
+                        slot.0 += noise[u as usize] as f64;
+                        slot.1 += 1.0;
+                    }
+                }
+                (avenue.0 / f64::max(avenue.1, 1.0), local.0 / f64::max(local.1, 1.0))
+            };
+            let (avenue_db, local_db) = kinds_noise(&c, &noise_before);
+            m.set("avenue_corner_db", avenue_db);
+            m.set("local_corner_db", local_db);
+            c.draw_street([x0, y], [x1, y], crate::StreetKind::Expressway);
+            c.live_day(0.1);
+            let after_pos = pos(&c);
+            let loc_after = c.location();
+            let noise_after = c.noise_db();
+            // Nodes keep their numbers when streets are added; match by
+            // position to be safe.
+            let same = |i: usize| after_pos.get(i).is_some_and(|p| p == &before_pos[i]);
+            let off_road = |p: [f32; 2]| (p[1] - y).abs();
+            let road_nodes: Vec<bool> = (0..c.network.node_count())
+                .map(|u| c.network.out_edges(u as u32).iter().any(|e| crate::StreetKind::of_edge(e) == crate::StreetKind::Expressway))
+                .collect();
+            let group = |near: bool| -> Vec<usize> {
+                (0..before_pos.len())
+                    .filter(|&i| same(i) && !road_nodes[i])
+                    .filter(|&i| !c.network.out_edges(i as u32).is_empty())
+                    .filter(|&i| {
+                        let d = off_road(before_pos[i]);
+                        if near { d < 60.0 } else { d > 800.0 && dist_xy(before_pos[i], centre) < 1_500.0 }
+                    })
+                    .collect()
+            };
+            let (near, far) = (group(true), group(false));
+            let mean = |v: &[usize], f: &dyn Fn(usize) -> f32| v.iter().map(|&i| f(i) as f64).sum::<f64>() / f64::max(v.len() as f64, 1.0);
+            let rent = |l: &Location, i: usize| lc_land::develop::location_rent(l, i)[Use::Housing.index()];
+            m.set("near_corners", near.len() as f64);
+            m.set("far_corners", far.len() as f64);
+            m.set("near_db_before", mean(&near, &|i| noise_before[i]));
+            m.set("near_db_after", mean(&near, &|i| noise_after[i]));
+            m.set("far_db_before", mean(&far, &|i| noise_before[i]));
+            m.set("far_db_after", mean(&far, &|i| noise_after[i]));
+            m.set("near_rent_before", mean(&near, &|i| rent(&loc, i)));
+            m.set("near_rent_after", mean(&near, &|i| rent(&loc_after, i)));
+            m.set("far_rent_before", mean(&far, &|i| rent(&loc, i)));
+            m.set("far_rent_after", mean(&far, &|i| rent(&loc_after, i)));
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("near_corners") < 10.0 || g("far_corners") < 10.0 {
+                return Err(format!("too few corners: {} near, {} far", g("near_corners"), g("far_corners")));
+            }
+            if g("near_db_after") < g("near_db_before") + 10.0 {
+                return Err(format!("corners by the expressway: {:.1} dB, {:.1} dB before", g("near_db_after"), g("near_db_before")));
+            }
+            let near = g("near_rent_after") / g("near_rent_before") - 1.0;
+            let far = g("far_rent_after") / g("far_rent_before") - 1.0;
+            if near > far - 0.05 {
+                return Err(format!("home rents by the expressway {:+.1}%, far away {:+.1}%", 100.0 * near, 100.0 * far));
+            }
+            if g("avenue_corner_db") < g("local_corner_db") + 5.0 {
+                return Err(format!("avenue corners {:.1} dB, local {:.1} dB", g("avenue_corner_db"), g("local_corner_db")));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn dist_xy(a: [f32; 2], b: [f32; 2]) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
 #[cfg(test)]

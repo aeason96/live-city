@@ -152,6 +152,18 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   brick school with a bell cupola and a playground, a stone library with
   a columned porch and a reading garden, a white clinic with a lit green
   cross and an ambulance bay; building records carry the kind.
+- **Traffic noise.** Every car street is a row of point sources
+  (`crates/sim/src/noise.rs`): its level at 10 m is 28 + 10·log10(vehicles
+  a day) + 25·log10(speed/50) dB, from yesterday's simulated traffic plus
+  each kind's usual through traffic (local 30, avenue 1,500, expressway
+  20,000 a day), falling off as a line source with 0.01 dB/m of ground
+  and buildings, out to 400 m, over a 40 dB background. Each street
+  corner gets `Location::noise_db`; above `develop::QUIET_DB` (60 dB)
+  every dB takes `NOISE_RENT_PER_DB` (0.6) off a m² of home's yearly rent,
+  after the margin, so the loudest corner is still worth less than a
+  quiet one with the same access (about 0.6% per dB, near the middle of what hedonic
+  studies find). The lot inspector shows a lot's noise. Scenario
+  `expressway_noise_lowers_nearby_rents`.
 - **Developer agents** pick the best-return project per parcel (e.g. shop with
   flats above, office tower, workshop) given land value, demand per use,
   construction cost and policy limits. Mixed use is a normal outcome.
