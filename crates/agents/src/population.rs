@@ -1,6 +1,6 @@
 //! Households and persons in column-oriented storage.
 
-use crate::plan::{generate_day, DayPlan, PlanInputs};
+use crate::plan::{generate_day, ActivityKind, DayPlan, PlanInputs};
 use lc_network::rng::Rng;
 use lc_network::NodeId;
 
@@ -49,6 +49,9 @@ pub struct Population {
     pub p_work: Vec<Option<NodeId>>,
     pub p_school: Vec<Option<NodeId>>,
     pub p_plan: Vec<DayPlan>,
+    /// Works in another town, reached by the road out of town at its
+    /// `p_work` node.
+    pub p_away: Vec<bool>,
 }
 
 impl Population {
@@ -94,6 +97,7 @@ impl Population {
         self.p_work.push(p.work);
         self.p_school.push(p.school);
         self.p_plan.push(DayPlan::default());
+        self.p_away.push(false);
         (self.p_household.len() - 1) as PersonId
     }
 
@@ -110,6 +114,32 @@ impl Population {
         self.p_work.extend(other.p_work);
         self.p_school.extend(other.p_school);
         self.p_plan.extend(other.p_plan);
+        self.p_away.extend(other.p_away);
+    }
+
+    /// Sends worker `p` to a job in another town, reached by the road out
+    /// of town at `gateway`: their working day now starts with a drive
+    /// there. Returns the job they leave in town, if they had one.
+    pub fn work_away(&mut self, p: PersonId, gateway: NodeId) -> Option<NodeId> {
+        let i = p as usize;
+        let left = self.p_work[i].filter(|_| !self.p_away[i]);
+        for a in &mut self.p_plan[i].activities {
+            if a.kind == ActivityKind::Work {
+                a.location = Some(gateway);
+            }
+        }
+        self.p_work[i] = Some(gateway);
+        self.p_away[i] = true;
+        left
+    }
+
+    /// Jobs held in town, one node per worker: workers who work in
+    /// another town are left out.
+    pub fn local_jobs(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.p_work
+            .iter()
+            .zip(&self.p_away)
+            .filter_map(|(w, away)| w.filter(|_| !away))
     }
 
     /// Regenerates every person's plan for a new day.

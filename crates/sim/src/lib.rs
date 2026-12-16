@@ -17,7 +17,7 @@ use lc_economy::{BudgetInputs, Costs, DailyBudget, Policies};
 use lc_land::{BuildRules, Land, Location, Market, RoundReport, Use};
 use lc_movement::{CarJourney, Links, Signals};
 use lc_network::ChQuery;
-use lc_network::{ContractionHierarchy, EdgeSpec, Graph, Modes, Profile};
+use lc_network::{ContractionHierarchy, EdgeSpec, Graph, Modes, NodeId, Profile};
 use lc_transit::Timetable;
 
 /// Simulated time, in milliseconds since the start of day 0.
@@ -54,6 +54,14 @@ pub struct City {
     /// Export-sector jobs (the city's economic base): firms that sell
     /// outside the city. Shops and services then grow with population.
     pub base_jobs: u32,
+    /// Share of newly arrived workers with a car in the household who
+    /// take a job in another town and drive out each morning. Each frees
+    /// a job in town, which someone from another town drives in to take,
+    /// so the town trades commuters with its region as real towns do.
+    pub regional_share: f64,
+    /// People from other towns who work here: the road into town they
+    /// arrive by, and their workplace.
+    pub incommuters: Vec<(NodeId, NodeId)>,
     pub opportunities: Opportunities,
     pub choice: ChoiceParams,
     /// Trips planned for the current day.
@@ -115,6 +123,14 @@ impl std::fmt::Debug for StaticRouters {
         write!(f, "StaticRouters({:x})", self.fingerprint)
     }
 }
+
+/// Default [`City::regional_share`]. With about six households in ten
+/// owning a car, roughly three workers in ten work in another town, as in
+/// many small towns.
+pub const REGIONAL_SHARE: f64 = 0.5;
+
+/// Directions around town in which [`City::gateways`] finds a road out.
+const GATEWAY_SECTORS: usize = 8;
 
 /// Days of arrivals developers build ahead for: space that newcomers at
 /// today's pace could fill in this time. More would stand empty.
@@ -226,6 +242,8 @@ impl City {
             policies: Policies::default(),
             costs: Costs::default(),
             base_jobs: 0,
+            regional_share: REGIONAL_SHARE,
+            incommuters: Vec::new(),
             opportunities: Opportunities::default(),
             choice: ChoiceParams::default(),
             trips: Vec::new(),
@@ -394,8 +412,8 @@ impl City {
             people[pop.hh_home[h as usize] as usize] += 1.0;
         }
         let mut jobs = vec![0f32; n];
-        for w in pop.p_work.iter().flatten() {
-            jobs[*w as usize] += 1.0;
+        for w in self.local_jobs_held() {
+            jobs[w as usize] += 1.0;
         }
         let land_jobs: Vec<f32> = [Use::Retail, Use::Office, Use::Workshop]
             .iter()
@@ -618,10 +636,144 @@ impl City {
                 *a += b;
             }
         }
-        for w in self.population.p_work.iter().flatten() {
-            v[*w as usize] -= 1.0;
+        for w in self.local_jobs_held() {
+            v[w as usize] -= 1.0;
         }
         v
+    }
+
+    /// Jobs in town that are held, one node per worker: residents who
+    /// work here and people who drive in from other towns.
+    pub fn local_jobs_held(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.population
+            .local_jobs()
+            .chain(self.incommuters.iter().map(|&(_, job)| job))
+    }
+
+    /// Where roads leave town for the rest of the region: in each of
+    /// eight directions from the middle of the streets, the farthest
+    /// street corner, preferring avenues and faster roads where there are
+    /// any. Sorted; empty without streets.
+    pub fn gateways(&self) -> Vec<NodeId> {
+        let g = &self.network;
+        let pos = g.positions();
+        let mut car = Vec::new();
+        let mut fast = Vec::new();
+        for a in 0..g.node_count() as NodeId {
+            let roads: Vec<StreetKind> = g
+                .edge_range(a)
+                .filter(|&e| g.edge(e).modes.contains(Modes::CAR))
+                .map(|e| StreetKind::of_edge(g.edge(e)))
+                .collect();
+            if !roads.is_empty() {
+                car.push(a);
+                if roads.iter().any(|k| *k != StreetKind::Local) {
+                    fast.push(a);
+                }
+            }
+        }
+        if car.len() < 2 {
+            return Vec::new();
+        }
+        let n = car.len() as f32;
+        let mid = car.iter().fold([0.0f32; 2], |m, &a| {
+            [m[0] + pos[a as usize][0] / n, m[1] + pos[a as usize][1] / n]
+        });
+        let from_mid = |a: NodeId| {
+            let p = pos[a as usize];
+            (
+                (p[0] - mid[0]).hypot(p[1] - mid[1]),
+                (p[1] - mid[1]).atan2(p[0] - mid[0]),
+            )
+        };
+        let pool = if fast.len() >= 2 { &fast } else { &car };
+        let reach = pool.iter().map(|&a| from_mid(a).0).fold(0.0, f32::max);
+        let mut best: [Option<(f32, NodeId)>; GATEWAY_SECTORS] = [None; GATEWAY_SECTORS];
+        for &a in pool {
+            let (r, phi) = from_mid(a);
+            if r < 0.5 * reach {
+                continue;
+            }
+            let turn = (phi / std::f32::consts::TAU + 1.0).fract();
+            let s = ((turn * GATEWAY_SECTORS as f32) as usize).min(GATEWAY_SECTORS - 1);
+            if best[s].is_none_or(|(br, ba)| r > br || (r == br && a < ba)) {
+                best[s] = Some((r, a));
+            }
+        }
+        let mut out: Vec<NodeId> = best.iter().flatten().map(|&(_, a)| a).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Today's drives of the people from other towns who work here: in by
+    /// their road into town between 06:30 and 09:00, and out again after
+    /// a working day of 8 to 9 hours. Each is one car trip from the edge of
+    /// town, numbered after the residents.
+    fn incommuter_trips(&self, q: &mut ChQuery, day_seed: u64) -> Vec<Trip> {
+        use lc_agents::{ActivityKind, TravelMode};
+        const MIN: u64 = 60_000;
+        let residents = self.population.person_count() as u32;
+        let mut trips = Vec::with_capacity(2 * self.incommuters.len());
+        for (k, &(gate, job)) in self.incommuters.iter().enumerate() {
+            let Some(ms) = q.distance(gate, job) else {
+                continue;
+            };
+            let mut rng = lc_network::rng::Rng::new(
+                day_seed ^ 0x1C0_77E5 ^ (k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            );
+            let arrive_edge = 390 * MIN + rng.below(150) * MIN;
+            let leave_job = arrive_edge + ms + 480 * MIN + rng.below(60) * MIN;
+            let person = residents + k as u32;
+            for (from, to, depart, purpose) in [
+                (gate, job, arrive_edge, ActivityKind::Work),
+                (job, gate, leave_job, ActivityKind::Home),
+            ] {
+                trips.push(Trip {
+                    person,
+                    from,
+                    to,
+                    depart,
+                    mode: TravelMode::Car,
+                    expected_ms: ms,
+                    purpose,
+                });
+            }
+        }
+        trips
+    }
+
+    /// Sends some of the workers from `first` on (newcomers) to jobs in
+    /// other towns, and brings in as many people from other towns to take
+    /// the jobs they leave (see [`City::regional_share`]).
+    fn trade_commuters(&mut self, first: usize) {
+        let gates = self.gateways();
+        if gates.is_empty() || self.regional_share <= 0.0 {
+            return;
+        }
+        for i in first..self.population.person_count() {
+            let pop = &self.population;
+            let hh = pop.p_household[i] as usize;
+            if pop.p_role[i] != lc_agents::Role::Worker
+                || pop.p_work[i].is_none()
+                || pop.hh_cars[hh] == 0
+            {
+                continue;
+            }
+            // Each person's own stream: the same people commute out
+            // however many arrive together.
+            let mut rng = lc_network::rng::Rng::new(
+                self.seed ^ 0xA3A7_C0DE ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            );
+            if rng.unit_f64() >= self.regional_share {
+                continue;
+            }
+            let out = gates[rng.below(gates.len() as u64) as usize];
+            if let Some(job) = self.population.work_away(i as u32, out) {
+                let gate_in = gates[rng.below(gates.len() as u64) as usize];
+                self.incommuters.push((gate_in, job));
+            }
+        }
     }
 
     /// One day of growth: developers build, destinations follow the new
@@ -682,7 +834,9 @@ impl City {
         };
         let seed = self.seed ^ 0x6A09_E667 ^ self.day().wrapping_mul(0xBB67_AE85_84CA_A73B);
         let newcomers = lc_agents::generate(&spec, seed);
+        let first = self.population.person_count();
         self.population.extend(newcomers);
+        self.trade_commuters(first);
         arrivals
     }
 
@@ -1025,12 +1179,14 @@ impl City {
             self.static_routers = Some(r);
         }
         let statics = self.static_routers.take().expect("static routers built");
+        let gates = self.gateways();
         let net = Network {
             walk: &statics.walk,
             bike: &statics.bike,
             car: &car,
             timetable: &self.timetable,
             access: &statics.access,
+            away: &gates,
         };
         let day_seed = self.seed ^ self.day().wrapping_mul(0x9E37_79B9_7F4A_7C15);
         self.trips = lc_agents::plan_trips(
@@ -1041,6 +1197,7 @@ impl City {
             day_seed,
         );
         let mut q = ChQuery::new(&car);
+        self.trips.extend(self.incommuter_trips(&mut q, day_seed));
         let mut journeys = Vec::new();
         for (i, t) in self.trips.iter().enumerate() {
             if t.mode != lc_agents::TravelMode::Car || t.from == t.to {
