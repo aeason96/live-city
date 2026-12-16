@@ -1,21 +1,63 @@
 // Cars, buses and trains, and people walking and cycling, as instanced
-// meshes placed from the simulation's mover records. Vehicles are drawn
-// 1.5 times life size and people 2.5 times so they stay visible from a
-// city-wide view. No rules here.
+// meshes placed from the simulation's mover records. Everything is built
+// life size, in metres, to the same scale as buildings and streets. Close
+// up it is drawn life size; only once the camera is far enough away that
+// a person would shrink below a few pixels are movers drawn larger (see
+// `viewScale`), so they stay visible from a city-wide view. No rules here.
 import * as THREE from "three";
 import { MeshBuilder, hash01, pick } from "./mesh";
-
-/** Vehicles are drawn this many times life size. */
-export const SCALE = 1.5;
+import { CARRIAGEWAY_M, SIDEWALK_M, SURFACE_Y } from "./roads";
 /** Floats per car record: x, y, dir x, dir y, id. */
 export const CAR_STRIDE = 5;
 /** Floats per transit record: x, y, dir x, dir y, kind. */
 export const TRANSIT_STRIDE = 5;
 
-/** Floats per person record: x, y, dir x, dir y, mode (0 walk, 1 bike), id. */
-export const PERSON_STRIDE = 6;
-/** People are drawn this many times life size. */
-export const PERSON_SCALE = 2.5;
+/**
+ * Floats per person record: x, y, dir x, dir y, mode (0 walk, 1 bike), id,
+ * and the kind of street they are on (as in roads.ts).
+ */
+export const PERSON_STRIDE = 7;
+
+/**
+ * How much larger than life movers are drawn when the camera is
+ * `distance` metres from what it looks at. Life size up to `lifeWithinM`,
+ * then growing with distance (so they keep about the same size on screen)
+ * up to `max` times.
+ */
+export function viewScale(distance: number, lifeWithinM: number, max: number): number {
+  return Math.min(max, Math.max(1, distance / lifeWithinM));
+}
+/** People are life size within this camera distance, metres. */
+export const PERSON_LIFE_WITHIN_M = 300;
+/** At most this many times life size, from far away. */
+export const PERSON_MAX_SCALE = 3;
+/** Vehicles are life size within this camera distance, metres. */
+export const VEHICLE_LIFE_WITHIN_M = 600;
+/** At most this many times life size, from far away. */
+export const VEHICLE_MAX_SCALE = 1.5;
+
+/**
+ * Where walkers go, metres right of the centre line of a street of `kind`:
+ * the middle of the sidewalk (`lane` picks a line across it), clear of the kerb and of shop awnings. On a
+ * car-free street (paved wall to wall) they keep to the right side.
+ */
+export function walkOffsetM(kind: number, lane = 0.5): number {
+  const half = (CARRIAGEWAY_M[kind] ?? CARRIAGEWAY_M[1]) / 2;
+  const side = SIDEWALK_M[kind] ?? SIDEWALK_M[1];
+  // `lane` (0..1) spreads people across the middle 40% of the sidewalk.
+  return side > 0 ? half + side * (0.3 + 0.4 * lane) : half * (0.4 + 0.4 * lane);
+}
+
+/** Height walkers stand at: the sidewalk top, or the paving of a car-free street. */
+export function walkSurfaceY(kind: number): number {
+  return (SIDEWALK_M[kind] ?? SIDEWALK_M[1]) > 0 ? SURFACE_Y.side : SURFACE_Y.road;
+}
+
+/** Where cyclists go: in the road, just inside the kerb. */
+export function bikeOffsetM(kind: number): number {
+  const half = (CARRIAGEWAY_M[kind] ?? CARRIAGEWAY_M[1]) / 2;
+  return SIDEWALK_M[kind] ? half - 0.8 : half * 0.25;
+}
 
 /** Everyday clothing: tops in muted and bright colours. */
 export const CLOTHES = [
@@ -55,7 +97,7 @@ export function carGeometry(): THREE.BufferGeometry {
   for (const x of [-1.45, 1.45]) {
     for (const z of [-0.9, 0.9]) b.box(x - 0.33, z - 0.12, x + 0.33, z + 0.12, 0, 0.62, tyre);
   }
-  return b.geometry().scale(SCALE, SCALE, SCALE);
+  return b.geometry();
 }
 
 /**
@@ -95,7 +137,7 @@ export function personGeometry(bike: boolean): THREE.BufferGeometry {
     b.box(-0.14, -0.23, 0.14, 0.23, 0.85, 1.5, white);
     b.box(-0.11, -0.11, 0.11, 0.11, 1.5, 1.75, skin);
   }
-  return b.geometry().scale(PERSON_SCALE, PERSON_SCALE, PERSON_SCALE);
+  return b.geometry();
 }
 
 /**
@@ -104,7 +146,7 @@ export function personGeometry(bike: boolean): THREE.BufferGeometry {
  */
 export function transitStyle(kind: number, scale: THREE.Vector3, color: THREE.Color) {
   const t = TRANSIT[kind] ?? TRANSIT[0];
-  scale.set(t.size[0] * 1.2, t.size[2] * 1.2, t.size[1] * 1.2);
+  scale.set(t.size[0], t.size[2], t.size[1]);
   color.set(t.color);
 }
 
@@ -114,6 +156,11 @@ export class Fleet {
   readonly transit: THREE.InstancedMesh;
   readonly walkers: THREE.InstancedMesh;
   readonly cyclists: THREE.InstancedMesh;
+  /** Current larger-than-life factors (see `viewScale`). */
+  private personScale = 1;
+  private vehicleScale = 1;
+  private last?: () => void;
+  private lastPeople?: () => void;
 
   constructor(carCapacity: number, transitCapacity: number, peopleCapacity = 20000) {
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -130,6 +177,20 @@ export class Fleet {
   }
 
   /**
+   * Sets how far the camera is from what it looks at, metres, and redraws
+   * the last movers if that changes how large they are drawn.
+   */
+  setViewDistance(distance: number) {
+    const p = viewScale(distance, PERSON_LIFE_WITHIN_M, PERSON_MAX_SCALE);
+    const v = viewScale(distance, VEHICLE_LIFE_WITHIN_M, VEHICLE_MAX_SCALE);
+    if (Math.abs(p - this.personScale) < 0.02 && Math.abs(v - this.vehicleScale) < 0.02) return;
+    this.personScale = p;
+    this.vehicleScale = v;
+    this.last?.();
+    this.lastPeople?.();
+  }
+
+  /**
    * Places cars and transit vehicles. Vehicles keep right: each is drawn
    * offset from the street centre line to the right of its direction.
    */
@@ -139,13 +200,18 @@ export class Fleet {
     toScene: (x: number, y: number) => [number, number],
     level: (x: number, y: number) => number = () => 0,
   ) {
-    place(this.cars, cars, CAR_STRIDE, 2.2, toScene, level, (rec, i, s, c) => {
-      s.set(1, 1, 1);
-      c.copy(pick(PAINT, hash01(rec[i + 4])));
-    });
-    place(this.transit, transit, TRANSIT_STRIDE, 3, toScene, level, (rec, i, s, c) => {
-      transitStyle(rec[i + 4], s, c);
-    });
+    this.last = () => {
+      const k = this.vehicleScale;
+      place(this.cars, cars, CAR_STRIDE, () => 2.2, () => SURFACE_Y.road, toScene, level, (rec, i, s, c) => {
+        s.set(k, k, k);
+        c.copy(pick(PAINT, hash01(rec[i + 4])));
+      });
+      place(this.transit, transit, TRANSIT_STRIDE, () => 3, () => SURFACE_Y.road, toScene, level, (rec, i, s, c) => {
+        transitStyle(rec[i + 4], s, c);
+        s.multiplyScalar(k);
+      });
+    };
+    this.last();
   }
 
   /**
@@ -166,12 +232,19 @@ export class Fleet {
       ks.forEach((k, j) => out.set(people.subarray(k * PERSON_STRIDE, (k + 1) * PERSON_STRIDE), j * PERSON_STRIDE));
       return out;
     };
-    const style = (rec: Float32Array, i: number, s: THREE.Vector3, c: THREE.Color) => {
-      s.set(1, 1, 1);
-      c.copy(pick(CLOTHES, hash01(rec[i + 5], 3)));
+    const walkers = select(walk);
+    const cyclists = select(bike);
+    this.lastPeople = () => {
+      const k = this.personScale;
+      const style = (rec: Float32Array, i: number, s: THREE.Vector3, c: THREE.Color) => {
+        s.set(k, k, k);
+        c.copy(pick(CLOTHES, hash01(rec[i + 5], 3)));
+      };
+      const kind = (rec: Float32Array, i: number) => rec[i + 6];
+      place(this.walkers, walkers, PERSON_STRIDE, (r, i) => walkOffsetM(kind(r, i), hash01(r[i + 5], 7)), (r, i) => walkSurfaceY(kind(r, i)), toScene, level, style);
+      place(this.cyclists, cyclists, PERSON_STRIDE, (r, i) => bikeOffsetM(kind(r, i)), () => SURFACE_Y.road, toScene, level, style);
     };
-    place(this.walkers, select(walk), PERSON_STRIDE, 6.5, toScene, level, style);
-    place(this.cyclists, select(bike), PERSON_STRIDE, 4, toScene, level, style);
+    this.lastPeople();
   }
 }
 
@@ -186,7 +259,9 @@ function place(
   mesh: THREE.InstancedMesh,
   recs: Float32Array,
   stride: number,
-  keepRightM: number,
+  keepRightM: (recs: Float32Array, i: number) => number,
+  /** Height of the surface they stand on above the street level. */
+  surface: (recs: Float32Array, i: number) => number,
   toScene: (x: number, y: number) => [number, number],
   level: (x: number, y: number) => number,
   style: (recs: Float32Array, i: number, scale: THREE.Vector3, color: THREE.Color) => void,
@@ -196,9 +271,10 @@ function place(
     const r = k * stride;
     const [dx, dy] = [recs[r + 2], recs[r + 3]];
     // Right of travel in simulation coordinates (y north) is (dy, -dx).
-    const [sx, sy] = [recs[r] + dy * keepRightM, recs[r + 1] - dx * keepRightM];
+    const off = keepRightM(recs, r);
+    const [sx, sy] = [recs[r] + dy * off, recs[r + 1] - dx * off];
     const [x, z] = toScene(sx, sy);
-    _p.set(x, level(sx, sy), z);
+    _p.set(x, level(sx, sy) + surface(recs, r), z);
     // Vehicle length runs along scene x; scene z is minus simulation y.
     _q.setFromAxisAngle(_up, Math.atan2(dy, dx));
     style(recs, r, _s, _c);

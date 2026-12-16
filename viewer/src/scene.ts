@@ -47,7 +47,7 @@ export class CityScene {
     this.scene.background = new THREE.Color(0xcfd8dc);
     this.scene.fog = new THREE.Fog(0xcfd8dc, 6000, 14000);
 
-    this.camera = new THREE.PerspectiveCamera(45, 1, 20, 30000);
+    this.camera = new THREE.PerspectiveCamera(45, 1, 5, 30000);
     this.camera.position.set(700, 1100, 1500);
     // A mouse drag stops the moment its button is released; only touch
     // keeps a short glide after the finger lifts, as phone maps do. This
@@ -57,7 +57,8 @@ export class CityScene {
     });
     this.controls = new MapControls(this.camera, canvas);
     this.controls.maxPolarAngle = Math.PI * 0.45;
-    this.controls.minDistance = 100;
+    // Close enough to see people on the sidewalk at life size.
+    this.controls.minDistance = 40;
     this.controls.maxDistance = 12000;
     this.controls.screenSpacePanning = false; // pan along the ground
     this.setBuilding(false);
@@ -79,6 +80,14 @@ export class CityScene {
     this.resize();
     this.renderer.setAnimationLoop(() => {
       this.controls.update();
+      const dist = this.camera.position.distanceTo(this.controls.target);
+      this.fleet.setViewDistance(dist);
+      // Keep the near plane as far out as the view allows, for depth precision.
+      const near = THREE.MathUtils.clamp(dist * 0.1, 2, 20);
+      if (Math.abs(near - this.camera.near) > 0.5) {
+        this.camera.near = near;
+        this.camera.updateProjectionMatrix();
+      }
       this.renderer.render(this.scene, this.camera);
     });
   }
@@ -317,7 +326,7 @@ export class CityScene {
 
   /**
    * Places cars (5 floats each), transit vehicles (5 floats each) and
-   * people walking or cycling (6 floats each).
+   * people walking or cycling (7 floats each).
    */
   setMovers(cars: Float32Array, transit: Float32Array, people: Float32Array = new Float32Array()) {
     const toS = (x: number, y: number) => toScene(x, y, this.centre);
