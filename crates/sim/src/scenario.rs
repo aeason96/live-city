@@ -104,6 +104,7 @@ pub fn all() -> Vec<Scenario> {
         vehicles_lay_over_at_termini(),
         lines_start_at_stations(),
         alleys_fill_with_small_shops(),
+        round_plazas_fill(),
         leisure_trips_go_somewhere(),
         towns_trade_commuters_with_the_region(),
         alleys_cut_only_what_they_cross(),
@@ -3110,6 +3111,55 @@ fn layout_files_build_towns() -> Scenario {
                 return Err(format!(
                     "the demo town rebuilt from its layout grew differently on {} of 10 days",
                     g("rebuilt_demo_days_that_differ")
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn round_plazas_fill() -> Scenario {
+    Scenario {
+        name: "round_plazas_fill",
+        description: "A round plaza 70 m across the middle of a radial town, its streets meeting the ring from outside, gets lots and buildings on its island after 30 days (before, a ring drawn a node every 10 degrees had pieces too short for any lot on its inside, so roundabout islands and round plazas stayed empty).",
+        seed: 29,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use crate::{Shape, StreetKind};
+            let mut c = City::blank(city.seed, 2_500);
+            let r = 70.0f32;
+            c.draw_shape(&Shape::Circle { centre: [0.0, 0.0], radius: r }, StreetKind::Local);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                c.draw_street([r * a.cos(), r * a.sin()], [700.0 * a.cos(), 700.0 * a.sin()], StreetKind::Avenue);
+            }
+            c.draw_shape(&Shape::Circle { centre: [0.0, 0.0], radius: 400.0 }, StreetKind::Local);
+            for _ in 0..30 {
+                c.grow_day(0.2);
+            }
+            let island = |pi: usize| {
+                let f = c.land.parcels[pi].front;
+                let m = [(f[0][0] + f[1][0]) / 2.0, (f[0][1] + f[1][1]) / 2.0];
+                m[0].hypot(m[1]) < r
+            };
+            let mut m = Metrics::default();
+            m.set("island_lots", (0..c.land.parcels.len()).filter(|&i| island(i)).count() as f64);
+            m.set(
+                "island_buildings",
+                c.land.buildings.iter().filter(|b| island(b.parcel as usize)).count() as f64,
+            );
+            m.set("buildings", c.land.buildings.len() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("island_lots") < 6.0 || g("island_buildings") < 1.0 {
+                return Err(format!(
+                    "the plaza's island has {} lots and {} buildings ({} buildings in town)",
+                    g("island_lots"),
+                    g("island_buildings"),
+                    g("buildings")
                 ));
             }
             Ok(())
