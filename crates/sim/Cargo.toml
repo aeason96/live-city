@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde.workspace = true
 lc-network.workspace = true
 lc-transit.workspace = true
 lc-agents.workspace = true
@@ -13,3 +14,5 @@ lc-movement.workspace = true
 lc-land.workspace = true
 lc-economy.workspace = true
 rayon = "1"
+rmp-serde = "1"
+miniz_oxide = "0.8"

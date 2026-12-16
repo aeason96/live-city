@@ -7,7 +7,7 @@ use lc_network::NodeId;
 pub type HouseholdId = u32;
 pub type PersonId = u32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Role {
     Child,
     Student,
@@ -18,7 +18,7 @@ pub enum Role {
 }
 
 /// A row view of one household.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Household {
     pub home: NodeId,
     /// Yearly income in city currency units.
@@ -27,7 +27,7 @@ pub struct Household {
 }
 
 /// A row view of one person.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Person {
     pub household: HouseholdId,
     pub age: u8,
@@ -37,7 +37,7 @@ pub struct Person {
 }
 
 /// Everyone in the city, stored column by column.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Population {
     pub hh_home: Vec<NodeId>,
     pub hh_income: Vec<f32>,

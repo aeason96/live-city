@@ -13,7 +13,7 @@ use crate::parcels::{Building, Land, Use};
 use lc_network::rng::Rng;
 
 /// The limits policies place on what developers may build.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BuildRules {
     /// Height limit in floors.
     pub max_floors: u8,
@@ -40,7 +40,7 @@ impl Default for BuildRules {
 }
 
 /// Market conditions developers respond to.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Market {
     /// Floor area people and firms want, per use (m²), citywide.
     pub demand_m2: [f32; 5],

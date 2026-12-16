@@ -16,6 +16,7 @@ lc-movement = { path = "crates/movement" }
 lc-land = { path = "crates/land" }
 lc-economy = { path = "crates/economy" }
 lc-sim = { path = "crates/sim" }
+serde = { version = "1", features = ["derive"] }
 
 [profile.release]
 debug = 1

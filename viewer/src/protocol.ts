@@ -1,4 +1,5 @@
 // Messages between the page and the simulation worker.
+import type { SaveSummary } from "./saves";
 
 export type ToWorker =
   | {
@@ -38,7 +39,18 @@ export type ToWorker =
   | { type: "movers"; t: number; slow: number; day: number }
   | { type: "street"; a: number; b: number; kind: number }
   /** Switch the traffic lights at a junction on or off. */
-  | { type: "signal"; node: number };
+  | { type: "signal"; node: number }
+  /**
+   * Save the city. The worker fills in the city's own numbers (day,
+   * people, households, buildings) and answers with `saved`, echoing `key`.
+   */
+  | { type: "save"; key: string; summary: Omit<SaveSummary, "day" | "people" | "households" | "buildings"> }
+  /**
+   * Replace the city with one from a save file. On success the worker
+   * answers `loaded`, then sends the network, policies and state as for
+   * a new city; on failure an `error`, and the old city stays.
+   */
+  | { type: "load"; bytes: Uint8Array };
 
 export interface Line {
   name: string;
@@ -132,4 +144,7 @@ export type FromWorker =
     }
   /** The way asked for with `linePath`; empty if the line cannot run. */
   | { type: "linePath"; key: string; path: number[] }
+  | { type: "saved"; key: string; summary: SaveSummary; bytes: Uint8Array }
+  /** A save file was read; `summary` is what it says about itself. */
+  | { type: "loaded"; summary: SaveSummary }
   | { type: "error"; message: string };

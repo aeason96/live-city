@@ -10,14 +10,14 @@ use lc_movement::{Signals, Time};
 use lc_network::{ChQuery, ContractionHierarchy, Graph, NodeId, Profile};
 
 /// How a recorded person travels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FootMode {
     Walk,
     Bike,
 }
 
 /// Every walking and cycling trip of a day with its route and timing.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RecordedFoot {
     /// Index into the day's trips, per recorded trip.
     pub trip: Vec<u32>,

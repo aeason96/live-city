@@ -107,6 +107,7 @@ pub fn all() -> Vec<Scenario> {
         leisure_trips_go_somewhere(),
         towns_trade_commuters_with_the_region(),
         alleys_cut_only_what_they_cross(),
+        saved_city_resumes_exactly(),
     ]
 }
 
@@ -2982,6 +2983,72 @@ fn alleys_cut_only_what_they_cross() -> Scenario {
             }
             if g("buildings_on_alleys_15_days_later") < 20.0 {
                 return Err("nothing was built along the new alleys".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+/// The town [`saved_city_resumes_exactly`] saves: 20 days old, with a day
+/// of traffic recorded.
+fn town_to_save(seed: u64) -> City {
+    let mut city = crate::demo::demo_town(
+        seed,
+        lc_network::terrain::Landform::RiverValley,
+        6_000.0,
+        1_000.0,
+    );
+    city.record_drives = true;
+    for _ in 0..20 {
+        city.grow_day(0.2);
+    }
+    city.live_day(0.1);
+    city
+}
+
+fn saved_city_resumes_exactly() -> Scenario {
+    Scenario {
+        name: "saved_city_resumes_exactly",
+        description: "A demo town on a river valley, saved after 20 days of growth and a day of traffic and loaded again, carries on exactly like the same town never saved: over the next 3 days every building, household, trip and street volume matches. The save is a few megabytes.",
+        seed: 83,
+        days: 0,
+        build: town_to_save,
+        measure: |city| {
+            let bytes = crate::save::save(city, "");
+            let mut loaded = crate::save::load(&bytes).expect("a fresh save loads");
+            // The same town again, built the same way and never saved.
+            let mut never_saved = town_to_save(city.seed);
+            let mut differing = 0;
+            for _ in 0..3 {
+                let a = loaded.live_day(0.1);
+                let b = never_saved.live_day(0.1);
+                let same = a.car_trips == b.car_trips
+                    && a.mean_car_minutes == b.mean_car_minutes
+                    && a.link_volume == b.link_volume
+                    && loaded.population.household_count() == never_saved.population.household_count()
+                    && loaded.land.buildings == never_saved.land.buildings
+                    && loaded.trips == never_saved.trips;
+                if !same {
+                    differing += 1;
+                }
+            }
+            let mut m = Metrics::default();
+            m.set("save_mb", bytes.len() as f64 / 1e6);
+            m.set("households_at_save", city.population.household_count() as f64);
+            m.set("households_3_days_later", loaded.population.household_count() as f64);
+            m.set("days_that_differ", differing as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("days_that_differ") > 0.0 {
+                return Err(format!("the loaded town drifted from the never-saved one on {} of 3 days", g("days_that_differ")));
+            }
+            if g("households_3_days_later") <= g("households_at_save") {
+                return Err("the loaded town stopped growing".into());
+            }
+            if g("save_mb") > 20.0 {
+                return Err(format!("a young town's save takes {:.1} MB", g("save_mb")));
             }
             Ok(())
         },

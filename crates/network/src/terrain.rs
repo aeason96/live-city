@@ -22,7 +22,7 @@ pub const BRIDGE_CLEARANCE_M: f32 = 6.0;
 pub const WET_M: f32 = 0.05;
 
 /// The kind of land to generate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Landform {
     /// Flat and dry everywhere: the classic blank map.
     Flat,
@@ -102,7 +102,7 @@ impl Landform {
 }
 
 /// Knobs of the terrain generator.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TerrainParams {
     /// Height difference between the lowest and highest ground, about.
     pub relief_m: f32,
@@ -121,7 +121,7 @@ pub struct TerrainParams {
 }
 
 /// Ground heights and water depths on a regular grid.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Terrain {
     /// Position of grid point (0, 0), metres (x east, y north).
     pub origin: [f32; 2],

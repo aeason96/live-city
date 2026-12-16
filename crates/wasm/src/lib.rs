@@ -137,6 +137,33 @@ impl Sim {
         ))
     }
 
+    /// A city from a save file made by [`Sim::save`]. It carries on
+    /// exactly where the saved one was: same day, same people, the same
+    /// traffic replaying. Fails with a message the viewer can show when
+    /// the file is not a save, is damaged, or comes from another version
+    /// of the save format.
+    pub fn load(bytes: &[u8]) -> Result<Sim, String> {
+        Sim::from_save(bytes).map_err(|e| e.to_string())
+    }
+
+    /// The label stored in a save file by [`Sim::save`], read without
+    /// loading the city.
+    pub fn save_label(bytes: &[u8]) -> Result<String, String> {
+        lc_sim::save::read_label(bytes).map_err(|e| e.to_string())
+    }
+
+    /// The whole city as a save file, with `label` (any text, such as a
+    /// JSON summary for a list of saves) stored readable beside it. The
+    /// undo history is not saved.
+    pub fn save(&self, label: &str) -> Vec<u8> {
+        lc_sim::save::save(&self.city, label)
+    }
+
+    /// Version of the save format this build reads and writes.
+    pub fn save_version() -> u32 {
+        lc_sim::save::SAVE_VERSION
+    }
+
     /// The terrain grid, or empty on flat land: `[origin_x, origin_y,
     /// cell_m, nx, ny]`. Heights in [`Sim::terrain_ground`] and depths in
     /// [`Sim::terrain_water`] are listed row by row, `i + j * nx`, for the
@@ -505,6 +532,18 @@ impl Sim {
         self.day_json(&s, 0)
     }
 
+    /// The summary of today's traffic, as [`Sim::live_day`] returned it,
+    /// if today's traffic has been worked out (as in a city just loaded
+    /// from a save); empty otherwise.
+    pub fn today_json(&self) -> String {
+        match &self.city.last_day {
+            Some(s) if s.day == self.city.day() && self.city.last_drive.is_some() => {
+                self.day_json(s, 0)
+            }
+            _ => String::new(),
+        }
+    }
+
     /// Today's traffic again (after an edit), without moving the clock.
     pub fn rerun_today(&mut self) -> String {
         let s = self.city.rerun_today();
@@ -866,6 +905,11 @@ impl Sim {
 }
 
 impl Sim {
+    /// [`Sim::load`], with the reason a save was refused.
+    pub fn from_save(bytes: &[u8]) -> Result<Sim, lc_sim::save::LoadError> {
+        lc_sim::save::load(bytes).map(Sim::wrap)
+    }
+
     fn wrap(mut city: City) -> Sim {
         city.record_drives = true;
         let mut sim = Sim {
@@ -1585,5 +1629,47 @@ mod tests {
     #[test]
     fn json_strings_are_escaped() {
         assert_eq!(json_string("a\"b\\c\n"), "\"a\\\"b\\\\c\\u000a\"");
+    }
+
+    #[test]
+    fn saved_sim_loads_and_replays_the_same_day() {
+        let mut sim = Sim::demo_land(4, 2);
+        for _ in 0..5 {
+            sim.grow_day();
+        }
+        sim.live_day();
+        sim.set_policy("transit_fare", 4.0);
+        let bytes = sim.save("{\"name\":\"Test\"}");
+        assert_eq!(Sim::save_label(&bytes).unwrap(), "{\"name\":\"Test\"}");
+        let mut loaded = Sim::from_save(&bytes).expect("loads");
+        assert_eq!(loaded.day(), sim.day());
+        assert_eq!(loaded.households(), sim.households());
+        assert_eq!(loaded.buildings(), sim.buildings());
+        assert_eq!(loaded.streets(), sim.streets());
+        assert_eq!(loaded.terrain_ground(), sim.terrain_ground());
+        assert_eq!(loaded.policies_json(), sim.policies_json());
+        assert_eq!(loaded.signals(), sim.signals());
+        assert!(loaded.editable());
+        // Today's traffic replays at once, without working the day out again.
+        let t = 8.0 * 3.6e6;
+        assert_eq!(cars(&mut loaded, t, 1.0), cars(&mut sim, t, 1.0));
+        assert_eq!(people(&mut loaded, t, 1.0), people(&mut sim, t, 1.0));
+        assert_eq!(loaded.transit_at(t), sim.transit_at(t));
+        assert!(!loaded.today_json().is_empty());
+        assert_eq!(loaded.today_json(), sim.today_json());
+        // And tomorrow is the same day in both.
+        assert_eq!(loaded.live_day(), sim.live_day());
+        assert_eq!(loaded.buildings(), sim.buildings());
+        // Growth alone moves on to a day whose traffic is not worked out.
+        loaded.grow_day();
+        assert!(loaded.today_json().is_empty());
+    }
+
+    #[test]
+    fn junk_is_not_a_save() {
+        assert!(matches!(
+            Sim::from_save(b"not a city"),
+            Err(lc_sim::save::LoadError::NotASave)
+        ));
     }
 }

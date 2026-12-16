@@ -1,6 +1,10 @@
 // Runs the simulation off the main thread so the view stays smooth.
 import init, { Sim } from "../pkg/lc_wasm.js";
 import type { FromWorker, ToWorker } from "./protocol";
+import type { SaveSummary } from "./saves";
+
+/** Floats per building record in `Sim.buildings`. */
+const BUILDING_STRIDE = 13;
 
 let sim: Sim | undefined;
 const ready = init();
@@ -42,10 +46,11 @@ function sendNetwork(edit: boolean, ok = true) {
   );
 }
 
-/** `run` drives a day of traffic and returns its summary as JSON. */
+/** `run` drives a day of traffic and returns its summary as JSON, or "" for none. */
 function sendState(start: number, run?: (sim: Sim) => string) {
   if (!sim) return;
-  const traffic = run ? { stats: JSON.parse(run(sim)), volume: sim.link_volume() } : undefined;
+  const json = run?.(sim);
+  const traffic = json ? { stats: JSON.parse(json), volume: sim.link_volume() } : undefined;
   const buildings = sim.buildings();
   const msg: FromWorker = {
     type: "state",
@@ -80,6 +85,34 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         post({ type: "policies", values: JSON.parse(sim.policies_json()) });
         sendState(start);
         break;
+      case "save": {
+        if (!sim) break;
+        const summary: SaveSummary = {
+          ...m.summary,
+          day: sim.day(),
+          people: sim.people(),
+          households: sim.households(),
+          buildings: sim.buildings().length / BUILDING_STRIDE,
+        };
+        const bytes = sim.save(JSON.stringify(summary));
+        post({ type: "saved", key: m.key, summary, bytes }, [bytes.buffer]);
+        break;
+      }
+      case "load": {
+        // Read the file before letting the old city go: a bad file leaves
+        // it as it was.
+        const label = Sim.save_label(m.bytes);
+        const next = Sim.load(m.bytes);
+        sim?.free();
+        sim = next;
+        const summary = JSON.parse(label || "{}") as SaveSummary;
+        post({ type: "loaded", summary });
+        sendNetwork(false);
+        post({ type: "policies", values: JSON.parse(sim.policies_json()) });
+        // The day's traffic was saved with the city: it replays at once.
+        sendState(start, summary.traffic ? (s) => s.today_json() : undefined);
+        break;
+      }
       case "drawShape":
         sendNetwork(true, sim?.draw_shape(m.shape, new Float32Array(m.points), m.kind) ?? false);
         break;
