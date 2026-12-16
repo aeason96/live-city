@@ -32,12 +32,24 @@ const BED = new THREE.Color(0x8c8466);
 const SHALLOW = new THREE.Color(0x6aaec0);
 const DEEP = new THREE.Color(0x2f6c93);
 
+/** Junctions are level this far beyond their widest street's sidewalk. */
+const JUNCTION_MARGIN_M = 1.5;
+/** Over this distance a street eases from a level junction into its grade. */
+const JUNCTION_EASE_M = 14;
+
 /**
  * Heights of the streets: each segment runs straight between its two end
- * nodes' heights. Answers "how high is the street nearest this point".
+ * nodes' heights, except that where three or more streets meet the
+ * junction is level, and the streets ease into it. Answers "how high is
+ * the street surface at this point", the same for the ground graded under
+ * the streets, the street meshes and the traffic on them.
  */
 export class StreetLevels {
   private cells = new Map<number, number[]>();
+  /** Junction nodes (three or more neighbours) by cell. */
+  private junctionCells = new Map<number, number[]>();
+  /** Radius of the level area round each junction node; 0 elsewhere. */
+  private plateau: Float32Array;
   private static readonly CELL = 60;
 
   constructor(
@@ -45,18 +57,39 @@ export class StreetLevels {
     readonly positions: Float32Array,
     readonly heights: Float32Array,
   ) {
+    this.plateau = new Float32Array(heights.length);
     if (!heights.length) return;
     const C = StreetLevels.CELL;
+    const neighbours = new Map<number, Set<number>>();
+    const widest = new Map<number, number>();
     for (let i = 0; i < streets.length / 4; i++) {
-      if (streets[4 * i + 2] === REMOVED) continue;
+      const kind = streets[4 * i + 2];
+      if (kind === REMOVED) continue;
       const [a, b] = [streets[4 * i], streets[4 * i + 1]];
+      if (a === b) continue;
+      for (const [n, m] of [[a, b], [b, a]]) {
+        const set = neighbours.get(n) ?? new Set<number>();
+        set.add(m);
+        neighbours.set(n, set);
+        widest.set(n, Math.max(widest.get(n) ?? 0, STREET_HALF_M[kind]));
+      }
       const [ax, ay, bx, by] = [positions[2 * a], positions[2 * a + 1], positions[2 * b], positions[2 * b + 1]];
       for (let cx = Math.floor(Math.min(ax, bx) / C); cx <= Math.floor(Math.max(ax, bx) / C); cx++) {
         for (let cy = Math.floor(Math.min(ay, by) / C); cy <= Math.floor(Math.max(ay, by) / C); cy++) {
-          const key = cx * 100003 + cy;
-          const list = this.cells.get(key);
-          if (list) list.push(i);
-          else this.cells.set(key, [i]);
+          push(this.cells, cx * 100003 + cy, i);
+        }
+      }
+    }
+    // Nodes in ascending order, so the lists never depend on map order.
+    const nodes = [...neighbours.keys()].sort((p, q) => p - q);
+    for (const n of nodes) {
+      if (neighbours.get(n)!.size < 3) continue;
+      this.plateau[n] = widest.get(n)! + JUNCTION_MARGIN_M;
+      const reach = this.plateau[n] + JUNCTION_EASE_M;
+      const [x, y] = [positions[2 * n], positions[2 * n + 1]];
+      for (let cx = Math.floor((x - reach) / C); cx <= Math.floor((x + reach) / C); cx++) {
+        for (let cy = Math.floor((y - reach) / C); cy <= Math.floor((y + reach) / C); cy++) {
+          push(this.junctionCells, cx * 100003 + cy, n);
         }
       }
     }
@@ -67,8 +100,8 @@ export class StreetLevels {
   }
 
   /**
-   * The height of the street nearest (x, y) within `radius` metres, and
-   * how far away it is; undefined if there is none.
+   * The street surface height nearest (x, y) within `radius` metres, and
+   * how far away that street's centre line is; undefined if there is none.
    */
   nearest(x: number, y: number, radius = 30): { h: number; d: number } | undefined {
     if (this.flat) return undefined;
@@ -76,18 +109,30 @@ export class StreetLevels {
     let best: { h: number; d: number } | undefined;
     const r = Math.ceil(radius / C);
     const [cx0, cy0] = [Math.floor(x / C), Math.floor(y / C)];
+    const visit = (cx: number, cy: number) => {
+      // Skip cells wholly farther away than the best street so far.
+      const gx = Math.max(cx * C - x, 0, x - (cx + 1) * C);
+      const gy = Math.max(cy * C - y, 0, y - (cy + 1) * C);
+      if (Math.hypot(gx, gy) > (best?.d ?? radius)) return;
+      for (const i of this.cells.get(cx * 100003 + cy) ?? []) {
+        const [h, d] = this.along(i, x, y);
+        if (d <= radius && (!best || d < best.d)) best = { h, d };
+      }
+    };
+    visit(cx0, cy0);
     for (let cx = cx0 - r; cx <= cx0 + r; cx++) {
       for (let cy = cy0 - r; cy <= cy0 + r; cy++) {
-        for (const i of this.cells.get(cx * 100003 + cy) ?? []) {
-          const [h, d] = this.along(i, x, y);
-          if (d <= radius && (!best || d < best.d)) best = { h, d };
-        }
+        if (cx !== cx0 || cy !== cy0) visit(cx, cy);
       }
     }
+    if (best) best.h = this.level(x, y, best.h);
     return best;
   }
 
-  /** Height at the point of street `i` nearest (x, y), and the distance. */
+  /**
+   * Height on the straight grade of street `i` at the point nearest
+   * (x, y), and the distance; junctions are not levelled (see `level`).
+   */
   along(i: number, x: number, y: number): [number, number] {
     const s = this.streets;
     const p = this.positions;
@@ -98,6 +143,39 @@ export class StreetLevels {
     const h = this.heights[a] + (this.heights[b] - this.heights[a]) * t;
     return [h, Math.hypot(x - ax - t * dx, y - ay - t * dy)];
   }
+
+  /**
+   * Levels a street height `h` found at (x, y) towards a junction there:
+   * all of the junction's height within its level area, easing back to
+   * `h` over the next few metres.
+   */
+  level(x: number, y: number, h: number): number {
+    const C = StreetLevels.CELL;
+    const list = this.junctionCells.get(Math.floor(x / C) * 100003 + Math.floor(y / C));
+    if (!list) return h;
+    // Where two junctions' areas overlap, a blend of both keeps the
+    // surface continuous.
+    let w = 0;
+    let sum = 0;
+    let sumH = 0;
+    for (const n of list) {
+      const d = Math.hypot(x - this.positions[2 * n], y - this.positions[2 * n + 1]);
+      const t = Math.min(1, 1 - (d - this.plateau[n]) / JUNCTION_EASE_M);
+      if (t <= 0) continue;
+      const e = t * t * (3 - 2 * t);
+      w = Math.max(w, e);
+      sum += e;
+      sumH += e * this.heights[n];
+    }
+    if (w <= 0) return h;
+    return h + (sumH / sum - h) * w;
+  }
+}
+
+function push(map: Map<number, number[]>, key: number, value: number) {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
 }
 
 /**
@@ -128,6 +206,8 @@ export class Land {
   private h: Float32Array;
   private depth: Float32Array;
   readonly hilly: boolean;
+  /** Height between the lowest and highest natural ground, metres. */
+  readonly relief: number;
 
   constructor(
     data: TerrainData | undefined,
@@ -170,6 +250,12 @@ export class Land {
       this.depth = new Float32Array(this.nx * this.ny);
     }
     this.h = this.natural.slice();
+    let [lo, hi] = [Infinity, -Infinity];
+    for (const v of this.natural) {
+      lo = Math.min(lo, v);
+      hi = Math.max(hi, v);
+    }
+    this.relief = this.natural.length ? hi - lo : 0;
 
     // Ground: one vertex per render point, uv in 100 m units for the grid.
     const n = this.nx * this.ny;
@@ -232,26 +318,33 @@ export class Land {
     const [tx, ty] = [fx - i, fy - j];
     const h = this.h;
     const at = (a: number, b: number) => h[a + b * this.nx];
-    return (at(i, j) * (1 - tx) + at(i + 1, j) * tx) * (1 - ty) + (at(i, j + 1) * (1 - tx) + at(i + 1, j + 1) * tx) * ty;
+    // On the drawn triangles (see `gridIndex`: split along the diagonal
+    // from (i + 1, j) to (i, j + 1)), so that what stands on the ground
+    // meets it exactly.
+    if (tx + ty <= 1) return at(i, j) + (at(i + 1, j) - at(i, j)) * tx + (at(i, j + 1) - at(i, j)) * ty;
+    return at(i + 1, j + 1) + (at(i, j + 1) - at(i + 1, j + 1)) * (1 - tx) + (at(i + 1, j) - at(i + 1, j + 1)) * (1 - ty);
   }
 
   /**
-   * Grades the ground to the streets: within a street's width (and a
-   * little beyond) the ground takes the street's height, then blends back
-   * to the natural slope over 16 m. Water is left as it is, so bridges
-   * stand over it.
+   * Grades the ground to the streets: within a street's width and one
+   * grid cell beyond, the ground takes the street's height (level at
+   * junctions, see `StreetLevels`), then blends back to the natural slope
+   * over 16 m. The extra cell keeps every ground triangle under a street
+   * graded, so none tilts up through it. Water is left as it is, so
+   * bridges stand over it.
    */
   conform(streets: Uint32Array, levels: StreetLevels) {
     if (!this.hilly) return;
     this.h.set(this.natural);
     if (levels.flat) return this.update();
     const weight = new Float32Array(this.h.length);
+    const dist = new Float32Array(this.h.length).fill(Infinity);
     const target = new Float32Array(this.h.length);
     const BLEND = 16;
     for (let s = 0; s < streets.length / 4; s++) {
       const kind = streets[4 * s + 2];
       if (kind === REMOVED) continue;
-      const inner = STREET_HALF_M[kind] + 3;
+      const inner = STREET_HALF_M[kind] + Math.max(3, this.cell);
       const reach = inner + BLEND;
       const [a, b] = [streets[4 * s], streets[4 * s + 1]];
       const p = levels.positions;
@@ -268,15 +361,23 @@ export class Land {
           if (d >= reach) continue;
           const t = d <= inner ? 1 : 1 - (d - inner) / BLEND;
           const w = t * t * (3 - 2 * t);
-          if (w > weight[v]) {
+          // The most fully graded street wins; among streets that grade a
+          // point fully, the nearest, as `StreetLevels.nearest` picks.
+          if (w > weight[v] || (w === weight[v] && d < dist[v])) {
             weight[v] = w;
+            dist[v] = d;
             target[v] = h;
           }
         }
       }
     }
-    for (let v = 0; v < this.h.length; v++) {
-      if (weight[v] > 0) this.h[v] = this.natural[v] + (target[v] - this.natural[v]) * weight[v];
+    for (let j = 0; j < this.ny; j++) {
+      for (let i = 0; i < this.nx; i++) {
+        const v = i + j * this.nx;
+        if (weight[v] <= 0) continue;
+        const h = levels.level(this.ox + i * this.cell, this.oy + j * this.cell, target[v]);
+        this.h[v] = this.natural[v] + (h - this.natural[v]) * weight[v];
+      }
     }
     this.update();
   }
