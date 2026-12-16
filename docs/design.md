@@ -112,6 +112,29 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   walking past its door (`Market::rent_per_passer_doubling`), so the
   streets and alleys people actually walk fill with shops, bars and
   eateries.
+- **Parks.** The player turns lots into parks with the Park tool (click a
+  lot, or drag across several; click a park to give it back). A park is
+  land the city keeps (`lc_land::Public::Park`): developers never buy or
+  replace it, and whatever stood there comes down. Homes within a short
+  walk earn more rent (`develop::PARK_RENT` per m² for a park scoring 1 in
+  `Location::walk_parks`: a half-hectare park by the door, counting 37%
+  at 6 generalised minutes' walk and nothing past 20), parks draw leisure
+  trips (`PARK_VISITS_PER_M2`), and the city pays upkeep per m²
+  (`Costs::park_m2_year`). Scenario `parks_lift_nearby_rents`. Park lots
+  that touch are drawn as one park: one lawn, paths linking every lot
+  and entering at the ends of each run, a clearing (a pond in a park of
+  2,500 m² or more). Later: freely drawn wooded parks of any shape with
+  the same effects.
+- **Public buildings.** Schools, libraries and clinics go on a lot with
+  their own tools (click again to take one down). They are civic floor
+  space the city keeps (`Public::School`, `Library`, `Clinic`): pupils go
+  to the school nearest their home, libraries and clinics take errands
+  (libraries visitors too), their staff are jobs newcomers fill, homes
+  within a walk earn `develop::SERVICE_RENT` per point of
+  `Location::walk_services` (2,000 m² by the door scores 1; 37% at 10
+  generalised minutes, nothing past 30), and the city pays
+  `Costs::civic_m2_year` to run them. Scenario
+  `public_buildings_serve_their_neighbourhoods`.
 - **Developer agents** pick the best-return project per parcel (e.g. shop with
   flats above, office tower, workshop) given land value, demand per use,
   construction cost and policy limits. Mixed use is a normal outcome.

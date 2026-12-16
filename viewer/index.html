@@ -39,6 +39,7 @@
         <li title="City budget balance per day"><span>Budget</span><b data-stat="budget">–</b></li>
         <li title="Congestion: how much longer drives take than on empty streets"><span>Traffic</span><b data-stat="congestion">–</b></li>
       </ul>
+      <button id="open-report" class="bar-btn" data-icon="report" title="Report an issue: the city, the view and a note in one file, to send to Claude">Report</button>
       <button id="open-side" class="bar-btn" data-icon="policies" aria-expanded="false" title="Transit lines and policies">Policies</button>
     </header>
 
@@ -174,6 +175,15 @@
             <button data-tool="signal" data-icon="signal" title="Click a junction to switch its traffic lights on or off">Lights</button>
           </div>
         </div>
+        <div class="group" data-group="public">
+          <span class="group-label">Public</span>
+          <div class="group-btns">
+            <button data-tool="park" data-icon="park" title="Click a lot to make it a park, or drag across several: nearby homes are worth more and people come in their free time">Park</button>
+            <button data-tool="public" data-public="2" data-icon="school" title="Build a school on a lot: children who live nearest it go there">School</button>
+            <button data-tool="public" data-public="3" data-icon="library" title="Build a library on a lot: people visit in their free time and on errands">Library</button>
+            <button data-tool="public" data-public="4" data-icon="clinic" title="Build a clinic on a lot: people go there on errands">Clinic</button>
+          </div>
+        </div>
         <div class="group" data-group="transit">
           <span class="group-label">Transit</span>
           <div class="group-btns">
@@ -255,6 +265,27 @@
           <ul id="showcase-list" class="save-list showcase-list" aria-label="Showcase cities"></ul>
         </div>
         <p class="start-foot"><button id="start-open" class="linkish">Open a city file…</button> · <a href="./gallery.html" target="_blank">Every model, up close ↗</a></p>
+      </div>
+    </div>
+    <!--
+      Report an issue (src/report.ts): a picture of the map is taken and the
+      city saved the moment it opens; the player adds a note and shares the
+      file (share sheet on phones and Safari) or downloads it.
+    -->
+    <div id="report" class="overlay" role="dialog" aria-modal="true" aria-labelledby="report-title" hidden>
+      <div class="report-card">
+        <p class="kicker">Report an issue</p>
+        <h2 id="report-title">Send this moment to Claude</h2>
+        <img id="report-shot" alt="The map as it looks now" />
+        <label class="report-label" for="report-note">What looks wrong? <span>(optional)</span></label>
+        <textarea id="report-note" rows="3" maxlength="4000" placeholder="e.g. the tram runs through the houses on the hill"></textarea>
+        <p class="note">One file with this city's save, where you are looking, the time, the chosen tool and this picture. Claude can open it exactly as you see it.</p>
+        <div class="report-buttons">
+          <button id="report-share" class="go" data-icon="share" title="Send the report with the share sheet, for example to the Claude app" hidden>Share</button>
+          <button id="report-download" data-icon="download" title="Save the report as a file, to attach in a chat with Claude">Download</button>
+          <button id="report-cancel" data-icon="close" title="Close without sending (Esc)">Cancel</button>
+        </div>
+        <p id="report-state" class="note" role="status" aria-live="polite"></p>
       </div>
     </div>
     <div id="loading" class="overlay" role="status" aria-live="polite" hidden>

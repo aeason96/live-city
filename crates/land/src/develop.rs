@@ -218,6 +218,14 @@ pub struct Location {
     /// People walking past each parcel's front in a day, both ways along
     /// its street, by parcel; empty before anyone has walked.
     pub passers: Vec<f32>,
+    /// Parks within a short walk, scored like the other measures (1 is a
+    /// reference park right by the door, see `lc_sim::access`); empty
+    /// where the city has no parks.
+    pub walk_parks: Vec<f32>,
+    /// Schools, libraries and clinics within a walk, scored like the
+    /// other measures (see `lc_sim::access`); empty where the city has
+    /// none.
+    pub walk_services: Vec<f32>,
 }
 
 impl Location {
@@ -256,6 +264,16 @@ impl Location {
 /// 3 to 4 per 1,000 ft² that car-oriented suburbs provide.
 pub const MAX_COMMERCIAL_PARKING: f32 = 3.5;
 
+/// What a park scoring 1 in [`Location::walk_parks`] adds to the yearly
+/// rent of a m² of home nearby: about a sixth on a typical street, in
+/// line with the 8 to 20% that homes facing a park fetch.
+pub const PARK_RENT: f32 = 40.0;
+
+/// What schools, libraries and clinics scoring 1 in
+/// [`Location::walk_services`] add to the yearly rent of a m² of home
+/// nearby: families pay for a good school within a walk.
+pub const SERVICE_RENT: f32 = 30.0;
+
 /// Rent every location earns whatever its access: what the use is worth
 /// on the least accessible land the city would still build on.
 pub const BASE_RENT: [f32; 5] = [100.0, 60.0, 100.0, 90.0, 0.0];
@@ -267,7 +285,13 @@ pub fn location_premium(loc: &Location, node: usize) -> [f32; 5] {
     let cj = loc.car_jobs[node];
     let wp = loc.walk_people[node];
     let wr = loc.walk_retail[node];
-    let housing = 80.0 * loc.household_jobs(node) + 60.0 * wr;
+    // A park a short walk away is worth paying for: green outlook, a
+    // place for children and dogs, quiet.
+    let parks = loc.walk_parks.get(node).copied().unwrap_or(0.0);
+    // So is a school, library and doctor within a walk.
+    let services = loc.walk_services.get(node).copied().unwrap_or(0.0);
+    let housing =
+        80.0 * loc.household_jobs(node) + 60.0 * wr + PARK_RENT * parks + SERVICE_RENT * services;
     // Shops live on foot traffic.
     let retail = 300.0 * wp;
     // Offices want access to a large labour pool and to each other.
@@ -602,8 +626,7 @@ pub fn price(
                 * YARD_RENT_SHARE
                 * rent[Use::Housing.index()];
         }
-        let income: f32 =
-            (floor.iter().zip(rent).map(|(a, r)| a * r).sum::<f32>() + yard) * 0.7;
+        let income: f32 = (floor.iter().zip(rent).map(|(a, r)| a * r).sum::<f32>() + yard) * 0.7;
         // A building tax is a yearly charge proportional to value, so it
         // works like a higher capitalisation rate.
         let value = income / (market.cap_rate + market.building_tax_rate);
@@ -629,6 +652,7 @@ pub fn price(
                 parking: spaces as u32,
                 built_day: 0,
                 home_m2: if t.large { fp * floors as f32 } else { 0.0 },
+                public: None,
             },
             value,
             cost,
@@ -639,6 +663,26 @@ pub fn price(
         }
     }
     best
+}
+
+/// What a [`Location::walk_parks`] score of 1 adds to the large-home
+/// rent premium (see [`Market::large_home_rent`]): households who pay
+/// for space pay most for green space nearby, so large houses gather
+/// around parks while flats gather where the jobs and shops are.
+pub const RICH_PARK_PREMIUM: f32 = 0.1;
+
+/// The market as the developer of parcel `p` sees it: the large-home
+/// rent raised by the parks within a walk of the lot.
+fn lot_market(market: &Market, loc: &Location, land: &Land, p: usize) -> Market {
+    let parks = loc
+        .walk_parks
+        .get(land.parcels[p].node as usize)
+        .copied()
+        .unwrap_or(0.0);
+    Market {
+        large_home_rent: market.large_home_rent * (1.0 + RICH_PARK_PREMIUM * parks),
+        ..market.clone()
+    }
 }
 
 /// Expected rent per m² for each use on parcel `p`: location rent at its
@@ -853,6 +897,8 @@ pub enum Verdict {
     /// Empty: no project fits the lot under the rules (too small, or
     /// parking takes the whole lot).
     NothingFits,
+    /// The city keeps it (a park): no developer can buy it.
+    Public,
 }
 
 impl Verdict {
@@ -864,6 +910,7 @@ impl Verdict {
             Verdict::TooThin => "too_thin",
             Verdict::HoldsOut => "holds_out",
             Verdict::NothingFits => "nothing_fits",
+            Verdict::Public => "public",
         }
     }
 }
@@ -877,6 +924,7 @@ pub fn appraise(
     p: usize,
 ) -> Appraisal {
     let (scarce, priced) = Stock::of(land).pricing(market);
+    let priced = lot_market(&priced, loc, land, p);
     let market = &priced;
     let rent = site_rent(loc, land, p, &scarce, market);
     let area = land.parcels[p].area_m2;
@@ -903,6 +951,7 @@ pub fn appraise(
         .is_some_and(|b| pays && holds_out(&b, area, &rent, &site_rules, market, need, site));
     let standing = land.occupant[p].map(|b| land.buildings[b as usize]);
     let verdict = match (standing, proposal) {
+        (Some(old), _) if old.public.is_some() => Verdict::Public,
         (Some(old), Some(prop))
             if pays && !held && replacing_pays(&prop, &old, &rent, market, need) =>
         {
@@ -947,6 +996,7 @@ fn price_free_site(land: &Land, p: usize, market: &Market) -> f32 {
             parking: 0,
             built_day: 0,
             home_m2: 0.0,
+            public: None,
         },
         value: 0.0,
         cost: 1.0,
@@ -973,6 +1023,8 @@ pub fn develop(
     }
     let take = ((order.len() as f64) * share).ceil() as usize;
     order.truncate(take);
+    // Land the city keeps (parks) is not for sale.
+    order.retain(|&p| land.public_use(p).is_none());
     // Developers also look at every empty lot next door to a building:
     // streets fill in lot by lot, the way towns grow along their streets.
     let mut seen = vec![false; land.parcels.len()];
@@ -1002,7 +1054,7 @@ pub fn develop(
     let mut ranked: Vec<(f32, usize)> = order
         .iter()
         .map(|&p| {
-            let market = &priced;
+            let market = &lot_market(&priced, loc, land, p);
             let rent = site_rent(loc, land, p, &scarce, market);
             let area = land.parcels[p].area_m2;
             let rules = &rules_at(rules, loc, land.parcels[p].node as usize);
@@ -1026,6 +1078,7 @@ pub fn develop(
     for &(_, p) in &ranked {
         report.considered += 1;
         let (scarce, priced) = stock.pricing(market);
+        let priced = lot_market(&priced, loc, land, p);
         let market = &priced;
         // Location is measured at the node the parcel's front door opens onto.
         let rent = site_rent(loc, land, p, &scarce, market);
@@ -1089,6 +1142,8 @@ mod tests {
             margin: [0.0; 5],
             cars_per_household: 0.0,
             passers: Vec::new(),
+            walk_parks: Vec::new(),
+            walk_services: Vec::new(),
         }
     }
 
@@ -1234,6 +1289,7 @@ mod tests {
                         parking: 0,
                         built_day: 0,
                         home_m2: 0.0,
+                        public: None,
                     });
                     let loc = flat_location(2, access);
                     let a = appraise(&land, &loc, &rules, &market, 0);
@@ -1267,5 +1323,36 @@ mod tests {
             seen.contains("would_build") && seen.contains("too_thin"),
             "{seen:?}"
         );
+    }
+
+    #[test]
+    fn developers_never_take_a_park() {
+        // Rents high enough that anything pays, and every lot a park.
+        let market = Market {
+            demand_m2: [50_000.0, 5_000.0, 10_000.0, 5_000.0, 0.0],
+            ..Market::default()
+        };
+        let mut land = Land::one_parcel_per_node(4, 60.0);
+        for p in 0..4 {
+            land.build(Building::park(p, 900.0, 0));
+        }
+        let mut loc = flat_location(4, 3.0);
+        loc.walk_parks = vec![2.0; 4];
+        let report = develop(&mut land, &loc, &BuildRules::default(), &market, 1.0, 5, 1);
+        assert_eq!(report.built, 0);
+        assert!(land.buildings.iter().all(|b| b.is_park()));
+        assert_eq!(
+            appraise(&land, &loc, &BuildRules::default(), &market, 0).verdict,
+            Verdict::Public
+        );
+        // Parks nearby lift home rents and nothing else.
+        let with = location_rent(&loc, 0);
+        loc.walk_parks.clear();
+        let without = location_rent(&loc, 0);
+        assert_eq!(
+            with[Use::Housing.index()] - without[Use::Housing.index()],
+            2.0 * PARK_RENT
+        );
+        assert_eq!(with[Use::Office.index()], without[Use::Office.index()]);
     }
 }

@@ -14,8 +14,9 @@ const USE_WORDS: [keyof PerUse, string][] = [
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const money = (x: number) => (Math.abs(x) >= 1e6 ? `$${(x / 1e6).toFixed(1)}M` : `$${Math.round(x / 1e3)}k`);
 
-/** "3-storey: 540 m² homes, 180 m² shops", or "2-storey house". */
+/** "3-storey: 540 m² homes, 180 m² shops", "2-storey house" or "large 2-storey house". */
 export function describe(b: LotBuilding & { detached?: boolean }): string {
+  if (b.home_m2 > 75) return `large ${b.floors}-storey house of ${Math.round(b.home_m2)} m²`;
   if (b.detached) return `${b.floors}-storey house`;
   const uses = USE_WORDS.filter(([k]) => b.floor_m2[k] > 0).map(([k, w]) => `${Math.round(b.floor_m2[k])} m² ${w}`);
   return `${b.floors}-storey: ${uses.join(", ")}`;
@@ -43,6 +44,17 @@ export function verdict(r: LotReport): string {
       if (r.rent_rise_needed > 0) s += ` Rents would have to be ${pct(r.rent_rise_needed)} higher for anything to pay here.`;
       return s;
     }
+    case "public":
+      switch (r.public) {
+        case "school":
+          return "A school the city runs. Children who live nearest it go there; families pay more to live within a walk of it.";
+        case "library":
+          return "A library the city runs. People come in their free time and on errands; homes within a walk are worth more for it.";
+        case "clinic":
+          return "A clinic the city runs. People come here on errands; homes within a walk are worth more for it.";
+        default:
+          return "A park. The city keeps it for everyone, so no developer can buy it; homes a short walk away are worth more for it.";
+      }
     case "holds_out":
       return `Empty. ${describe(p!)} would pay (${sums(p!, need)}), but the owner holds out: a building at least twice the size would pay if rents rose a few percent.`;
   }
@@ -81,6 +93,8 @@ export function showLot(el: HTMLElement, r: LotReport | null) {
   }
   table.append(body);
   el.append(table);
+  if (r.park_rent >= 1) para(`Parks within a short walk add $${Math.round(r.park_rent)} a year to each m² of home here.`, "hint");
+  if (r.service_rent >= 1) para(`Schools, libraries and clinics within a walk add $${Math.round(r.service_rent)} a year to each m² of home here.`, "hint");
   const site: string[] = [];
   if (r.site_cost_share > 0.001) site.push(`building here costs ${pct(r.site_cost_share)} extra`);
   if (r.pioneer) site.push("it would be the first building on this stretch of street");

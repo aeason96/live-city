@@ -13,6 +13,14 @@ const ICONS: Record<string, string> = {
   // Two building walls close together, a lantern hung between them.
   alley: `<path d="M3 21V5l5-2v18M21 21V5l-5-2v18"/><path d="M8 8h3.5M16 8h-3.5"/><rect x="10.5" y="9" width="3" height="4" rx="1.5"/><path d="M12 13.5V15M10 21l1-4M14 21l-1-4"/>`,
   expressway: `<path d="M4 3L1.5 21M20 3l2.5 18"/><path d="M9 21V9M6 12l3-3 3 3"/><path d="M15 3v12M12 12l3 3 3-3"/>`,
+  // A tree on a lawn, a bench beside it.
+  park: `<circle cx="9" cy="8" r="5"/><path d="M9 13v8M3 21h18"/><path d="M15 17h6M16 17v4M20 17v4"/>`,
+  // A schoolhouse with a bell turret.
+  school: `<path d="M3 21h18M5 21V11l7-4 7 4v10"/><path d="M12 7V3l3 1.2-3 1.2"/><path d="M10 21v-4h4v4M7.5 13h2M14.5 13h2"/>`,
+  // Books on a shelf.
+  library: `<path d="M3 21h18"/><rect x="4" y="6" width="3.5" height="15"/><rect x="8.5" y="4" width="3.5" height="17"/><path d="M13.5 7.5l3.4-.9 3.6 13.6-3.4.9z"/>`,
+  // A medical cross in a rounded square.
+  clinic: `<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M12 7.5v9M7.5 12h9"/>`,
   remove: `<path d="M4 7h16M9 7V4.5h6V7"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/>`,
   tram: `<path d="M9 3h6M12 3v3"/><rect x="6" y="6" width="12" height="11" rx="2.5"/><path d="M6 12h12"/><path d="M8 20l2-3M16 20l-2-3"/><circle cx="9" cy="14.5" r=".6"/><circle cx="15" cy="14.5" r=".6"/>`,
   bus: `<rect x="4" y="3.5" width="16" height="14" rx="3"/><path d="M4 11h16M8 3.5v7.5"/><path d="M6.5 17.5V20M17.5 17.5V20"/><circle cx="8" cy="14.5" r=".6"/><circle cx="16" cy="14.5" r=".6"/>`,
@@ -34,6 +42,8 @@ const ICONS: Record<string, string> = {
   stop: `<rect x="6" y="6" width="12" height="12" rx="2"/>`,
   save: `<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/><rect x="8" y="13" width="8" height="7"/>`,
   download: `<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M4 16v4h16v-4"/>`,
+  report: `<path d="M5 21V4"/><path d="M5 4.5h11.5l-2.5 4 2.5 4H5"/>`,
+  share: `<path d="M12 15V3.5M8 7.5l4-4 4 4"/><path d="M8.5 11H6v9.5h12V11h-2.5"/>`,
   upload: `<path d="M12 15V4M7.5 8.5L12 4l4.5 4.5"/><path d="M4 16v4h16v-4"/>`,
   resume: `<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 3.5V8H8"/><path d="M10.5 9v6l4.5-3z" fill="currentColor"/>`,
 };

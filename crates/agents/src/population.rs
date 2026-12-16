@@ -336,7 +336,8 @@ mod tests {
     fn spec(households: u32) -> PopulationSpec {
         PopulationSpec {
             min_income: 0.0,
-            max_income: 0.0,            households,
+            max_income: 0.0,
+            households,
             homes: (0..50).map(|n| (n, 1.0)).collect(),
             jobs: (50..60).map(|n| (n, 2.0)).collect(),
             schools: vec![(60, 1.0)],

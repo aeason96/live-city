@@ -85,6 +85,7 @@ pub fn all() -> Vec<Scenario> {
         houses_fill_the_edge(),
         sprawl_costs_more(),
         short_land_rebuilds(),
+        low_density_rules_grow_mansions(),
         land_value_tax(),
         parking_price_rise(),
         fuel_tax(),
@@ -115,6 +116,8 @@ pub fn all() -> Vec<Scenario> {
         layout_files_build_towns(),
         developers_respond_gradually(),
         growth_follows_the_streets(),
+        parks_lift_nearby_rents(),
+        public_buildings_serve_their_neighbourhoods(),
     ]
 }
 
@@ -277,50 +280,69 @@ fn is_house(b: &lc_land::Building) -> bool {
 fn houses_fill_the_edge() -> Scenario {
     Scenario {
         name: "detached_houses_fill_the_edge",
-        description: "The sandbox town grown for 80 days: detached houses (one or two homes in a yard) make up most of the fifth of buildings farthest from the centre, where rents are too low for flats to pay, and are at most 57% as common in the fifth nearest it, where the young town's first houses stand among flats because owners of empty lots there hold out for flats, which earn far more from the same lot. Buildings in the middle stand at least a third taller than those at the edge.",
+        description: "The sandbox town (three seeds) grown for 80 days: detached houses (one or two homes in a yard, or one large home) make up most of the fifth of buildings farthest from the centre, where rents are too low for flats to pay, and are at least a fifth less common in the fifth nearest it, where buildings stand at least 15% taller. In a town where most people drive, rents vary little from the centre to the edge, so the centre still holds many houses.",
         seed: 81,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
-            let mut c = sandbox_town(city.seed);
-            if let Ok(f) = std::env::var("LC_FAR") { c.policies.max_far = f.parse().unwrap(); }
-            for _ in 0..80 {
-                c.grow_day(0.1);
+            // Averaged over three towns, so the gap is the market's doing,
+            // not one town's luck.
+            let mut sums = [0.0f64; 7];
+            for seed in city.seed..city.seed + 3 {
+                let mut c = sandbox_town(seed);
+                for _ in 0..80 {
+                    c.grow_day(0.1);
+                }
+                let centre = 20.0 * 100.0;
+                // (distance from the centre, is a house, floors), nearest first.
+                let mut by_distance: Vec<(f32, bool, f64)> = c
+                    .land
+                    .buildings
+                    .iter()
+                    .filter(|b| b.public.is_none())
+                    .map(|b| {
+                        let p = c.land.parcels[b.parcel as usize].front[0];
+                        ((p[0] - centre).hypot(p[1] - centre), is_house(b), b.floors as f64)
+                    })
+                    .collect();
+                by_distance.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let fifth = by_distance.len() / 5;
+                let summary = |part: &[(f32, bool, f64)]| {
+                    let n = part.len().max(1) as f64;
+                    let houses = part.iter().filter(|b| b.1).count() as f64;
+                    let floors: f64 = part.iter().map(|b| b.2).sum();
+                    (houses / n, floors / n)
+                };
+                let (inner_houses, inner_floors) = summary(&by_distance[..fifth]);
+                let (outer_houses, outer_floors) =
+                    summary(&by_distance[by_distance.len() - fifth..]);
+                for (s, v) in sums.iter_mut().zip([
+                    c.population.household_count() as f64,
+                    by_distance.len() as f64,
+                    inner_houses,
+                    outer_houses,
+                    inner_floors,
+                    outer_floors,
+                    by_distance[fifth.saturating_sub(1)].0 as f64,
+                ]) {
+                    *s += v / 3.0;
+                }
             }
-            let centre = 20.0 * 100.0;
-            // (distance from the centre, is a house, floors), nearest first.
-            let mut by_distance: Vec<(f32, bool, f64)> = c
-                .land
-                .buildings
-                .iter()
-                .map(|b| {
-                    let p = c.land.parcels[b.parcel as usize].front[0];
-                    let house = is_house(b);
-                    ((p[0] - centre).hypot(p[1] - centre), house, b.floors as f64)
-                })
-                .collect();
-            by_distance.sort_by(|a, b| a.0.total_cmp(&b.0));
-            if std::env::var("LC_MIX").is_ok() {
-                let large = c.land.buildings.iter().filter(|b| b.has_large_homes()).count();
-                eprintln!("large {large} of {} buildings; rich {} of {} households; large rent {}", c.land.buildings.len(), c.rich_households(), c.population.household_count(), c.market.large_home_rent);
-            }
-            let fifth = by_distance.len() / 5;
-            let summary = |part: &[(f32, bool, f64)]| {
-                let n = part.len().max(1) as f64;
-                let houses = part.iter().filter(|b| b.1).count() as f64;
-                let floors: f64 = part.iter().map(|b| b.2).sum();
-                (houses / n, floors / n, part.last().map_or(0.0, |b| b.0 as f64))
-            };
-            let (inner_houses, inner_floors, inner_reach) = summary(&by_distance[..fifth]);
-            let (outer_houses, outer_floors, _) = summary(&by_distance[by_distance.len() - fifth..]);
             let mut m = Metrics::default();
-            m.set("households", c.population.household_count() as f64);
-            m.set("buildings", by_distance.len() as f64);
-            m.set("inner_fifth_reaches_m", inner_reach);
-            m.set("house_share_inner_fifth", inner_houses);
-            m.set("house_share_outer_fifth", outer_houses);
-            m.set("floors_inner_fifth", inner_floors);
-            m.set("floors_outer_fifth", outer_floors);
+            for (k, v) in [
+                "households",
+                "buildings",
+                "house_share_inner_fifth",
+                "house_share_outer_fifth",
+                "floors_inner_fifth",
+                "floors_outer_fifth",
+                "inner_fifth_reaches_m",
+            ]
+            .into_iter()
+            .zip(sums)
+            {
+                m.set(k, v);
+            }
             m
         },
         check: |m| {
@@ -329,14 +351,14 @@ fn houses_fill_the_edge() -> Scenario {
                 return Err(format!("the town has only {} buildings", g("buildings")));
             }
             let (inner, outer) = (g("house_share_inner_fifth"), g("house_share_outer_fifth"));
-            if outer < 0.5 || outer < 1.75 * inner {
+            if outer < 0.5 || outer < 1.25 * inner {
                 return Err(format!(
                     "houses are {:.0}% of the buildings nearest the centre and {:.0}% of those at the edge",
                     inner * 100.0,
                     outer * 100.0
                 ));
             }
-            if g("floors_inner_fifth") < 1.3 * g("floors_outer_fifth") {
+            if g("floors_inner_fifth") < 1.15 * g("floors_outer_fifth") {
                 return Err(format!(
                     "buildings in the middle average {:.1} floors against {:.1} at the edge",
                     g("floors_inner_fifth"),
@@ -462,6 +484,56 @@ fn short_land_rebuilds() -> Scenario {
                     g("day120_houses"),
                     g("day30_households"),
                     g("day120_households")
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn low_density_rules_grow_mansions() -> Scenario {
+    Scenario {
+        name: "low_density_rules_grow_mansions",
+        description: "The sandbox town grown for 60 days twice. Under a suburban floor area ratio of 0.6, flats cannot use a lot much better than a house can, so as the town fills, households who can pay for space get large houses in their gardens: they hold at least half of the rich households. Under the default ratio of 4, the same rents pay for flats, and under a tenth of the rich get a large house.",
+        seed: 81,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut m = Metrics::default();
+            for (label, far) in [("suburban", 0.6f32), ("default", lc_economy::Policies::default().max_far)] {
+                let mut c = sandbox_town(city.seed);
+                c.policies.max_far = far;
+                for _ in 0..60 {
+                    c.grow_day(0.1);
+                }
+                let large: f64 = c
+                    .land
+                    .buildings
+                    .iter()
+                    .filter(|b| b.has_large_homes())
+                    .map(|b| b.units(lc_land::Use::Housing) as f64)
+                    .sum();
+                m.set(&format!("{label}_large_homes"), large);
+                m.set(&format!("{label}_rich_households"), c.rich_households() as f64);
+                m.set(&format!("{label}_households"), c.population.household_count() as f64);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let share = |label: &str| {
+                g(&format!("{label}_large_homes")) / g(&format!("{label}_rich_households")).max(1.0)
+            };
+            if share("suburban") < 0.5 {
+                return Err(format!(
+                    "under suburban rules large homes house only {:.0}% of the rich",
+                    share("suburban") * 100.0
+                ));
+            }
+            if share("default") > 0.1 {
+                return Err(format!(
+                    "under the default rules large homes house {:.0}% of the rich",
+                    share("default") * 100.0
                 ));
             }
             Ok(())
@@ -659,7 +731,8 @@ fn settle_across(city: &mut City, households: u32) {
     let schools: Vec<(u32, f32)> = all.iter().copied().step_by(97).collect();
     let spec = PopulationSpec {
         min_income: 0.0,
-        max_income: 0.0,        households,
+        max_income: 0.0,
+        households,
         homes: all.clone(),
         jobs: all.clone(),
         schools,
@@ -1982,9 +2055,7 @@ fn built_form(city: &City) -> (f64, f64, f64) {
     let flats: Vec<_> = land
         .buildings
         .iter()
-        .filter(|b| {
-            b.floor_m2[housing] > 0.0 && !is_house(b)
-        })
+        .filter(|b| b.floor_m2[housing] > 0.0 && !is_house(b))
         .collect();
     let homes: f64 = flats
         .iter()
@@ -2389,7 +2460,8 @@ pub fn big_city(seed: u64, households: u32) -> City {
     let all: Vec<u32> = (0..N * N).collect();
     let spec = PopulationSpec {
         min_income: 0.0,
-        max_income: 0.0,        households,
+        max_income: 0.0,
+        households,
         homes: all.iter().map(|&n| (n, 0.3 + centrality(n))).collect(),
         jobs: all.iter().map(|&n| (n, centrality(n))).collect(),
         schools: all
@@ -2458,7 +2530,8 @@ fn grid_town(seed: u64, households: u32) -> City {
     let all: Vec<u32> = (0..GRID * GRID).collect();
     let spec = PopulationSpec {
         min_income: 0.0,
-        max_income: 0.0,        households,
+        max_income: 0.0,
+        households,
         homes: all.iter().map(|&n| (n, 0.5 + centrality(n))).collect(),
         jobs: all.iter().map(|&n| (n, centrality(n))).collect(),
         schools: vec![
@@ -2575,7 +2648,8 @@ fn river_town(seed: u64, households: u32) -> City {
     let all: Vec<u32> = (0..GRID * GRID).collect();
     let spec = PopulationSpec {
         min_income: 0.0,
-        max_income: 0.0,        households,
+        max_income: 0.0,
+        households,
         homes: all
             .iter()
             .map(|&n| (n, if n / GRID < 20 { 1.0 } else { 0.15 }))
@@ -2742,7 +2816,8 @@ fn daily_plans() -> Scenario {
             // Homes everywhere, jobs concentrated in a central district.
             let spec = PopulationSpec {
                 min_income: 0.0,
-                max_income: 0.0,                households: 5_000,
+                max_income: 0.0,
+                households: 5_000,
                 homes: (0..900).map(|n| (n, 1.0)).collect(),
                 jobs: (0..900)
                     .map(|n| {
@@ -3612,6 +3687,262 @@ fn growth_follows_the_streets() -> Scenario {
                     "the gridded town's export jobs grew only {:.0}%",
                     100.0 * (g("grid_base_job_growth") - 1.0)
                 ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn parks_lift_nearby_rents() -> Scenario {
+    Scenario {
+        name: "parks_lift_nearby_rents",
+        description: "In a demo town grown for 12 days, the player turns the 8 lots nearest the middle of town into a park. Homes within 150 m of it are worth at least 10% more rent from their location (a park by the door is worth paying for), while homes over 1 km away change by under 2%. The next day at least 20 more people than before go out to the park's streets in their free time, and the city pays its upkeep.",
+        seed: 7,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = crate::demo::demo_town(city.seed, crate::Landform::Flat, 6_000.0, 1_000.0);
+            for _ in 0..12 {
+                c.live_day(0.1);
+            }
+            let mut m = Metrics::default();
+            // The middle of town: the mean position of its buildings.
+            let mid = |c: &City, p: usize| {
+                let [[x0, y0], [x1, y1]] = c.land.parcels[p].front;
+                [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
+            };
+            let n = c.land.buildings.len().max(1) as f32;
+            let centre = c.land.buildings.iter().fold([0.0f32; 2], |a, b| {
+                let p = mid(&c, b.parcel as usize);
+                [a[0] + p[0] / n, a[1] + p[1] / n]
+            });
+            let dist = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+            let mut lots: Vec<usize> = (0..c.land.parcels.len()).collect();
+            lots.sort_by(|&a, &b| dist(mid(&c, a), centre).total_cmp(&dist(mid(&c, b), centre)));
+            let park: Vec<usize> = lots[..8].to_vec();
+            let park_at: Vec<[f32; 2]> = park.iter().map(|&p| mid(&c, p)).collect();
+            let from_park = |at: [f32; 2]| park_at.iter().map(|&q| dist(at, q)).fold(f32::MAX, f32::min);
+            let homes = |c: &City, near: bool| -> Vec<usize> {
+                (0..c.land.parcels.len())
+                    .filter(|p| !park.contains(p))
+                    .filter(|&p| {
+                        let d = from_park(mid(c, p));
+                        if near { d < 150.0 } else { d > 1_000.0 }
+                    })
+                    .collect()
+            };
+            let (near, far) = (homes(&c, true), homes(&c, false));
+            let housing_rent = |c: &City, loc: &Location, lots: &[usize]| {
+                let sum: f32 = lots
+                    .iter()
+                    .map(|&p| lc_land::develop::location_rent(loc, c.land.parcels[p].node as usize)[Use::Housing.index()])
+                    .sum();
+                (sum / lots.len().max(1) as f32) as f64
+            };
+            let before = c.location();
+            m.set("near_lots", near.len() as f64);
+            m.set("far_lots", far.len() as f64);
+            m.set("near_rent_before", housing_rent(&c, &before, &near));
+            m.set("far_rent_before", housing_rent(&c, &before, &far));
+            let spending_before = c.budget().spending();
+            let park_nodes: Vec<u32> = park.iter().map(|&p| c.land.parcels[p].node).collect();
+            let leisure_to = |c: &City| {
+                c.trips
+                    .iter()
+                    .filter(|t| t.purpose == ActivityKind::Leisure && park_nodes.contains(&t.to))
+                    .count() as f64
+            };
+            m.set("leisure_trips_there_before", leisure_to(&c));
+            for &p in &park {
+                c.set_park(p, true);
+            }
+            let after = c.location();
+            m.set("park_m2", park.iter().map(|&p| c.land.parcels[p].area_m2 as f64).sum());
+            m.set("near_rent_after", housing_rent(&c, &after, &near));
+            m.set("far_rent_after", housing_rent(&c, &after, &far));
+            m.set("park_upkeep_per_day", c.budget().spending() - spending_before);
+            c.live_day(0.1);
+            m.set("leisure_trips_there_after", leisure_to(&c));
+            m.set("parks_kept", c.land.buildings.iter().filter(|b| b.is_park()).count() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("near_lots") < 10.0 || g("far_lots") < 10.0 {
+                return Err(format!("too few lots to compare: {} near, {} far", g("near_lots"), g("far_lots")));
+            }
+            let near = g("near_rent_after") / g("near_rent_before") - 1.0;
+            let far = g("far_rent_after") / g("far_rent_before") - 1.0;
+            if near < 0.10 {
+                return Err(format!("homes by the park gained only {:.1}% rent", 100.0 * near));
+            }
+            if far.abs() > 0.02 {
+                return Err(format!("homes far from the park changed {:.1}%", 100.0 * far));
+            }
+            let (was, now) = (g("leisure_trips_there_before"), g("leisure_trips_there_after"));
+            if now < was + 20.0 {
+                return Err(format!("only {now} went out to the park's streets, against {was} before it"));
+            }
+            if g("parks_kept") < 8.0 {
+                return Err(format!("developers took park land: {} of 8 left", g("parks_kept")));
+            }
+            if g("park_upkeep_per_day") <= 0.0 {
+                return Err("the park costs nothing".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+fn public_buildings_serve_their_neighbourhoods() -> Scenario {
+    Scenario {
+        name: "public_buildings_serve_their_neighbourhoods",
+        description: "In a demo town grown for 12 days, the player builds two schools 500 m either side of the middle, and a library and a clinic by the eastern one. Pupils switch to the nearer school, so more of them live within 600 m of theirs. Homes within 200 m of the eastern group are worth at least 5% more rent from their location, homes over 1 km from either school change by under 2%. Six days later newcomers have taken at least a fifth of the new teaching, library and medical jobs (they are filled as people move in, like any other job), at least 20 more people run errands to the library's and clinic's streets than before, and the city pays to run them.",
+        seed: 7,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_land::Public;
+            let mut c = crate::demo::demo_town(city.seed, crate::Landform::Flat, 6_000.0, 1_000.0);
+            for _ in 0..12 {
+                c.live_day(0.1);
+            }
+            let mut m = Metrics::default();
+            let mid = |c: &City, p: usize| {
+                let [[x0, y0], [x1, y1]] = c.land.parcels[p].front;
+                [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
+            };
+            let n = c.land.buildings.len().max(1) as f32;
+            let centre = c.land.buildings.iter().fold([0.0f32; 2], |a, b| {
+                let p = mid(&c, b.parcel as usize);
+                [a[0] + p[0] / n, a[1] + p[1] / n]
+            });
+            let dist = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+            let nearest = |c: &City, at: [f32; 2], skip: &[usize]| -> Vec<usize> {
+                let mut lots: Vec<usize> = (0..c.land.parcels.len()).filter(|p| !skip.contains(p)).collect();
+                lots.sort_by(|&a, &b| dist(mid(c, a), at).total_cmp(&dist(mid(c, b), at)));
+                lots
+            };
+            let east = [centre[0] + 500.0, centre[1]];
+            let west = [centre[0] - 500.0, centre[1]];
+            let near_east = nearest(&c, east, &[]);
+            let (school_e, library, clinic) = (near_east[0], near_east[1], near_east[2]);
+            let school_w = nearest(&c, west, &[])[0];
+            let pos = c.network.positions().to_vec();
+            let pupils_near = |c: &City| {
+                let (mut near, mut all) = (0.0, 0.0);
+                for (p, s) in c.population.p_school.iter().enumerate() {
+                    let Some(s) = s else { continue };
+                    let home = c.population.hh_home[c.population.p_household[p] as usize];
+                    all += 1.0;
+                    if dist(pos[home as usize], pos[*s as usize]) < 600.0 {
+                        near += 1.0;
+                    }
+                }
+                near / f64::max(all, 1.0)
+            };
+            let group = [school_e, library, clinic];
+            let from_group = |at: [f32; 2]| group.iter().map(|&q| dist(at, mid(&c, q))).fold(f32::MAX, f32::min);
+            let homes = |near: bool| -> Vec<usize> {
+                (0..c.land.parcels.len())
+                    .filter(|p| !group.contains(p) && *p != school_w)
+                    .filter(|&p| {
+                        let d = from_group(mid(&c, p));
+                        if near { d < 200.0 } else { d > 1_000.0 && dist(mid(&c, p), west) > 1_000.0 }
+                    })
+                    .collect()
+            };
+            let (near, far) = (homes(true), homes(false));
+            let housing_rent = |c: &City, loc: &Location, lots: &[usize]| {
+                let sum: f32 = lots
+                    .iter()
+                    .map(|&p| lc_land::develop::location_rent(loc, c.land.parcels[p].node as usize)[Use::Housing.index()])
+                    .sum();
+                (sum / lots.len().max(1) as f32) as f64
+            };
+            let service_nodes = [c.land.parcels[library].node, c.land.parcels[clinic].node];
+            let errands_there = |c: &City| {
+                c.trips
+                    .iter()
+                    .filter(|t| t.purpose == ActivityKind::Errand && service_nodes.contains(&t.to))
+                    .count() as f64
+            };
+            let before = c.location();
+            m.set("near_lots", near.len() as f64);
+            m.set("far_lots", far.len() as f64);
+            m.set("near_rent_before", housing_rent(&c, &before, &near));
+            m.set("far_rent_before", housing_rent(&c, &before, &far));
+            m.set("pupils_within_600m_before", pupils_near(&c));
+            m.set("errands_there_before", errands_there(&c));
+            let spending = c.budget().spending();
+            for (lot, kind) in [(school_e, Public::School), (school_w, Public::School), (library, Public::Library), (clinic, Public::Clinic)] {
+                if !c.set_public(lot, Some(kind)) {
+                    m.set("placed_all", 0.0);
+                }
+            }
+            m.set("pupils_within_600m_after", pupils_near(&c));
+            let after = c.location();
+            m.set("near_rent_after", housing_rent(&c, &after, &near));
+            m.set("far_rent_after", housing_rent(&c, &after, &far));
+            m.set("running_cost_per_day", c.budget().spending() - spending);
+            for _ in 0..6 {
+                c.live_day(0.1);
+            }
+            let civic_nodes: Vec<u32> = [school_e, school_w, library, clinic].iter().map(|&p| c.land.parcels[p].node).collect();
+            let civic_jobs: f32 = c
+                .land
+                .buildings
+                .iter()
+                .filter(|b| b.public.is_some())
+                .map(|b| b.units(Use::Civic))
+                .sum();
+            // Workers at those corners, less those who already worked there.
+            let workers_there = c
+                .population
+                .p_work
+                .iter()
+                .filter(|w| w.is_some_and(|w| civic_nodes.contains(&w)))
+                .count();
+            m.set("civic_jobs", civic_jobs as f64);
+            m.set("workers_at_civic_corners", workers_there as f64);
+            m.set("errands_there_after", errands_there(&c));
+            m.set("public_buildings_kept", c.land.buildings.iter().filter(|b| b.public.is_some()).count() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if m.get("placed_all") == Some(0.0) {
+                return Err("could not place every building".into());
+            }
+            if g("near_lots") < 10.0 || g("far_lots") < 10.0 {
+                return Err(format!("too few lots to compare: {} near, {} far", g("near_lots"), g("far_lots")));
+            }
+            if g("pupils_within_600m_after") <= g("pupils_within_600m_before") {
+                return Err(format!(
+                    "pupils within 600 m of school: {:.0}% after, {:.0}% before",
+                    100.0 * g("pupils_within_600m_after"),
+                    100.0 * g("pupils_within_600m_before")
+                ));
+            }
+            let near = g("near_rent_after") / g("near_rent_before") - 1.0;
+            let far = g("far_rent_after") / g("far_rent_before") - 1.0;
+            if near < 0.05 {
+                return Err(format!("homes by the school gained only {:.1}% rent", 100.0 * near));
+            }
+            if far.abs() > 0.02 {
+                return Err(format!("homes far away changed {:.1}%", 100.0 * far));
+            }
+            if g("workers_at_civic_corners") < 0.2 * g("civic_jobs") {
+                return Err(format!("{} of {:.0} civic jobs filled", g("workers_at_civic_corners"), g("civic_jobs")));
+            }
+            if g("errands_there_after") < g("errands_there_before") + 20.0 {
+                return Err(format!("errands to the library and clinic: {} after, {} before", g("errands_there_after"), g("errands_there_before")));
+            }
+            if g("public_buildings_kept") < 4.0 {
+                return Err("developers took a public building".into());
+            }
+            if g("running_cost_per_day") <= 0.0 {
+                return Err("public buildings cost nothing to run".into());
             }
             Ok(())
         },

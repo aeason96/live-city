@@ -33,6 +33,20 @@ pub const PEAK: (Time, Time) = (7 * 3_600_000, 9 * 3_600_000);
 pub const REF_JOBS: f32 = 2_000.0;
 pub const REF_PEOPLE: f32 = 2_000.0;
 pub const REF_RETAIL_M2: f32 = 10_000.0;
+/// Park area that scores 1 in parks within a walk: a half-hectare park
+/// right by the door.
+pub const REF_PARK_M2: f32 = 5_000.0;
+/// Parks are enjoyed close to home: one 6 generalised minutes' walk away
+/// counts 37%, and none beyond 20 minutes counts.
+pub const PARK_TAU_MS: u64 = 6 * 60_000;
+pub const PARK_CUTOFF_MS: u64 = 20 * 60_000;
+/// Floor area of schools, libraries and clinics that scores 1 in services
+/// within a walk: a school of 2,000 m² by the door. Families walk further
+/// for them than to a park: one 10 generalised minutes away counts 37%,
+/// and none beyond 30 minutes counts.
+pub const REF_SERVICE_M2: f32 = 2_000.0;
+pub const SERVICE_TAU_MS: u64 = 10 * 60_000;
+pub const SERVICE_CUTOFF_MS: u64 = 30 * 60_000;
 /// Share of adults with a car to drive before anyone has moved in.
 pub const DEFAULT_CAR_SHARE: f32 = 0.6;
 /// Cars per household before anyone has moved in.
@@ -185,6 +199,36 @@ pub fn on_foot(network: &Graph, costs: &TripCosts, opportunities: &[f32]) -> Vec
         opportunities,
         TAU_MS,
         CUTOFF_MS,
+    )
+}
+
+/// Raw park area within a short walk of each node (see [`PARK_TAU_MS`]).
+pub fn parks_on_foot(network: &Graph, costs: &TripCosts, park_m2: &[f32]) -> Vec<f32> {
+    let n = network.node_count();
+    let edges = weighted(
+        AccessGraph::street_edges(network, Profile::Walk),
+        costs.walk_weight,
+    );
+    reach(
+        &AccessGraph::new(n, n, edges),
+        park_m2,
+        PARK_TAU_MS,
+        PARK_CUTOFF_MS,
+    )
+}
+
+/// Raw civic floor area within a walk of each node (see [`SERVICE_TAU_MS`]).
+pub fn services_on_foot(network: &Graph, costs: &TripCosts, floor_m2: &[f32]) -> Vec<f32> {
+    let n = network.node_count();
+    let edges = weighted(
+        AccessGraph::street_edges(network, Profile::Walk),
+        costs.walk_weight,
+    );
+    reach(
+        &AccessGraph::new(n, n, edges),
+        floor_m2,
+        SERVICE_TAU_MS,
+        SERVICE_CUTOFF_MS,
     )
 }
 

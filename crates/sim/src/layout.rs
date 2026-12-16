@@ -35,7 +35,7 @@
 //!   `landform` is one of `Flat`, `Hills`, `RiverValley`, `Lakes`,
 //!   `Highlands`, `Coast`; `seed` defaults to the city's seed, and
 //!   `origin` / `size_m` / `cell_m` to the viewer's map (land from -1,000 m
-//!   to 7,000 m round the 6 km square it shows, on a 25 m grid).
+//!   to 6,000 m round the 5 km square it shows, on a 25 m grid).
 //! - `nodes` and `streets`: the street map exactly, as exported from a
 //!   city. Nodes are `[x, y]` in metres (x east, y north); a street is
 //!   `[node, node, kind]`, kind one of `Local`, `Avenue`, `Expressway`,
@@ -68,10 +68,13 @@ pub const FORMAT: &str = "live-city-layout";
 /// Version of the layout format this build writes and reads.
 pub const LAYOUT_VERSION: u32 = 1;
 
-/// The viewer's map: the 6 km square it shows, with land running on
-/// 1 km beyond it on every side, on a 25 m grid.
-pub const MAP_ORIGIN_M: f32 = -1_000.0;
-pub const MAP_SIZE_M: f32 = 8_000.0;
+/// The viewer's map: the 5 km square it shows (`MAP_SIDE_M`), with land
+/// running on 1 km beyond it on every side (`MAP_MARGIN_M`), on a 25 m
+/// grid. Generated land covers `MAP_SIZE_M` square from `MAP_ORIGIN_M`.
+pub const MAP_SIDE_M: f32 = 5_000.0;
+pub const MAP_MARGIN_M: f32 = 1_000.0;
+pub const MAP_ORIGIN_M: f32 = -MAP_MARGIN_M;
+pub const MAP_SIZE_M: f32 = MAP_SIDE_M + 2.0 * MAP_MARGIN_M;
 pub const MAP_CELL_M: f32 = 25.0;
 /// Export jobs a layout's town grows around unless it says otherwise.
 pub const BASE_JOBS: u32 = 3_000;

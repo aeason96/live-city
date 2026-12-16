@@ -29,6 +29,14 @@ export type ToWorker =
   | { type: "linePath"; vehicle: number; stops: number[]; key: string }
   /** The lot inspector's report on the lot under (x, y), in metres. */
   | { type: "inspectLot"; x: number; y: number }
+  /** Makes the lot under (x, y) a park (`on`), or gives a park back to developers. */
+  | { type: "park"; x: number; y: number; on: boolean }
+  /**
+   * Puts the city's `kind` (2 school, 3 library, 4 clinic) on the lot
+   * under (x, y); if that lot already holds one, gives it back to
+   * developers instead.
+   */
+  | { type: "public"; x: number; y: number; kind: number }
   | { type: "grow"; days: number }
   | { type: "traffic" }
   /** Grow one day, then plan and drive its traffic. */
@@ -99,7 +107,8 @@ export interface Budget {
 export type PerUse = { housing: number; retail: number; office: number; workshop: number; civic: number };
 
 /** A building on a lot, as the lot inspector reports it. */
-export type LotBuilding = { floors: number; footprint_m2: number; floor_m2: PerUse; parking: number };
+/** `home_m2` is the size of each home in a building of large homes, else 0. */
+export type LotBuilding = { floors: number; footprint_m2: number; floor_m2: PerUse; parking: number; home_m2: number };
 
 /** A project a developer could build: whole-project value and cost. */
 export type LotProposal = LotBuilding & { detached: boolean; value: number; cost: number; margin: number };
@@ -107,7 +116,7 @@ export type LotProposal = LotBuilding & { detached: boolean; value: number; cost
 /** What a developer sees on a lot today: `Sim.lot_report`. */
 export type LotReport = {
   lot: number;
-  verdict: "stays" | "would_replace" | "would_build" | "too_thin" | "holds_out" | "nothing_fits";
+  verdict: "stays" | "would_replace" | "would_build" | "too_thin" | "holds_out" | "nothing_fits" | "public";
   area_m2: number;
   /** Yearly rent per m², after scarcity. */
   rent: PerUse;
@@ -116,6 +125,12 @@ export type LotReport = {
   site_cost_share: number;
   pioneer: boolean;
   rent_rise_needed: number;
+  /** What parks within a short walk add to the yearly rent of a m² of home, before scarcity. */
+  park_rent: number;
+  /** What schools, libraries and clinics within a walk add, likewise. */
+  service_rent: number;
+  /** What the city keeps on the lot, if anything. */
+  public: "park" | "school" | "library" | "clinic" | null;
   proposal: LotProposal | null;
   standing: (LotBuilding & { built_day: number }) | null;
 };
@@ -152,8 +167,10 @@ export type FromWorker =
       day: number;
       households: number;
       people: number;
-      /** 13 floats per building, see crates/wasm. */
+      /** 15 floats per building, see crates/wasm. */
       buildings: Float32Array;
+      /** 8 floats per park: its lot's corners, see `Sim.parks`. */
+      parks: Float32Array;
       budget: Budget;
       /** Present after a traffic day. */
       traffic?: { stats: TrafficStats; volume: Uint32Array };
@@ -161,6 +178,11 @@ export type FromWorker =
       ms: number;
     }
   | { type: "policies"; values: Record<string, number> }
+  /**
+   * After a park edit: the buildings and parks now, and whether anything
+   * changed. Today's traffic carries on as it was.
+   */
+  | { type: "land"; buildings: Float32Array; parks: Float32Array; ok: boolean; budget: Budget }
   /** The lot inspector's answer: the lot's corners (metres) and report, or none under that point. */
   | { type: "lot"; outline: number[]; report: LotReport | null }
   | {

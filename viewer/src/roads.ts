@@ -472,6 +472,15 @@ export function treeClearanceM(): number {
 }
 
 function streetTrees(spots: [number, number, number][], lift: (x: number, z: number) => number): THREE.InstancedMesh {
+  return treeMesh(spots.map(([x, z, t]) => [x, z, t, lift(x, z), 1]));
+}
+
+/**
+ * Instanced trees, each `[x, z, t, y, size]` in scene metres: standing on
+ * the ground at height `y`, varied by `t` in [0, 1), and scaled by `size`
+ * (1 for a street tree).
+ */
+export function treeMesh(spots: [number, number, number, number, number][]): THREE.InstancedMesh {
   const b = new MeshBuilder();
   const trunk = new THREE.Color(0x6b5340);
   b.walls(-0.2, -0.2, 0.2, 0.2, 0, TREE_CROWN_BASE_M + 1, trunk);
@@ -493,11 +502,11 @@ function streetTrees(spots: [number, number, number][], lift: (x: number, z: num
   const q = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);
   const c = new THREE.Color();
-  spots.forEach(([x, z, t], i) => {
-    const across = TREE_SPREAD[0] + (TREE_SPREAD[1] - TREE_SPREAD[0]) * t;
-    const tall = TREE_HEIGHT[0] + (TREE_HEIGHT[1] - TREE_HEIGHT[0]) * t;
+  spots.forEach(([x, z, t, y, size], i) => {
+    const across = (TREE_SPREAD[0] + (TREE_SPREAD[1] - TREE_SPREAD[0]) * t) * size;
+    const tall = (TREE_HEIGHT[0] + (TREE_HEIGHT[1] - TREE_HEIGHT[0]) * t) * size;
     q.setFromAxisAngle(up, t * Math.PI);
-    m.compose(new THREE.Vector3(x, lift(x, z), z), q, new THREE.Vector3(across, tall, across));
+    m.compose(new THREE.Vector3(x, y, z), q, new THREE.Vector3(across, tall, across));
     mesh.setMatrixAt(i, m);
     mesh.setColorAt(i, c.setHSL(0.24 + 0.08 * t, 0.45, 0.32 + 0.08 * t));
   });

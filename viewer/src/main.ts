@@ -10,6 +10,11 @@ import "@fontsource/archivo-black/400.css";
 import type { FromWorker, ToWorker } from "./protocol";
 import { ago, deleteSave, fileName, isAutosave, listSaves, newSaveId, putSave, readSave } from "./saves";
 import type { SaveEntry, SaveSummary } from "./saves";
+import { canShareFiles, fromBase64, parseReport, recentLog, REPORT_VERSION, remember, reportFiles, toBase64 } from "./report";
+import type { Report, ViewState } from "./report";
+
+/** The commit the viewer was built from (vite.config.ts), for bug reports. */
+declare const __COMMIT__: string;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const view = new CityScene($<HTMLCanvasElement>("view"));
@@ -116,6 +121,7 @@ function handle(m: FromWorker) {
       setBusy(false);
       return;
     }
+    remember("error", m.message);
     status.textContent = `Error: ${m.message}`;
     playing = false;
     waitingDay = false;
@@ -146,6 +152,9 @@ function handle(m: FromWorker) {
       // An opened city may lie anywhere on its land: look at it.
       frameOpened = false;
       view.lookAtStreets(m.positions, m.streets);
+      // A bug report being opened: back to where its camera was.
+      if (reportView) view.setCamera(reportView.camera.position, reportView.camera.target);
+      reportView = undefined;
     }
     if (m.edit && pending) {
       // Edited in the evening with tomorrow already worked out: the
@@ -188,6 +197,26 @@ function handle(m: FromWorker) {
     showPolicies(m.values);
     return;
   }
+  if (m.type === "land") {
+    // A park laid out or cleared.
+    editor.setParks(m.parks, m.ok);
+    if (pending) {
+      // Tomorrow was already worked out without this park: work it out
+      // again with it, as after a street edit.
+      pending = undefined;
+      view.setParks(m.parks);
+      setBusy(false);
+      ahead = true;
+      send({ type: "traffic" });
+      return;
+    }
+    view.setParks(m.parks);
+    if (m.ok) view.setBuildings(m.buildings, buildingsToday);
+    setBudget(m.budget);
+    setBusy(false);
+    if (m.ok) autosaveSoon(AUTOSAVE_AFTER_EDIT_MS);
+    return;
+  }
   if (m.type === "lot") {
     editor.showLot(m.outline);
     showLot($("lot-body"), m.report);
@@ -211,6 +240,14 @@ function handle(m: FromWorker) {
   applyState(m);
 }
 
+/** The day whose construction sites go up as the clock runs, as last given to `view.setBuildings`. */
+let buildingsToday = -1;
+
+function setBudget(b: { balance: number }) {
+  const bal = b.balance;
+  setStat("budget", `${bal < 0 ? "−" : "+"}${fmt.format(Math.abs(bal))}`, bal < 0 ? "down" : bal > 0 ? "up" : undefined);
+}
+
 function applyState(m: State) {
   setStat("day", String(m.day));
   setStat("households", fmt.format(m.households));
@@ -218,11 +255,13 @@ function applyState(m: State) {
   showClock();
   setStat("people", fmt.format(m.people));
   setStat("buildings", fmt.format(m.buildings.length / BUILDING_STRIDE));
-  const bal = m.budget.balance;
-  setStat("budget", `${bal < 0 ? "−" : "+"}${fmt.format(Math.abs(bal))}`, bal < 0 ? "down" : bal > 0 ? "up" : undefined);
+  setBudget(m.budget);
   // On a running day, today's new buildings go up as the clock runs.
   // Those put up overnight carry yesterday's day number.
-  view.setBuildings(m.buildings, m.traffic ? m.day - 1 : -1);
+  buildingsToday = m.traffic ? m.day - 1 : -1;
+  view.setBuildings(m.buildings, buildingsToday);
+  view.setParks(m.parks);
+  editor.setParks(m.parks);
   if (m.traffic) {
     volume = m.traffic.volume;
     const s = m.traffic.stats;
@@ -386,7 +425,8 @@ play.onclick = () => setPlaying(!playing);
 window.addEventListener("keydown", (e) => {
   const t = e.target;
   if (e.key !== " " || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (t instanceof HTMLButtonElement || t instanceof HTMLInputElement || t instanceof HTMLSelectElement) return;
+  if (t instanceof HTMLButtonElement || t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement) return;
+  if (!$("report").hidden) return;
   if (!$("start").hidden || !$("loading").hidden) return;
   e.preventDefault();
   setPlaying(!playing);
@@ -440,6 +480,7 @@ let statusTimer = 0;
 new MutationObserver(() => {
   const text = status.textContent ?? "";
   if (!text) return;
+  remember("status", text);
   $("status-copy").textContent = text;
   status.classList.remove("quiet");
   clearTimeout(statusTimer);
@@ -892,6 +933,10 @@ function requestSave(key: string) {
 
 /** A save came back from the worker: keep it or hand it over. */
 async function stored(key: string, summary: SaveSummary, bytes: Uint8Array) {
+  if (key === "report") {
+    void reportSaved(summary, bytes);
+    return;
+  }
   if (key === "download") {
     download(bytes, summary);
     status.textContent = `Downloaded “${summary.name}”. Open it here or on another device with Open file.`;
@@ -1103,6 +1148,167 @@ void showSaves();
 // The "ago" times in the lists stay current.
 setInterval(() => void showSaves(), 60_000);
 
+// ---------- Report an issue ----------
+// One file with everything needed to see what the player saw (report.ts):
+// taken the moment the dialog opens, with the clock paused, so the save,
+// the picture and the view all agree. The note is added on sending.
+
+/** The report under way, without its note; its save is still on the way while undefined. */
+let draft: Omit<Report, "note" | "save" | "city"> | undefined;
+let draftSave: { city: SaveSummary; save: string } | undefined;
+let resumeAfterReport = false;
+const reportState = $("report-state");
+const shareReport = $<HTMLButtonElement>("report-share");
+const downloadReport = $<HTMLButtonElement>("report-download");
+
+function viewState(): ViewState {
+  const panels = (["hud", "side", "lot"] as const).filter((p) => document.body.classList.contains(`open-${p}`));
+  return {
+    camera: view.cameraState(),
+    clock: Math.floor(clock),
+    day: today.day,
+    playing,
+    speed: speed.value,
+    tool: editor.toolState(),
+    layers: { traffic: layers.traffic, lines: layers.lines },
+    panels,
+    traffic: haveDay,
+    savedAhead: ahead || pending !== undefined,
+    status: status.textContent ?? "",
+  };
+}
+
+function openReport() {
+  if (!$("report").hidden) return;
+  resumeAfterReport = playing;
+  if (playing) setPlaying(false);
+  cityName = saveName.value.trim() || cityName;
+  const shot = view.snapshot();
+  draft = {
+    liveCityReport: REPORT_VERSION,
+    createdAt: new Date().toISOString(),
+    build: { commit: typeof __COMMIT__ === "string" ? __COMMIT__ : "dev" },
+    device: {
+      userAgent: navigator.userAgent,
+      viewport: [window.innerWidth, window.innerHeight],
+      pixelRatio: window.devicePixelRatio,
+      touch: matchMedia("(pointer: coarse)").matches,
+    },
+    view: viewState(),
+    log: recentLog(),
+    screenshot: shot,
+  };
+  draftSave = undefined;
+  $<HTMLImageElement>("report-shot").src = shot;
+  shareReport.hidden = !canShareFiles();
+  shareReport.disabled = downloadReport.disabled = true;
+  reportState.textContent = "Packing the city…";
+  $("report").hidden = false;
+  document.body.classList.add("report-open");
+  requestSave("report");
+  // On a phone the keyboard would cover the picture: focus only with a mouse.
+  if (!small.matches) $("report-note").focus();
+}
+
+async function reportSaved(city: SaveSummary, bytes: Uint8Array) {
+  if (!draft) return;
+  const save = await toBase64(bytes);
+  if (!draft) return;
+  draftSave = { city, save };
+  shareReport.disabled = downloadReport.disabled = false;
+  const mb = (save.length + draft.screenshot.length) / 1e6;
+  reportState.textContent = `Ready: day ${city.day}, ${fmt.format(city.people)} people, ${mb.toFixed(1)} MB.`;
+}
+
+function closeReport() {
+  $("report").hidden = true;
+  document.body.classList.remove("report-open");
+  draft = draftSave = undefined;
+  $<HTMLTextAreaElement>("report-note").value = "";
+  if (resumeAfterReport) setPlaying(true);
+  resumeAfterReport = false;
+}
+
+function finishedReport(): Report | undefined {
+  if (!draft || !draftSave) return undefined;
+  const note = $<HTMLTextAreaElement>("report-note").value.trim();
+  // Readable fields first, the big picture and save last.
+  const d = draft;
+  return {
+    liveCityReport: d.liveCityReport,
+    createdAt: d.createdAt,
+    note,
+    build: d.build,
+    device: d.device,
+    city: draftSave.city,
+    view: d.view,
+    log: d.log,
+    screenshot: d.screenshot,
+    save: draftSave.save,
+  };
+}
+
+$("open-report").onclick = openReport;
+$("report-cancel").onclick = closeReport;
+downloadReport.onclick = () => {
+  const r = finishedReport();
+  if (!r) return;
+  // The picture comes along in the report itself; one file is enough here.
+  const [file] = reportFiles(r);
+  downloadBlob(file, file.name);
+  closeReport();
+  status.textContent = `Downloaded “${file.name}”. Attach it in your chat with Claude.`;
+};
+shareReport.onclick = () => {
+  const r = finishedReport();
+  if (!r) return;
+  // Built and handed over at once: the share sheet only opens straight
+  // after a tap. The picture goes along on its own too, to show in a chat.
+  const files = reportFiles(r);
+  const both = navigator.canShare?.({ files }) ? files : files.slice(0, 1);
+  navigator
+    .share({ files: both, title: both[0].name, text: r.note || undefined })
+    .then(() => {
+      closeReport();
+      status.textContent = "Report shared.";
+    })
+    .catch((err: unknown) => {
+      if ((err as Error)?.name === "AbortError") return;
+      reportState.textContent = `Could not share (${String(err)}). Download it instead.`;
+    });
+};
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if ($("report").hidden || e.key !== "Escape") return;
+    e.stopImmediatePropagation();
+    closeReport();
+  },
+  true,
+);
+
+/** A bug report being opened: its view is restored once the city is in. */
+let reportView: ViewState | undefined;
+
+/**
+ * Opens a report (its JSON text) as the player saw it: the city from its
+ * save, the camera, layers and time of day. For `open-report.mjs`.
+ */
+async function openReportFile(text: string) {
+  const r = parseReport(text);
+  reportView = r.view;
+  layers.traffic = r.view.layers.traffic;
+  layers.lines = r.view.layers.lines;
+  applyLayers();
+  showOverlay("start", false);
+  openBytes(await fromBase64(r.save));
+}
+
+/** What the viewer is doing, for scripts that wait for it (open-report.mjs). */
+function progress() {
+  return { busy, loading: loadingFile, edits: edits.length, day: today.day, haveDay, waitingDay, moversPending, clock };
+}
+
 // ---------- Showcase cities ----------
 // Cities laid out to show what the simulation grows, opened already grown
 // from save files the site builds (crates/sim/src/showcase.rs). Without
@@ -1189,4 +1395,8 @@ if (demoParam === null && params.get("blank") === null) openStart();
     requestMovers();
   },
   view,
+  /** Opens a bug report file's text as the player saw it. */
+  openReport: (text: string) => openReportFile(text),
+  /** What the viewer is doing, for scripts that wait before a screenshot. */
+  progress,
 };
