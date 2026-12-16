@@ -241,6 +241,10 @@ export interface Lot {
   homes: number;
   /** Houses side by side, for a row. */
   row: number;
+  /** How well off the neighbourhood is, 0 (poorest) to 1 (richest). */
+  wealth: number;
+  /** On a lane no van can reach: an alley. */
+  lane: boolean;
 }
 
 /** Detail picker for a building: a stable number in [0, 1) per `n`. */
