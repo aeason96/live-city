@@ -1451,10 +1451,11 @@ mod tests {
         let b = sim.buildings();
         assert!(!b.is_empty() && b.len().is_multiple_of(BUILDING_STRIDE));
         for r in b.chunks(BUILDING_STRIDE) {
-            // On a lot along a street: about 14 m wide, up to 28 m deep.
+            // On a lot along a street: about 14 m wide, up to 48 m deep
+            // (28 m but in a big block).
             let frontage = (r[2] - r[0]).hypot(r[3] - r[1]);
             assert!(
-                (6.0..=25.0).contains(&frontage) && (8.0..=28.0).contains(&r[4]),
+                (6.0..=25.0).contains(&frontage) && (8.0..=48.0).contains(&r[4]),
                 "{r:?}"
             );
             assert!(r[5] <= frontage * r[4] * 1.001);
@@ -1988,7 +1989,10 @@ mod tests {
             replayed.starts_with(&sim.today_json()[..sim.today_json().find("\"trips\"").unwrap()])
         );
         assert!(!cars(&mut loaded, t, 1.0).is_empty());
-        assert!(!people(&mut loaded, t, 1.0).is_empty());
+        // A small town: at any one moment nobody may be out on foot, but
+        // someone is over the morning.
+        assert!((14..=20)
+            .any(|half_hour| { !people(&mut loaded, half_hour as f64 * 1.8e6, 1.0).is_empty() }));
         assert_eq!(loaded.transit_at(t), sim.transit_at(t));
         // And tomorrow is the same day in both.
         assert_eq!(loaded.live_day(), sim.live_day());

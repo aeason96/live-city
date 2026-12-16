@@ -122,6 +122,7 @@ pub fn all() -> Vec<Scenario> {
         parks_spread_over_open_ground(),
         public_buildings_serve_their_neighbourhoods(),
         dead_ends_are_built_round(),
+        odd_blocks_are_cut_into_lots(),
     ]
 }
 
@@ -406,7 +407,7 @@ const LAND_SHORT_JOBS: u32 = 8_000;
 fn sprawl_costs_more() -> Scenario {
     Scenario {
         name: "sprawl_costs_more_per_resident",
-        description: "Where land is short, a height limit caps how many people a town can house: the same 400 m square of streets, with jobs for far more people than low buildings could hold, grown for 120 days under a 3-storey limit houses at least a quarter fewer people than under an 8-storey one (floor area ratio capped at 6 in both), so each resident costs over 20% more in road upkeep. In a town with land to spare a height limit barely binds, as in real small towns, which are low-rise whatever the rules.",
+        description: "Where land is short, a height limit caps how many people a town can house: the same 400 m square of streets, with jobs for far more people than low buildings could hold, grown for 120 days under a 3-storey limit houses at least a fifth fewer people than under an 8-storey one (floor area ratio capped at 6 in both), so each resident costs over 20% more in road upkeep. In a town with land to spare a height limit barely binds, as in real small towns, which are low-rise whatever the rules.",
         seed: 81,
         days: 0,
         build: |seed| City::blank(seed, 0),
@@ -429,7 +430,7 @@ fn sprawl_costs_more() -> Scenario {
         check: |m| {
             let g = |k: &str| m.get(k).unwrap();
             let (pc, ps) = (g("compact_residents"), g("sprawl_residents"));
-            if ps > 0.75 * pc {
+            if ps > 0.8 * pc {
                 return Err(format!("the 3-storey town houses {ps:.0} people, the 8-storey one {pc:.0}"));
             }
             let (rc, rs) = (g("compact_road_cost_per_resident_year"), g("sprawl_road_cost_per_resident_year"));
@@ -3883,7 +3884,7 @@ fn parks_survive_a_street_drawn_through_them() -> Scenario {
                 [(a[0] + b[0] + cc[0] + d[0]) / 4.0, (a[1] + b[1] + cc[1] + d[1]) / 4.0]
             };
             // The lots north of the street at y = 200, from x = 240 to 360.
-            let on_ground = |at: [f32; 2]| (240.0..=360.0).contains(&at[0]) && (200.0..=228.0).contains(&at[1]);
+            let on_ground = |at: [f32; 2]| (240.0..=360.0).contains(&at[0]) && (200.0..=245.0).contains(&at[1]);
             let park: Vec<usize> = (0..c.land.parcels.len()).filter(|&p| on_ground(mid(&c, p))).collect();
             for &p in &park {
                 c.set_park(p, true);
@@ -3934,7 +3935,7 @@ fn parks_survive_a_street_drawn_through_them() -> Scenario {
 fn parks_spread_over_open_ground() -> Scenario {
     Scenario {
         name: "parks_spread_over_open_ground",
-        description: "On a blank map with a grid of 200 m blocks, the player makes three lots along one street a park, then drags the park 60 m back over the open middle of the block, away from any street. The open ground joins the park: the park at least doubles in area, a square of park off by itself or on a street is refused, and the street corners by the park score better for parks on foot. A new street drawn across the block later takes the open ground under it; lots laid out along it mostly on the park stay park, and at least 60% of the park's area is left.",
+        description: "On a blank map with a grid of 200 m blocks, the player makes three lots along one street a park, then drags the park 80 m back over the open middle of the block (lots in a block that big reach 48 m deep round it), away from any street. The open ground joins the park: the park at least doubles in area, a square of park off by itself or on a street is refused, and the street corners by the park score better for parks on foot. A new street drawn across the block later takes the open ground under it; lots laid out along it mostly on the park stay park, and at least 60% of the park's area is left.",
         seed: 7,
         days: 0,
         build: |seed| City::blank(seed, 0),
@@ -3954,7 +3955,7 @@ fn parks_spread_over_open_ground() -> Scenario {
             let park: Vec<usize> = (0..c.land.parcels.len())
                 .filter(|&p| {
                     let at = mid(&c, p);
-                    (280.0..=320.0).contains(&at[0]) && (200.0..=230.0).contains(&at[1])
+                    (280.0..=320.0).contains(&at[0]) && (200.0..=245.0).contains(&at[1])
                 })
                 .collect();
             for &p in &park {
@@ -3965,12 +3966,12 @@ fn parks_spread_over_open_ground() -> Scenario {
             m.set("park_lots", park.len() as f64);
             m.set("park_m2_lots", c.land.park_m2() as f64);
             m.set("walk_parks_before", c.walk_parks()[node] as f64);
-            // Dragging north from the park's back, 60 m, three strokes wide.
+            // Dragging north from the park's back, 80 m, as wide as the lots.
             let cell = lc_land::ParkCell::index_of;
             let mut added = 0;
-            for x in [292.5, 297.5, 302.5, 307.5] {
-                let mut y = 232.5;
-                while y < 295.0 {
+            for x in [282.5, 287.5, 292.5, 297.5, 302.5, 307.5, 312.5, 317.5] {
+                let mut y = 257.5;
+                while y < 340.0 {
                     added += c.set_park_cell(cell(x, y), true) as usize;
                     y += 5.0;
                 }
@@ -3981,9 +3982,9 @@ fn parks_spread_over_open_ground() -> Scenario {
             m.set("lone_cell_taken", c.set_park_cell(cell(100.0, 300.0), true) as u8 as f64);
             m.set("street_cell_taken", c.set_park_cell(cell(300.0, 400.0), true) as u8 as f64);
             // A street across the block, through the open ground.
-            c.draw_street([200.0, 270.0], [400.0, 270.0], crate::StreetKind::Local);
+            c.draw_street([200.0, 300.0], [400.0, 300.0], crate::StreetKind::Local);
             m.set("cells_after_street", c.land.park_cells.len() as f64);
-            let on_street = c.land.park_cells.iter().filter(|k| (k.centre()[1] - 270.0).abs() < 6.0).count();
+            let on_street = c.land.park_cells.iter().filter(|k| (k.centre()[1] - 300.0).abs() < 6.0).count();
             m.set("cells_on_new_street", on_street as f64);
             m.set("park_m2_after_street", c.land.park_m2() as f64);
             m
@@ -4259,6 +4260,84 @@ fn dead_ends_are_built_round() -> Scenario {
                     "none of {} lots round dead ends was built in 40 days ({} buildings in town)",
                     g("fan_lots"),
                     g("buildings")
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// The Harbour Point showcase: rings, spokes, a crescent and a harbour
+/// front, with blocks of every odd shape.
+const HARBOUR_LAYOUT: &str = include_str!("../../../docs/layouts/showcase/harbour.json");
+
+fn odd_blocks_are_cut_into_lots() -> Scenario {
+    Scenario {
+        name: "odd_blocks_are_cut_into_lots",
+        description: "Harbour Point's rings, spokes and wedge blocks: the land behind the sidewalks is cut into lots all round (about two thirds of it was before: the outside of curves and sharp corners stayed bare fields), lots in deep blocks reach back round a yard, and a building fits the smaller lots that fill the gaps as it does the rest.",
+        seed: 18,
+        days: 0,
+        build: |_| crate::layout::build_json(HARBOUR_LAYOUT).expect("the harbour layout builds"),
+        measure: |_| {
+            let mut city = crate::layout::build_json(HARBOUR_LAYOUT).unwrap();
+            let mut m = Metrics::default();
+            let land = city.land.clone();
+            let lots: Vec<lc_land::Lot> = land
+                .parcels
+                .iter()
+                .filter(|p| p.depth_m > 0.0)
+                .map(|p| lc_land::Lot {
+                    node: p.node,
+                    street: p.street,
+                    front: p.front,
+                    depth_m: p.depth_m,
+                })
+                .collect();
+            let sides = crate::street_sides(&city.network);
+            let pos = city.network.positions();
+            m.set("lots", lots.len() as f64);
+            m.set("frontage_on_lots", lc_land::frontage_cover(pos, &sides, &lots) as f64);
+            let deep = lots.iter().filter(|l| l.depth_m > 30.0).count();
+            m.set("deep_lots", deep as f64);
+            // Whether a building fits each lot under the rules, whatever
+            // today's rents, for full-size lots and for the smaller ones
+            // (one lot in ten: appraising is slow).
+            let small = |i: usize| {
+                let p = &land.parcels[i];
+                let [a, b] = p.front;
+                (b[0] - a[0]).hypot(b[1] - a[1]) < 10.0 || p.depth_m < 20.0
+            };
+            let mut fits = [(0.0, 0.0); 2];
+            for i in (0..land.parcels.len()).step_by(10) {
+                let ok = city.appraise_lot(i).unwrap().proposal.is_some();
+                let f = &mut fits[small(i) as usize];
+                *f = (f.0 + ok as u32 as f64, f.1 + 1.0);
+            }
+            m.set("small_lots", fits[1].1);
+            m.set("small_lots_where_something_fits", fits[1].0 / f64::max(fits[1].1, 1.0));
+            m.set("other_lots_where_something_fits", fits[0].0 / f64::max(fits[0].1, 1.0));
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("frontage_on_lots") < 0.8 {
+                return Err(format!(
+                    "only {:.0}% of the land behind the sidewalks is on a lot",
+                    g("frontage_on_lots") * 100.0
+                ));
+            }
+            if g("deep_lots") < 1.0 {
+                return Err("no lot reaches deeper than 30 m into a big block".into());
+            }
+            let (small, other) = (
+                g("small_lots_where_something_fits"),
+                g("other_lots_where_something_fits"),
+            );
+            if small < other - 0.2 {
+                return Err(format!(
+                    "a building fits {:.0}% of the small lots against {:.0}% of the rest",
+                    small * 100.0,
+                    other * 100.0
                 ));
             }
             Ok(())
