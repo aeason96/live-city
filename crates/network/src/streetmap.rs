@@ -282,6 +282,32 @@ impl StreetMap {
         closed: bool,
         kind: StreetKind,
     ) -> Vec<NodeId> {
+        let path = self.path_unplanarized(points, closed, kind);
+        self.planarize();
+        path
+    }
+
+    /// Draws many roads at once, each a polyline as in
+    /// [`StreetMap::draw_path`] (points, closed, kind), in order, and
+    /// returns the nodes along each. The same map as drawing them one by
+    /// one, but the float safety net runs once at the end rather than
+    /// after every road, so laying out a whole town stays fast.
+    pub fn draw_paths(&mut self, roads: &[(Vec<[f32; 2]>, bool, StreetKind)]) -> Vec<Vec<NodeId>> {
+        let paths = roads
+            .iter()
+            .map(|(points, closed, kind)| self.path_unplanarized(points, *closed, *kind))
+            .collect();
+        self.planarize();
+        paths
+    }
+
+    /// [`StreetMap::draw_path`] without the final planarize.
+    fn path_unplanarized(
+        &mut self,
+        points: &[[f32; 2]],
+        closed: bool,
+        kind: StreetKind,
+    ) -> Vec<NodeId> {
         let n = points.len();
         if n < 2 || (closed && n < 4) {
             return Vec::new();
@@ -312,7 +338,6 @@ impl StreetMap {
             let piece = self.draw_between(w[0], w[1], kind);
             path.extend_from_slice(&piece[1..]);
         }
-        self.planarize();
         path
     }
 
@@ -668,6 +693,69 @@ mod tests {
             far,
             "joins the far end of the street"
         );
+    }
+
+    /// Oracle test: drawing many roads in one batch gives the same network
+    /// as drawing them one by one: the same total length and a map that
+    /// is still planar.
+    #[test]
+    fn a_batch_draws_like_one_road_at_a_time() {
+        use crate::curve::Shape;
+        for seed in 0..20 {
+            let mut rng = Rng::new(seed);
+            let mut pt = || [rng.below(800) as f32, rng.below(800) as f32];
+            let roads: Vec<(Vec<[f32; 2]>, bool, StreetKind)> = (0..16)
+                .map(|k| {
+                    let shape = match k % 4 {
+                        0 => Shape::Straight {
+                            from: pt(),
+                            to: pt(),
+                        },
+                        1 => Shape::Freeform(vec![pt(), pt(), pt()]),
+                        2 => Shape::Bend {
+                            from: pt(),
+                            control: pt(),
+                            to: pt(),
+                        },
+                        _ => Shape::Circle {
+                            centre: pt(),
+                            radius: 30.0 + (k * 7) as f32,
+                        },
+                    };
+                    (shape.vertices(), shape.is_closed(), L)
+                })
+                .collect();
+            let mut one = StreetMap::new();
+            for (pts, closed, kind) in &roads {
+                one.draw_path(pts, *closed, *kind);
+            }
+            let mut batch = StreetMap::new();
+            let paths = batch.draw_paths(&roads);
+            assert_eq!(paths.len(), roads.len());
+            let total = |m: &StreetMap| m.streets.iter().map(|s| m.length(s) as f64).sum::<f64>();
+            let (a, b) = (total(&one), total(&batch));
+            assert!(
+                (a - b).abs() < 1e-3 * a,
+                "seed {seed}: {a} m one by one, {b} m in a batch"
+            );
+            for (i, s) in batch.streets.iter().enumerate() {
+                for t in &batch.streets[i + 1..] {
+                    if ![s.a, s.b].iter().any(|n| [t.a, t.b].contains(n)) {
+                        if let Some((u, v)) = crossing(
+                            batch.pos(s.a),
+                            batch.pos(s.b),
+                            batch.pos(t.a),
+                            batch.pos(t.b),
+                        ) {
+                            assert!(
+                                u.min(1.0 - u) < 1e-2 || v.min(1.0 - v) < 1e-2,
+                                "seed {seed}: streets cross without a junction"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Property test: random curves and circles keep the map planar, with

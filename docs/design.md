@@ -57,11 +57,19 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
 - Slopes change travel: walking follows Tobler's hiking function and each
   1% of climb adds about 15% to cycling time; driving is unaffected.
 - Bridge approaches climb on embankments no steeper than 6%.
-- The viewer's demo town is generated on the chosen land (`lc_sim::demo`):
-  a street grid at a seeded angle around the flattest dry spot, streets
-  only where the grade is at most 12%, avenues bridging water up to 300 m,
-  one connected piece, trams and buses on the avenues. The classic flat
-  grid town stays for tests and benchmarks.
+- The viewer's demo town is generated on the chosen land (`lc_sim::demo`),
+  laid out like a town that grew rather than one grid: around the flattest
+  dry spot, an old town (a market square, crooked lanes, a lane halfway
+  out, alleys between) inside a ring boulevard; 5 to 7 radial boulevards
+  out to the edge, crossing an outer ring avenue at roundabouts (no
+  signals); between the boulevards, districts each with their own layout
+  (a grid lined up with a boulevard or the centre, arcs round the centre,
+  gently curving suburban streets, an alley down every block, or on a
+  hillside streets along the contours); and a car-free promenade along
+  any shore in town. Streets only where the grade is at most 12%, avenues
+  bridging water up to 300 m, one connected piece, trams out along the
+  boulevards and round the old town, buses round the outer ring and
+  across town. The classic flat grid town stays for tests and benchmarks.
 - No lot is laid out on water or on ground steeper than 30%. Developers pay
   1% more construction cost per 1% of grade under the lot.
 

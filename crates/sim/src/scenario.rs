@@ -97,6 +97,7 @@ pub fn all() -> Vec<Scenario> {
         hills_cut_cycling(),
         builders_prefer_flat_ground(),
         demo_towns_grow_on_any_land(),
+        demo_town_plans_grow_from_an_old_town(),
         curved_streets_work_like_straight_ones(),
         signals_hold_traffic_and_walkers(),
         bus_lines_follow_the_streets(),
@@ -984,6 +985,125 @@ fn demo_towns_grow_on_any_land() -> Scenario {
                 // lines carry few riders yet: some, not none.
                 if g("lines") < 2.0 || g("transit_share") <= 0.0 {
                     return Err(format!("the {label} town's trams and buses carry almost nobody"));
+                }
+            }
+            Ok(())
+        },
+    }
+}
+
+fn demo_town_plans_grow_from_an_old_town() -> Scenario {
+    Scenario {
+        name: "demo_town_plans_grow_from_an_old_town",
+        description: "A generated demo town is laid out like a real town that grew, not one grid: on flat land, a river valley and a coast, no single street direction carries more than 40% of the street length (all of it did on the old grid), it has roundabouts without signals, alleys in the old town and, by water, a car-free promenade. After 25 days the old town at the centre, where every boulevard meets, is built up more densely (floor area over lot area) than the suburbs beyond the outer ring.",
+        seed: 71,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use crate::StreetKind;
+            use lc_network::terrain::Landform;
+            let mut m = Metrics::default();
+            for (k, form) in [Landform::Flat, Landform::RiverValley, Landform::Coast].into_iter().enumerate() {
+                let label = format!("{form:?}").to_lowercase();
+                let seed = city.seed + k as u64;
+                let mut c = crate::demo::demo_town(seed, form, 6_000.0, 1_000.0);
+                let t = c.terrain.clone().unwrap();
+                let plan = crate::demo::Plan::new(seed, &t, 6_000.0);
+                let map = c.street_map.clone().unwrap();
+                // Street length by direction, in 10-degree bins (a grid's
+                // two directions share a bin).
+                let mut bins = [0.0f64; 9];
+                let (mut total, mut alleys, mut promenade) = (0.0f64, 0.0f64, 0.0f64);
+                for s in &map.streets {
+                    let (p, q) = (map.nodes[s.a as usize], map.nodes[s.b as usize]);
+                    let len = map.length(s) as f64;
+                    let bearing = (q[1] - p[1]).atan2(q[0] - p[0]).to_degrees().rem_euclid(90.0);
+                    bins[((bearing / 10.0) as usize).min(8)] += len;
+                    total += len;
+                    if s.kind == StreetKind::Alley {
+                        alleys += len;
+                    }
+                    let mid = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
+                    let by_water = (0..8).any(|j| {
+                        let a = j as f32 * std::f32::consts::FRAC_PI_4;
+                        t.is_water([mid[0] + 50.0 * a.cos(), mid[1] + 50.0 * a.sin()])
+                    });
+                    if s.kind == StreetKind::CarFree && by_water {
+                        promenade += len;
+                    }
+                }
+                let top = bins.iter().cloned().fold(0.0, f64::max);
+                // Junctions on a roundabout: signals switched off.
+                let mut degree = vec![0u32; map.nodes.len()];
+                for s in &map.streets {
+                    degree[s.a as usize] += 1;
+                    degree[s.b as usize] += 1;
+                }
+                let roundabout_junctions = c
+                    .signal_overrides
+                    .iter()
+                    .filter(|&(&n, &on)| !on && degree[n as usize] >= 3)
+                    .count();
+                for _ in 0..25 {
+                    c.grow_day(0.2);
+                }
+                // Floor area over lot area, in the old town and beyond the
+                // outer ring.
+                let mut zone = [[0.0f64; 2]; 2];
+                for p in &c.land.parcels {
+                    let (r, phi) = plan.polar(p.front[0]);
+                    let z = if r < plan.old_ring_m(phi) {
+                        0
+                    } else if r > plan.outer_ring_m(phi) {
+                        1
+                    } else {
+                        continue;
+                    };
+                    zone[z][1] += p.area_m2 as f64;
+                }
+                for b in &c.land.buildings {
+                    let p = &c.land.parcels[b.parcel as usize];
+                    let (r, phi) = plan.polar(p.front[0]);
+                    let z = if r < plan.old_ring_m(phi) {
+                        0
+                    } else if r > plan.outer_ring_m(phi) {
+                        1
+                    } else {
+                        continue;
+                    };
+                    zone[z][0] += b.total_floor_m2() as f64;
+                }
+                m.set(&format!("{label}_top_direction_share"), top / total.max(1.0));
+                m.set(&format!("{label}_roundabout_junctions"), roundabout_junctions as f64);
+                m.set(&format!("{label}_alley_m"), alleys);
+                m.set(&format!("{label}_promenade_m"), promenade);
+                m.set(&format!("{label}_old_town_far"), zone[0][0] / zone[0][1].max(1.0));
+                m.set(&format!("{label}_suburb_far"), zone[1][0] / zone[1][1].max(1.0));
+                m.set(&format!("{label}_households"), c.population.household_count() as f64);
+            }
+            m
+        },
+        check: |m| {
+            for label in ["flat", "rivervalley", "coast"] {
+                let g = |k: &str| m.get(&format!("{label}_{k}")).unwrap();
+                if g("top_direction_share") > 0.4 {
+                    return Err(format!("the {label} town is a grid: {:.0}% of its streets run one way", 100.0 * g("top_direction_share")));
+                }
+                if g("roundabout_junctions") < 6.0 {
+                    return Err(format!("the {label} town has no roundabouts"));
+                }
+                if g("alley_m") < 2_000.0 {
+                    return Err(format!("the {label} town has only {:.0} m of alleys", g("alley_m")));
+                }
+                if label != "flat" && g("promenade_m") < 500.0 {
+                    return Err(format!("the {label} town has only {:.0} m of promenade by the water", g("promenade_m")));
+                }
+                if g("old_town_far") <= g("suburb_far") {
+                    return Err(format!(
+                        "the {label} town's old town (floor area ratio {:.2}) is no denser than its suburbs ({:.2})",
+                        g("old_town_far"),
+                        g("suburb_far")
+                    ));
                 }
             }
             Ok(())
