@@ -21,6 +21,8 @@ pub const SHAPE_CIRCLE: u32 = 3;
 
 /// Floats per building record in [`Sim::buildings`].
 pub const BUILDING_STRIDE: usize = 17;
+/// Floats per lot record in [`Sim::lots`].
+pub const LOT_STRIDE: usize = 8;
 /// Floats per mover position: `[x, y, dir_x, dir_y]`.
 pub const MOVER_STRIDE: usize = 4;
 /// Floats per car record in [`Sim::cars_at`]: a mover plus the car's id.
@@ -58,6 +60,9 @@ pub const STREET_REMOVED: u32 = 4;
 pub const STREET_ALLEY: u32 = 5;
 
 /// A running city, owned by the viewer.
+/// How many park cells each way of the pointer the park tool paints on open ground.
+const PARK_BRUSH_CELLS: i32 = 1;
+
 #[wasm_bindgen]
 pub struct Sim {
     city: City,
@@ -521,25 +526,69 @@ impl Sim {
         out
     }
 
-    /// The city's parks, 8 floats each: the corners of the lot, as in
-    /// [`Sim::lot_outline`]. Parks are not in [`Sim::buildings`].
+    /// The city's parks, 9 floats each: four corners (as in
+    /// [`Sim::lot_outline`]: front start, front end, back end, back start),
+    /// then 0 for a lot along a street or 1 for a square of park on open
+    /// ground (see [`City::set_park_cell`]). Parks are not in
+    /// [`Sim::buildings`].
     pub fn parks(&self) -> Vec<f32> {
         let land = &self.city.land;
-        land.buildings
-            .iter()
-            .filter(|b| b.is_park())
-            .flat_map(|b| land.parcels[b.parcel as usize].corners())
-            .flatten()
-            .collect()
+        let mut out: Vec<f32> = Vec::new();
+        for b in land.buildings.iter().filter(|b| b.is_park()) {
+            out.extend(land.parcels[b.parcel as usize].corners().iter().flatten());
+            out.push(0.0);
+        }
+        let s = lc_land::PARK_CELL_M;
+        for c in &land.park_cells {
+            let (x, y) = (c.x as f32 * s, c.y as f32 * s);
+            out.extend([x, y, x + s, y, x + s, y + s, x, y + s, 1.0]);
+        }
+        out
+    }
+
+    /// Every laid-out lot, [`LOT_STRIDE`] floats each: `[x0, y0, x1, y1,
+    /// depth_m, area_m2, lane, public]`, where the front edge runs along
+    /// the sidewalk from (x0, y0) to (x1, y1) and the lot reaches
+    /// `depth_m` back on its left (as in [`Sim::buildings`]); `lane` is 1
+    /// on a lot no van can reach; `public` is what the city keeps there,
+    /// numbered as in [`Sim::public_at`]. Lots without a shape are left
+    /// out. The viewer previews parks and public buildings on these.
+    pub fn lots(&self) -> Vec<f32> {
+        let land = &self.city.land;
+        let mut out = Vec::with_capacity(land.parcels.len() * LOT_STRIDE);
+        for (i, p) in land.parcels.iter().enumerate() {
+            if p.depth_m <= 0.0 {
+                continue;
+            }
+            let [[x0, y0], [x1, y1]] = p.front;
+            let public = land
+                .public_use(i)
+                .and_then(|k| PUBLICS.iter().position(|&q| q == k))
+                .map_or(0, |k| k + 1);
+            let lane = if p.vehicle_access { 0.0 } else { 1.0 };
+            out.extend_from_slice(&[x0, y0, x1, y1, p.depth_m, p.area_m2, lane, public as f32]);
+        }
+        out
+    }
+
+    /// How the city builds on a lot, for previews: the share of the lot a
+    /// public building covers, then the storeys of each public kind
+    /// numbered as in [`Sim::public_at`] (park, school, library, clinic).
+    pub fn public_forms(&self) -> Vec<f32> {
+        let mut out = vec![lc_land::parcels::PUBLIC_COVERAGE];
+        out.extend(PUBLICS.iter().map(|k| k.floors() as f32));
+        out
     }
 
     /// Makes the lot under (x, y) a park (`on`), or gives a park back to
-    /// developers as an empty lot. Returns false if there is no lot there
-    /// or it already was (or was not) a park.
+    /// developers as an empty lot. Off the lots, lays out (or clears) park
+    /// on the open ground around it (a brush [`PARK_BRUSH_CELLS`] cells
+    /// each way), where it touches a park. Returns false
+    /// if nothing changed.
     pub fn set_park_at(&mut self, x: f32, y: f32, on: bool) -> bool {
         match self.city.land.parcel_at(x, y) {
             Some(p) => self.city.set_park(p as usize, on),
-            None => false,
+            None => self.city.paint_park_cells(x, y, PARK_BRUSH_CELLS, on) > 0,
         }
     }
 
@@ -547,10 +596,13 @@ impl Sim {
     /// lot), 1 a park, 2 a school, 3 a library, 4 a clinic.
     pub fn public_at(&self, x: f32, y: f32) -> u32 {
         let land = &self.city.land;
-        land.parcel_at(x, y)
-            .and_then(|p| land.public_use(p as usize))
-            .and_then(|k| PUBLICS.iter().position(|&q| q == k))
-            .map_or(0, |i| i as u32 + 1)
+        match land.parcel_at(x, y) {
+            Some(p) => land
+                .public_use(p as usize)
+                .and_then(|k| PUBLICS.iter().position(|&q| q == k))
+                .map_or(0, |i| i as u32 + 1),
+            None => u32::from(land.park_cell(lc_land::ParkCell::index_of(x, y)).is_some()),
+        }
     }
 
     /// Puts the city's `kind` (numbered as in [`Sim::public_at`]) on the
@@ -574,8 +626,10 @@ impl Sim {
     /// Whether the lot under (x, y) is a park.
     pub fn is_park_at(&self, x: f32, y: f32) -> bool {
         let land = &self.city.land;
-        land.parcel_at(x, y)
-            .is_some_and(|p| land.public_use(p as usize) == Some(lc_land::Public::Park))
+        match land.parcel_at(x, y) {
+            Some(p) => land.public_use(p as usize) == Some(lc_land::Public::Park),
+            None => land.park_cell(lc_land::ParkCell::index_of(x, y)).is_some(),
+        }
     }
 
     /// Transit lines as JSON: `[{"name": "Tram 1", "vehicle": "tram",
@@ -1461,6 +1515,43 @@ mod tests {
             assert!(ok.contains(&verdict), "{r}");
         }
         assert_eq!(sim.lot_report(u32::MAX), "");
+    }
+
+    #[test]
+    fn lots_match_the_lot_under_a_point_and_say_what_the_city_keeps() {
+        let mut sim = Sim::new(7);
+        let lots = sim.lots();
+        assert_eq!(lots.len() % LOT_STRIDE, 0);
+        assert!(!lots.is_empty());
+        // The middle of each lot record is that lot.
+        let mid = |r: &[f32]| {
+            let c = sim_corners(r);
+            ((c[0][0] + c[2][0]) / 2.0, (c[0][1] + c[2][1]) / 2.0)
+        };
+        let r = &lots[..LOT_STRIDE];
+        let (x, y) = mid(r);
+        let lot = sim.lot_at(x, y) as u32;
+        assert_eq!(sim.lot_outline(lot)[..4], r[..4]);
+        assert_eq!(r[7], 0.0);
+        assert!(sim.set_public_at(x, y, 3));
+        let after = sim.lots();
+        let r = after
+            .chunks(LOT_STRIDE)
+            .find(|r| r[..4] == sim.lot_outline(lot)[..4])
+            .expect("the lot is still there");
+        assert_eq!(r[7], 3.0, "a library");
+        let forms = sim.public_forms();
+        assert_eq!(forms.len(), 1 + PUBLICS.len());
+        assert!(forms[0] > 0.0 && forms[0] <= 1.0);
+        assert_eq!(forms[1], 0.0, "a park has no storeys");
+    }
+
+    /// Corners of a [`Sim::lots`] record, as [`lc_land::Parcel::corners`].
+    fn sim_corners(r: &[f32]) -> [[f32; 2]; 4] {
+        let (p, q, d) = ([r[0], r[1]], [r[2], r[3]], r[4]);
+        let len = (q[0] - p[0]).hypot(q[1] - p[1]);
+        let (nx, ny) = (-(q[1] - p[1]) / len * d, (q[0] - p[0]) / len * d);
+        [p, q, [q[0] + nx, q[1] + ny], [p[0] + nx, p[1] + ny]]
     }
 
     #[test]

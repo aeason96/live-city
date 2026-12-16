@@ -10,11 +10,17 @@
 // drawn; white: free or grid); every placed point stays marked; a road
 // that cannot be built turns red and says why; a road sent to the
 // simulation stays as a grey ghost until it is built, and edits made while
-// the simulation is busy wait their turn instead of being lost.
+// the simulation is busy wait their turn instead of being lost. Tools that
+// put one thing somewhere (a park, a school, a station, a stop, traffic
+// lights) show a see-through model of it where it would stand, red where
+// the click would not build it (or would take it down).
 import type { CityScene, PreviewLayer } from "./scene";
 import { lineColor } from "./scene";
 import type { DrawnLine, Station, ToWorker } from "./protocol";
 import { bend, circle, dist, freeform, length, project, type Point } from "./curves";
+import { PARK_STRIDE } from "./parks";
+import { lotAt, stationFits } from "./placement";
+import type { TransitKind } from "./stations";
 
 type Tool = "look" | "inspect" | "road" | "bulldoze" | "line" | "signal" | "park" | "public";
 /** How a road is drawn: matches the simulation's SHAPE_* constants by index. */
@@ -37,9 +43,8 @@ const SNAP_M = 15;
 const STOP_PICK_M = 40;
 /** How close a click must be to a junction to switch its lights, metres. */
 const JUNCTION_PICK_M = 40;
-/** Hover marks for the lights tool: a junction with lights, and one without. */
+/** Hover mark for the lights tool: lights going up. */
 const LIGHTS_ON_COLOR = 0x2ecc71;
-const LIGHTS_OFF_COLOR = 0x95a5a6;
 const ROAD_COLOR = ["#d9cfb8", "#8a8f94", "#6c7176", "#4f5459", "#000000", "#8f8a80"].map((c) => parseInt(c.slice(1), 16));
 const ROAD_WIDTH = [4, 8, 14, 20, 0, 4];
 const VEHICLE_NAMES = ["bus", "tram", "metro"];
@@ -146,6 +151,9 @@ export class Editor {
   private parkClick = false;
   /** What the public-building tool puts up: 2 school, 3 library, 4 clinic (as `Sim.public_at`). */
   private publicKind = 2;
+  /** The city's lots (see `Sim.lots`) and how it builds on them (`Sim.public_forms`). */
+  private lots: Float32Array<ArrayBufferLike> = new Float32Array();
+  private forms: number[] = [];
 
   constructor(
     private view: CityScene,
@@ -442,7 +450,7 @@ export class Editor {
           break;
         }
         case "park":
-          h.textContent = `${touch ? "Tap" : "Click"} a lot to make it a park, or drag across several. Homes a short walk away are worth more and people come to spend their free time, but nobody can build there and the city pays the upkeep. ${touch ? "Tap" : "Click"} a park to give it back to developers.`;
+          h.textContent = `${touch ? "Tap" : "Click"} a lot to make it a park, or drag across several; drag on from a park to spread it over the open ground beside it. Homes a short walk away are worth more and people come to spend their free time, but nobody can build there and the city pays the upkeep. ${touch ? "Tap" : "Click"} a park to give it back to developers.`;
           break;
         case "signal":
           h.textContent = `${touch ? "Tap" : "Click"} a junction to switch its traffic lights on or off. ${this.lit.size} junctions have lights; by default every junction on an avenue does.`;
@@ -676,14 +684,28 @@ export class Editor {
   /** The city's parks changed: 8 floats per park, as in `Sim.parks`. */
   setParks(parks: Float32Array<ArrayBufferLike>, ok = true) {
     this.parks = parks;
-    if (!ok && this.parkClick) this.flash("No lot there: parks and public buildings go on the lots along streets.", true);
+    if (!ok && this.parkClick) {
+      this.flash(
+        this.tool === "park"
+          ? "No room there: parks go on the lots along streets, or onto open ground right beside a park."
+          : "No lot there: public buildings go on the lots along streets.",
+        true,
+      );
+    }
     this.parkClick = false;
+  }
+
+  /** The city's lots (see `Sim.lots`) and, with a new network, how it builds on them (`Sim.public_forms`). */
+  setLots(lots: Float32Array<ArrayBufferLike>, forms?: number[]) {
+    this.lots = lots;
+    if (forms) this.forms = forms;
+    this.showPreview();
   }
 
   /** Whether `p` lies in one of the city's parks. */
   private inPark([x, y]: Point): boolean {
     const r = this.parks;
-    for (let i = 0; i + 8 <= r.length; i += 8) {
+    for (let i = 0; i + PARK_STRIDE <= r.length; i += PARK_STRIDE) {
       let inside = true;
       let sign = 0;
       for (let k = 0; k < 4 && inside; k++) {
@@ -986,6 +1008,7 @@ export class Editor {
   private showPreview() {
     const px = this.view.metresPerPixel();
     const layers: PreviewLayer[] = [];
+    this.showGhost(layers, px);
     // Roads on their way to the simulation.
     for (const { road } of this.pending) {
       if (road.length >= 2) layers.push({ line: road, width: ROAD_WIDTH[this.kind] ?? 8, color: PENDING_COLOR, opacity: 0.55 });
@@ -1042,19 +1065,88 @@ export class Editor {
         if (mine.length) layers.push({ rings: mine, ring: 16 * px, color, opacity: 0.9 });
         const st = this.cursor ? this.stationNear(this.cursor, name) : -1;
         if (st >= 0) layers.push({ rings: [this.node(this.stations[st].node)], ring: 20 * px, color: JOIN_COLOR, opacity: 0.95 });
-        else if (hover >= 0) layers.push({ rings: [this.node(hover)], ring: 11 * px, color: JOIN_COLOR, opacity: 0.6 });
       } else {
         layers.push({ line: this.wayOf(way), width: 5, dots: pts, dot: 7 * px, color });
-        if (hover >= 0) layers.push({ rings: [this.node(hover)], ring: 11 * px, color: JOIN_COLOR, opacity: 0.95 });
       }
-    } else if (this.tool === "signal" && this.cursor) {
-      // The junction a click would switch: green if it has lights.
-      const n = this.nearestJunction(this.cursor);
-      if (n >= 0) layers.push({ rings: [this.node(n)], ring: 11 * px, color: this.lit.has(n) ? LIGHTS_ON_COLOR : LIGHTS_OFF_COLOR, opacity: 0.95 });
     }
     if (this.lot.length) layers.push({ line: [...this.lot, this.lot[0]], width: Math.max(1.5, 3 * px), color: LOT_COLOR, opacity: 0.95 });
     this.view.setPreviewLayers(layers);
     this.showMeasure();
+  }
+
+  /**
+   * The see-through model of what a click would put up under the cursor,
+   * where it would stand (see `CityScene.setGhost`), with flat marks for
+   * its spot added to `layers`; red where the click would not build it
+   * or would take it down.
+   */
+  private showGhost(layers: PreviewLayer[], px: number) {
+    const p = this.cursor;
+    if (!p || this.dragging || !["park", "public", "line", "signal"].includes(this.tool)) {
+      this.view.setGhost("");
+      return;
+    }
+    if (this.tool === "park" || this.tool === "public") {
+      const lot = lotAt(this.lots, p);
+      if (!lot) {
+        // Off the lots a park spreads over open ground beside a park;
+        // nothing else can go there, and a red mark says so.
+        this.view.setGhost("");
+        if (this.tool === "public") layers.push({ rings: [p], ring: 11 * px, color: BAD_COLOR, opacity: 0.9 });
+        return;
+      }
+      const kind = this.tool === "park" ? 1 : this.publicKind;
+      // Clicking what is already there takes it down.
+      const ok = lot.public !== kind;
+      const floors = this.forms[kind] ?? (kind === 1 ? 0 : 2);
+      const footprint = lot.area * (this.forms[0] ?? 0.6);
+      this.view.setGhost(`lot:${lot.index}:${kind}:${lot.corners.flat().join(",")}`, ok, () => this.view.lotModel(lot.corners, footprint, floors, lot.lane));
+      layers.push({ line: [...lot.corners, lot.corners[0]], width: Math.max(1.5, 3 * px), color: ok ? JOIN_COLOR : BAD_COLOR, opacity: 0.95 });
+      return;
+    }
+    if (this.tool === "signal") {
+      // The junction a click would switch: lights going up, or (red) coming down.
+      const n = this.nearestJunction(p);
+      if (n < 0) {
+        this.view.setGhost("");
+        return;
+      }
+      const on = !this.lit.has(n);
+      this.view.setGhost(`signal:${n}`, on, () => this.view.signalsModel(n));
+      layers.push({ rings: [this.node(n)], ring: 11 * px, color: on ? LIGHTS_ON_COLOR : BAD_COLOR, opacity: 0.95 });
+      return;
+    }
+    // Lines: a station where a line would start, then a stop at each corner clicked.
+    const kind = VEHICLE_NAMES[this.vehicle] as TransitKind;
+    const hover = this.nearestNode(p, STOP_PICK_M);
+    if (!this.stops.length) {
+      if (this.stationNear(p, kind) >= 0 || hover < 0) {
+        // A click starts a line from the station there; or there is no corner.
+        this.view.setGhost("");
+        return;
+      }
+      const ok = !this.stations.some((st) => st.node === hover && st.vehicle === kind) && stationFits(this.vehicle, this.streetsAt(hover).map(([, , k]) => k));
+      this.view.setGhost(`station:${kind}:${hover}`, ok, () => this.view.stationModel(kind, hover, false));
+      layers.push({ dots: [this.node(hover)], dot: 3 * px, color: ok ? JOIN_COLOR : BAD_COLOR, opacity: 0.95 });
+      return;
+    }
+    const last = this.stops[this.stops.length - 1];
+    if (hover < 0 || hover === last) {
+      this.view.setGhost("");
+      return;
+    }
+    // Facing the way the vehicle arrives: from the corner before it on its way there.
+    const stops = [...this.stops, hover];
+    const key = `${this.vehicle}:${stops.join(",")}`;
+    const routed = this.routed.key === key;
+    const path = routed ? this.routed.path : [];
+    const from = path.length >= 2 ? path[path.length - 2] : last;
+    // Reached along the streets, or not yet known.
+    const ok = !routed || path.length >= 2;
+    // Every metro stop is a subway station, lined up with a street there.
+    const model = () => (kind === "metro" ? this.view.stationModel(kind, hover, false) : this.view.stationModel(kind, hover, true, from, true));
+    this.view.setGhost(`stop:${kind}:${hover}:${from}`, ok, model);
+    layers.push({ rings: [this.node(hover)], ring: 11 * px, color: ok ? JOIN_COLOR : BAD_COLOR, opacity: 0.95 });
   }
 
   /** Outlines the lot the inspector reports on (corners in metres, flat [x, y, ...]); empty clears it. */

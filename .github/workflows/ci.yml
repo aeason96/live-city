@@ -105,6 +105,8 @@ jobs:
           node viewer/test/smoke.mjs
       - name: Day and night lighting
         run: node viewer/test/daylight.mjs
+      - name: Placement previews find the lot under the cursor
+        run: node viewer/test/placement.mjs
       - name: Viewer type-checks and builds
         working-directory: viewer
         run: |

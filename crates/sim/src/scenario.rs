@@ -118,6 +118,7 @@ pub fn all() -> Vec<Scenario> {
         growth_follows_the_streets(),
         parks_lift_nearby_rents(),
         parks_survive_a_street_drawn_through_them(),
+        parks_spread_over_open_ground(),
         public_buildings_serve_their_neighbourhoods(),
         dead_ends_are_built_round(),
     ]
@@ -3866,6 +3867,88 @@ const PARK_TOWN_KEYS: [&str; 12] = [
     "park_lots",
     "parks_kept",
 ];
+
+fn parks_spread_over_open_ground() -> Scenario {
+    Scenario {
+        name: "parks_spread_over_open_ground",
+        description: "On a blank map with a grid of 200 m blocks, the player makes three lots along one street a park, then drags the park 60 m back over the open middle of the block, away from any street. The open ground joins the park: the park at least doubles in area, a square of park off by itself or on a street is refused, and the street corners by the park score better for parks on foot. A new street drawn across the block later takes the open ground under it; lots laid out along it mostly on the park stay park, and at least 60% of the park's area is left.",
+        seed: 7,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = City::blank(city.seed, 3_000);
+            for y in [0.0, 200.0, 400.0] {
+                c.draw_street([0.0, y], [600.0, y], crate::StreetKind::Local);
+            }
+            for x in [0.0, 200.0, 400.0, 600.0] {
+                c.draw_street([x, 0.0], [x, 400.0], crate::StreetKind::Local);
+            }
+            let mid = |c: &City, p: usize| {
+                let [a, b, cc, d] = c.land.parcels[p].corners();
+                [(a[0] + b[0] + cc[0] + d[0]) / 4.0, (a[1] + b[1] + cc[1] + d[1]) / 4.0]
+            };
+            // Three lots north of the street at y = 200, around x = 300.
+            let park: Vec<usize> = (0..c.land.parcels.len())
+                .filter(|&p| {
+                    let at = mid(&c, p);
+                    (280.0..=320.0).contains(&at[0]) && (200.0..=230.0).contains(&at[1])
+                })
+                .collect();
+            for &p in &park {
+                c.set_park(p, true);
+            }
+            let node = c.land.parcels[park[0]].node as usize;
+            let mut m = Metrics::default();
+            m.set("park_lots", park.len() as f64);
+            m.set("park_m2_lots", c.land.park_m2() as f64);
+            m.set("walk_parks_before", c.walk_parks()[node] as f64);
+            // Dragging north from the park's back, 60 m, three strokes wide.
+            let cell = lc_land::ParkCell::index_of;
+            let mut added = 0;
+            for x in [292.5, 297.5, 302.5, 307.5] {
+                let mut y = 232.5;
+                while y < 295.0 {
+                    added += c.set_park_cell(cell(x, y), true) as usize;
+                    y += 5.0;
+                }
+            }
+            m.set("cells_added", added as f64);
+            m.set("park_m2_after", c.land.park_m2() as f64);
+            m.set("walk_parks_after", c.walk_parks()[node] as f64);
+            m.set("lone_cell_taken", c.set_park_cell(cell(100.0, 300.0), true) as u8 as f64);
+            m.set("street_cell_taken", c.set_park_cell(cell(300.0, 400.0), true) as u8 as f64);
+            // A street across the block, through the open ground.
+            c.draw_street([200.0, 270.0], [400.0, 270.0], crate::StreetKind::Local);
+            m.set("cells_after_street", c.land.park_cells.len() as f64);
+            let on_street = c.land.park_cells.iter().filter(|k| (k.centre()[1] - 270.0).abs() < 6.0).count();
+            m.set("cells_on_new_street", on_street as f64);
+            m.set("park_m2_after_street", c.land.park_m2() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("park_lots") < 2.0 {
+                return Err(format!("only {} lots in the park", g("park_lots")));
+            }
+            if g("park_m2_after") < 2.0 * g("park_m2_lots") {
+                return Err(format!("the park grew only from {} to {} m²", g("park_m2_lots"), g("park_m2_after")));
+            }
+            if g("lone_cell_taken") > 0.0 || g("street_cell_taken") > 0.0 {
+                return Err("park was laid out away from any park, or on a street".into());
+            }
+            if g("walk_parks_after") <= g("walk_parks_before") {
+                return Err("the bigger park scores no better on foot".into());
+            }
+            if g("cells_on_new_street") > 0.0 {
+                return Err("park cells left under the new street".into());
+            }
+            if g("park_m2_after_street") < 0.6 * g("park_m2_after") {
+                return Err(format!("the new street took too much park: {} of {} m² left", g("park_m2_after_street"), g("park_m2_after")));
+            }
+            Ok(())
+        },
+    }
+}
 
 fn public_buildings_serve_their_neighbourhoods() -> Scenario {
     Scenario {

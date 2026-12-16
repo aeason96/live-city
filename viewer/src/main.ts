@@ -98,6 +98,22 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   flushEdits();
 };
 
+/** Parks (and buildings) from the latest land edit, drawn once a frame: a drag paints many. */
+let landLatest: { parks: Float32Array; buildings?: Float32Array } | undefined;
+let landFrame = 0;
+function drawLandSoon(parks: Float32Array, buildings?: Float32Array) {
+  landLatest = { parks, buildings: buildings ?? landLatest?.buildings };
+  if (landFrame) return;
+  landFrame = requestAnimationFrame(() => {
+    landFrame = 0;
+    const l = landLatest;
+    landLatest = undefined;
+    if (!l) return;
+    view.setParks(l.parks);
+    if (l.buildings) view.setBuildings(l.buildings, buildingsToday);
+  });
+}
+
 function handle(m: FromWorker) {
   if (m.type === "saved") {
     void stored(m.key, m.summary, m.bytes);
@@ -163,9 +179,11 @@ function handle(m: FromWorker) {
       pending = undefined;
       view.setMovers(new Float32Array(), new Float32Array());
       view.setParkRecords(m.parks);
+      if (landLatest) landLatest.parks = m.parks;
       editor.setParks(m.parks);
       view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
       editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals, m.stations);
+      editor.setLots(m.lots, m.publicForms);
       setBusy(false);
       ahead = true;
       send({ type: "traffic" });
@@ -182,9 +200,11 @@ function handle(m: FromWorker) {
       setStat("congestion", "–");
     }
     view.setParkRecords(m.parks);
+    if (landLatest) landLatest.parks = m.parks;
     editor.setParks(m.parks);
     view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
     editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals, m.stations);
+    editor.setLots(m.lots, m.publicForms);
     setBusy(false);
     streetCount = m.streets.length;
     if (m.edit && m.ok !== false) autosaveSoon(AUTOSAVE_AFTER_EDIT_MS);
@@ -204,18 +224,18 @@ function handle(m: FromWorker) {
   if (m.type === "land") {
     // A park laid out or cleared.
     editor.setParks(m.parks, m.ok);
+    editor.setLots(m.lots);
     if (pending) {
       // Tomorrow was already worked out without this park: work it out
       // again with it, as after a street edit.
       pending = undefined;
-      view.setParks(m.parks);
+      drawLandSoon(m.parks);
       setBusy(false);
       ahead = true;
       send({ type: "traffic" });
       return;
     }
-    view.setParks(m.parks);
-    if (m.ok) view.setBuildings(m.buildings, buildingsToday);
+    drawLandSoon(m.parks, m.ok ? m.buildings : undefined);
     setBudget(m.budget);
     setBusy(false);
     if (m.ok) autosaveSoon(AUTOSAVE_AFTER_EDIT_MS);
