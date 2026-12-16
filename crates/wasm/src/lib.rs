@@ -51,7 +51,21 @@ pub struct Sim {
     city: City,
     /// Start node of every edge, for placing cars on links.
     edge_from: Vec<u32>,
+    /// The day before the last traffic day, kept so trips still under way
+    /// at midnight carry on into the next day, and so a viewer can keep
+    /// showing a day while the next one is being worked out.
+    earlier: Option<Recorded>,
 }
+
+/// One traffic day's trips, as recorded for replay.
+struct Recorded {
+    day: u32,
+    drive: Option<lc_sim::RecordedDrive>,
+    foot: Option<lc_sim::foot::RecordedFoot>,
+}
+
+/// A day in ms.
+const DAY_MS: u64 = 86_400_000;
 
 #[wasm_bindgen]
 impl Sim {
@@ -427,7 +441,15 @@ impl Sim {
 
     /// One day of a running city: overnight growth, then the day's
     /// traffic, as one calendar day. Returns the traffic summary as JSON.
+    /// The day before stays on hand, so a viewer can keep showing it until
+    /// its own clock reaches midnight, and trips still under way at
+    /// midnight carry on into the new day.
     pub fn live_day(&mut self) -> String {
+        self.earlier = Some(Recorded {
+            day: self.day(),
+            drive: self.city.last_drive.take(),
+            foot: self.city.last_foot.take(),
+        });
         let s = self.city.live_day(0.1);
         self.day_json(&s, 0)
     }
@@ -461,21 +483,22 @@ impl Sim {
     }
 
     /// Cars on the road at `t_ms` (ms since midnight) during the last
-    /// traffic day, [`CAR_STRIDE`] floats each: `[x, y, dir_x, dir_y, id]`,
+    /// traffic `day` (or the day before it, see [`Sim::live_day`]),
+    /// [`CAR_STRIDE`] floats each: `[x, y, dir_x, dir_y, id]`,
     /// where `dir` is the unit direction of travel and `id` stays the same
     /// for one car all day. Empty before the first traffic day. With
     /// `slow` above 1, every car drives that many times slower from its
     /// real departure, so a fast clock stays easy to follow.
-    pub fn cars_at(&self, t_ms: f64, slow: f64) -> Vec<f32> {
-        let Some(drive) = &self.city.last_drive else {
-            return Vec::new();
-        };
+    pub fn cars_at(&self, t_ms: f64, slow: f64, day: u32) -> Vec<f32> {
         let mut out = Vec::new();
-        for (journey, link, frac) in drive.cars_slowed(t_ms.max(0.0) as u64, slow) {
-            let a = self.edge_from[link as usize];
-            let b = self.city.network.edge(link as usize).to;
-            self.push_mover(&mut out, a, b, frac);
-            out.push(journey as f32);
+        for (drive, _, t) in self.replay(t_ms, day) {
+            let Some(drive) = drive else { continue };
+            for (journey, link, frac) in drive.cars_slowed(t, slow) {
+                let a = self.edge_from[link as usize];
+                let b = self.city.network.edge(link as usize).to;
+                self.push_mover(&mut out, a, b, frac);
+                out.push(journey as f32);
+            }
         }
         out
     }
@@ -485,18 +508,18 @@ impl Sim {
     /// `[x, y, dir_x, dir_y, mode, id]` with mode 0 walking, 1 cycling.
     /// Empty before the first traffic day. `slow` stretches each trip's
     /// pace as in [`Sim::cars_at`].
-    pub fn people_at(&self, t_ms: f64, slow: f64) -> Vec<f32> {
-        let Some(foot) = &self.city.last_foot else {
-            return Vec::new();
-        };
+    pub fn people_at(&self, t_ms: f64, slow: f64, day: u32) -> Vec<f32> {
         let mut out = Vec::new();
-        for p in foot.slowed(t_ms.max(0.0) as u64, slow) {
-            self.push_mover(&mut out, p.from, p.to, p.frac);
-            let mode = match p.mode {
-                FootMode::Walk => 0.0,
-                FootMode::Bike => 1.0,
-            };
-            out.extend_from_slice(&[mode, p.trip as f32]);
+        for (_, foot, t) in self.replay(t_ms, day) {
+            let Some(foot) = foot else { continue };
+            for p in foot.slowed(t, slow) {
+                self.push_mover(&mut out, p.from, p.to, p.frac);
+                let mode = match p.mode {
+                    FootMode::Walk => 0.0,
+                    FootMode::Bike => 1.0,
+                };
+                out.extend_from_slice(&[mode, p.trip as f32]);
+            }
         }
         out
     }
@@ -510,7 +533,12 @@ impl Sim {
         let tt = &self.city.timetable;
         let mut out = Vec::new();
         let slow = slow.round().max(1.0) as u32;
-        for v in tt.vehicles_slowed(t_ms.max(0.0) as u64, slow) {
+        // Every day runs the same timetable: yesterday's late trips are the
+        // ones still under way a day later.
+        let t = t_ms.max(0.0) as u64;
+        let today = tt.vehicles_slowed(t, slow);
+        let yesterday = tt.vehicles_slowed(t + DAY_MS, slow);
+        for v in today.into_iter().chain(yesterday) {
             let route = &tt.routes[v.route as usize];
             let i = v.stop_index as usize;
             match route.path.get(i) {
@@ -601,13 +629,48 @@ impl Sim {
         let mut sim = Sim {
             city,
             edge_from: Vec::new(),
+            earlier: None,
         };
         sim.refresh();
         sim
     }
 
+    /// The recorded days to show at `t_ms` on `day`, each with the time to
+    /// look them up at: the day itself, and the day before at `t` plus a
+    /// day, for trips that ran on past its midnight. `day` may be the last
+    /// traffic day or the one before, while the next is worked out.
+    #[allow(clippy::type_complexity)]
+    fn replay(
+        &self,
+        t_ms: f64,
+        day: u32,
+    ) -> Vec<(
+        Option<&lc_sim::RecordedDrive>,
+        Option<&lc_sim::foot::RecordedFoot>,
+        u64,
+    )> {
+        let t = t_ms.max(0.0) as u64;
+        let mut out = Vec::new();
+        let earlier = self.earlier.as_ref();
+        if day == self.day() {
+            out.push((
+                self.city.last_drive.as_ref(),
+                self.city.last_foot.as_ref(),
+                t,
+            ));
+            if let Some(e) = earlier.filter(|e| e.day + 1 == day) {
+                out.push((e.drive.as_ref(), e.foot.as_ref(), t + DAY_MS));
+            }
+        } else if let Some(e) = earlier.filter(|e| e.day == day) {
+            out.push((e.drive.as_ref(), e.foot.as_ref(), t));
+        }
+        out
+    }
+
     /// Recomputes per-edge lookups after the network changed.
     fn refresh(&mut self) {
+        // The streets changed: recorded routes no longer fit them.
+        self.earlier = None;
         let g = &self.city.network;
         self.edge_from = vec![0; g.edge_count()];
         for a in 0..g.node_count() as u32 {
@@ -778,7 +841,7 @@ mod tests {
         for _ in 0..10 {
             sim.grow_day();
         }
-        assert!(sim.cars_at(8.0 * 3.6e6, 1.0).is_empty());
+        assert!(sim.cars_at(8.0 * 3.6e6, 1.0, sim.day()).is_empty());
         sim.traffic_day();
         let max = 39.0 * 100.0;
         let on_map = |v: &[f32], stride: usize| {
@@ -791,10 +854,10 @@ mod tests {
         // The morning peak (any minute 7 to 9 am) has more cars than 3 am.
         // A young town is compact and mostly walks, so few drive at once.
         let peak = (0..120)
-            .map(|m| sim.cars_at(7.0 * 3.6e6 + m as f64 * 60_000.0, 1.0))
+            .map(|m| sim.cars_at(7.0 * 3.6e6 + m as f64 * 60_000.0, 1.0, sim.day()))
             .max_by_key(|c| c.len())
             .unwrap();
-        let night = sim.cars_at(3.0 * 3.6e6, 1.0);
+        let night = sim.cars_at(3.0 * 3.6e6, 1.0, sim.day());
         assert!(
             !peak.is_empty() && peak.len() > night.len(),
             "{} vs {}",
@@ -802,12 +865,15 @@ mod tests {
             night.len()
         );
         assert!(on_map(&peak, CAR_STRIDE));
-        let walkers = sim.people_at(8.0 * 3.6e6, 1.0);
+        let walkers = sim.people_at(8.0 * 3.6e6, 1.0, sim.day());
         assert!(!walkers.is_empty() && on_map(&walkers, PERSON_STRIDE));
-        assert!(sim.people_at(3.0 * 3.6e6, 1.0).len() < walkers.len());
+        assert!(sim.people_at(3.0 * 3.6e6, 1.0, sim.day()).len() < walkers.len());
         // Slow motion: trips last longer, so more are under way at once.
-        assert!(sim.people_at(8.0 * 3.6e6, 30.0).len() > walkers.len());
-        assert!(sim.cars_at(8.0 * 3.6e6, 30.0).len() > sim.cars_at(8.0 * 3.6e6, 1.0).len());
+        assert!(sim.people_at(8.0 * 3.6e6, 30.0, sim.day()).len() > walkers.len());
+        assert!(
+            sim.cars_at(8.0 * 3.6e6, 30.0, sim.day()).len()
+                > sim.cars_at(8.0 * 3.6e6, 1.0, sim.day()).len()
+        );
         let transit = sim.transit_at(8.0 * 3.6e6, 1.0);
         assert!(!transit.is_empty() && on_map(&transit, MOVER_STRIDE + 1));
         assert!(
@@ -917,11 +983,16 @@ mod tests {
         assert!(sim.households() > 0);
         sim.traffic_day();
         // Some car is on the road at some point in the day if any drove.
-        let driving = (0..96).any(|q| !sim.cars_at(q as f64 * 15.0 * 60_000.0, 1.0).is_empty());
+        let driving = (0..96).any(|q| {
+            !sim.cars_at(q as f64 * 15.0 * 60_000.0, 1.0, sim.day())
+                .is_empty()
+        });
         assert!(driving || sim.link_volume().iter().all(|&v| v == 0));
         // Editing after a traffic day drops the stale replay.
         assert!(sim.draw_street(0.0, 900.0, 800.0, 900.0, STREET_AVENUE));
-        assert!(sim.cars_at(8.0 * 3.6e6, 1.0).is_empty() && sim.link_volume().is_empty());
+        assert!(
+            sim.cars_at(8.0 * 3.6e6, 1.0, sim.day()).is_empty() && sim.link_volume().is_empty()
+        );
         assert!(sim.undo() && sim.undo());
         assert!(sim.drawn_lines_json() == "[]");
         assert!(!sim.remove_line(0));
@@ -961,6 +1032,33 @@ mod tests {
             }
         }
         assert!(seen > 100);
+    }
+
+    #[test]
+    fn the_day_before_runs_on_past_midnight() {
+        let mut sim = Sim::new(7);
+        for _ in 0..10 {
+            sim.grow_day();
+        }
+        sim.live_day();
+        let before = sim.day();
+        let h = 3.6e6;
+        // Slowed down, the evening's trips are still under way after midnight.
+        let late_people = sim.people_at(24.5 * h, 30.0, before);
+        let late_cars = sim.cars_at(24.5 * h, 30.0, before);
+        assert!(!late_people.is_empty() || !late_cars.is_empty());
+        let evening = sim.people_at(21.0 * h, 30.0, before);
+        sim.live_day();
+        let today = sim.day();
+        assert_eq!(today, before + 1);
+        // The day before can still be shown until the viewer's clock gets
+        // to midnight, exactly as it was.
+        assert_eq!(sim.people_at(21.0 * h, 30.0, before), evening);
+        // Its late trips carry on into the new day.
+        assert!(sim.people_at(0.5 * h, 30.0, today).len() >= late_people.len());
+        assert!(sim.cars_at(0.5 * h, 30.0, today).len() >= late_cars.len());
+        // Older days are gone.
+        assert!(sim.people_at(12.0 * h, 1.0, before - 1).is_empty());
     }
 
     #[test]

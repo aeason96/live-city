@@ -18,7 +18,7 @@ const editor = new Editor(
   view,
   $<HTMLCanvasElement>("view"),
   (m) => {
-    if (busy) return false;
+    if (busy || ahead) return false;
     setBusy(true);
     send(m);
     return true;
@@ -34,6 +34,19 @@ let volume: Uint32Array | undefined;
 let haveDay = false;
 /** The clock waits at midnight while the worker builds the next day. */
 let waitingDay = false;
+/**
+ * The day runs on without a break: in the evening the worker already
+ * works out the next day (`ahead`), which is kept (`pending`) until the
+ * clock reaches midnight and then shown straight away, while the evening's
+ * late trips carry on past midnight.
+ */
+let ahead = false;
+type State = Extract<FromWorker, { type: "state" }>;
+let pending: State | undefined;
+/** A state still on its way from a city that was since replaced. */
+let dropNextState = false;
+/** When the worker starts on the next day. */
+const AHEAD_AT = 20 * 3600;
 
 function setBusy(b: boolean) {
   busy = b;
@@ -45,6 +58,8 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     status.textContent = `Error: ${m.message}`;
     playing = false;
     waitingDay = false;
+    ahead = false;
+    pending = undefined;
     showPlaying();
     setBusy(false);
     return;
@@ -66,6 +81,19 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   }
   if (m.type === "network") {
     if (!m.edit) view.setWorld(m.worldSize, m.terrain);
+    if (m.edit && pending) {
+      // Edited in the evening with tomorrow already worked out: the
+      // evening's trips no longer fit the streets, so work tomorrow out
+      // again on the new ones and carry on to midnight.
+      pending = undefined;
+      view.setMovers(new Float32Array(), new Float32Array());
+      view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges);
+      editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable);
+      setBusy(false);
+      ahead = true;
+      send({ type: "traffic" });
+      return;
+    }
     if (m.edit) {
       // Edge numbers changed: the last traffic day no longer applies.
       volume = undefined;
@@ -90,6 +118,24 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     showPolicies(m.values);
     return;
   }
+  if (dropNextState) {
+    dropNextState = false;
+    return;
+  }
+  if (ahead) {
+    ahead = false;
+    if (!waitingDay) {
+      // Tomorrow is ready; today still has hours to run.
+      pending = m;
+      return;
+    }
+    // The clock got to midnight first and has been waiting.
+    clock = 0;
+  }
+  applyState(m);
+};
+
+function applyState(m: State) {
   $("day").textContent = String(m.day);
   $("households").textContent = fmt.format(m.households);
   today = { day: m.day, households: m.households };
@@ -120,12 +166,19 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   setBusy(false);
   if (playing && fast()) growOnly();
   else if (playing && !haveDay) nextDay();
-};
+}
 
 /** "Growth only": days pass as fast as the worker can grow them. */
 const fast = () => speed.value === "fast";
 
 function growOnly() {
+  if (ahead) return;
+  // Tomorrow was already built; growth carries on from there.
+  if (pending) {
+    applyState(pending);
+    pending = undefined;
+    return;
+  }
   setBusy(true);
   send({ type: "grow", days: 1 });
 }
@@ -133,6 +186,22 @@ function growOnly() {
 /** Midnight: the city grows a day, then everyone's trips are planned and
  * driven, and the clock runs through them. */
 function nextDay() {
+  if (pending) {
+    // Worked out in the evening: midnight passes without a pause.
+    const m = pending;
+    pending = undefined;
+    clock = Math.max(0, clock - 86400);
+    applyState(m);
+    return;
+  }
+  if (ahead) {
+    // Still working tomorrow out: wait at midnight for it.
+    waitingDay = true;
+    clock = 0;
+    showClock();
+    status.textContent = "Overnight: building, moving in, planning tomorrow's trips…";
+    return;
+  }
   if (busy) return;
   waitingDay = true;
   clock = 0;
@@ -222,7 +291,14 @@ function nightFactor(t: number) {
 function requestMovers() {
   if (moversPending || busy || !haveDay) return;
   moversPending = true;
-  send({ type: "movers", t: clock * 1000, slow: slowMotion() });
+  send({ type: "movers", t: clock * 1000, slow: slowMotion(), day: today.day });
+}
+
+/** In the evening, start on tomorrow so midnight passes without a pause. */
+function lookAhead() {
+  if (ahead || pending || busy || clock < AHEAD_AT) return;
+  ahead = true;
+  send({ type: "day" });
 }
 
 function showMotionNote() {
@@ -280,6 +356,7 @@ function tick(now: number) {
     if (clock >= 86400) {
       nextDay();
     } else {
+      lookAhead();
       showClock();
       requestMovers();
     }
@@ -365,6 +442,10 @@ function newCity(k: CityKind) {
   playing = false;
   waitingDay = false;
   haveDay = false;
+  // A next day still being worked out belongs to the old city.
+  dropNextState = ahead;
+  ahead = false;
+  pending = undefined;
   volume = undefined;
   clock = 0;
   showClock();
