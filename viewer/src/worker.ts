@@ -230,6 +230,15 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         post({ type: "land", buildings, parks, ok, budget: JSON.parse(sim.budget_json()) }, [buildings.buffer, parks.buffer]);
         break;
       }
+      case "public": {
+        if (!sim) break;
+        const here = sim.public_at(m.x, m.y);
+        const ok = sim.set_public_at(m.x, m.y, here === m.kind ? 0 : m.kind);
+        const buildings = sim.buildings();
+        const parks = sim.parks();
+        post({ type: "land", buildings, parks, ok, budget: JSON.parse(sim.budget_json()) }, [buildings.buffer, parks.buffer]);
+        break;
+      }
       case "policy":
         if (!sim?.set_policy(m.name, m.value)) throw new Error(`unknown policy ${m.name}`);
         post({ type: "policies", values: JSON.parse(sim.policies_json()) });

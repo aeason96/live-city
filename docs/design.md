@@ -88,7 +88,11 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   street. Drawing snaps to nodes, then to points on streets, then to 15°
   angle guides from the street being left, then to the grid.
 - Street kinds: local street, avenue, expressway, car-free street (wide,
-  paved, with trees) and alley. An alley is a narrow lane between
+  paved, with trees) and alley. A car-free street is a trail, like a
+  greenway or a promenade: no lot faces it, so buildings front the
+  streets either side and back onto it (as with an expressway). A lane
+  lined with doors is an alley. Where a car-free street meets another
+  street it opens onto that street's sidewalk, like an alley's mouth. An alley is a narrow lane between
   buildings, about 4 m wall to wall like a Tokyo yokocho: walking and
   cycling only (bikes at most 11 km/h), no trees, shopfronts right at the
   paving. Lots along an alley are about 7 m wide instead of 14 m, so it
@@ -120,8 +124,21 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   `Location::walk_parks`: a half-hectare park by the door, counting 37%
   at 6 generalised minutes' walk and nothing past 20), parks draw leisure
   trips (`PARK_VISITS_PER_M2`), and the city pays upkeep per m²
-  (`Costs::park_m2_year`). Scenario `parks_lift_nearby_rents`. Later:
-  freely drawn wooded parks of any shape with the same effects.
+  (`Costs::park_m2_year`). Scenario `parks_lift_nearby_rents`. Park lots
+  that touch are drawn as one park: one lawn, paths linking every lot
+  and entering at the ends of each run, a clearing (a pond in a park of
+  2,500 m² or more). Later: freely drawn wooded parks of any shape with
+  the same effects.
+- **Public buildings.** Schools, libraries and clinics go on a lot with
+  their own tools (click again to take one down). They are civic floor
+  space the city keeps (`Public::School`, `Library`, `Clinic`): pupils go
+  to the school nearest their home, libraries and clinics take errands
+  (libraries visitors too), their staff are jobs newcomers fill, homes
+  within a walk earn `develop::SERVICE_RENT` per point of
+  `Location::walk_services` (2,000 m² by the door scores 1; 37% at 10
+  generalised minutes, nothing past 30), and the city pays
+  `Costs::civic_m2_year` to run them. Scenario
+  `public_buildings_serve_their_neighbourhoods`.
 - **Developer agents** pick the best-return project per parcel (e.g. shop with
   flats above, office tower, workshop) given land value, demand per use,
   construction cost and policy limits. Mixed use is a normal outcome.

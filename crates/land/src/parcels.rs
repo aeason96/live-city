@@ -78,7 +78,45 @@ pub enum Public {
     /// Grass, trees and paths, open to all. Homes within a short walk of
     /// one are worth more, and people go there in their free time.
     Park,
+    /// A primary school: children who live nearest it go there.
+    School,
+    /// A library: people go there in their free time and on errands.
+    Library,
+    /// A clinic: doctors, nurses and a pharmacy; people go there on errands.
+    Clinic,
 }
+
+/// Every kind of public land, in the order the viewer numbers them from 1.
+pub const PUBLICS: [Public; 4] = [
+    Public::Park,
+    Public::School,
+    Public::Library,
+    Public::Clinic,
+];
+
+impl Public {
+    /// Storeys of the building the city puts up (0 for a park).
+    pub fn floors(self) -> u8 {
+        match self {
+            Public::Park => 0,
+            Public::School | Public::Library => 2,
+            Public::Clinic => 3,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Public::Park => "park",
+            Public::School => "school",
+            Public::Library => "library",
+            Public::Clinic => "clinic",
+        }
+    }
+}
+
+/// Share of its lot a public building covers; the rest is a yard or
+/// forecourt.
+pub const PUBLIC_COVERAGE: f32 = 0.6;
 
 /// A building: a footprint, a height and floor space per use.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -123,6 +161,29 @@ impl Building {
 
     pub fn is_park(&self) -> bool {
         self.public == Some(Public::Park)
+    }
+
+    /// What the city puts up on lot `parcel` of `area_m2` for `kind`, on
+    /// `day`: a park, or a building of civic floor space covering
+    /// [`PUBLIC_COVERAGE`] of the lot.
+    pub fn public(kind: Public, parcel: ParcelId, area_m2: f32, day: u32) -> Building {
+        if kind == Public::Park {
+            return Building::park(parcel, area_m2, day);
+        }
+        let footprint = area_m2 * PUBLIC_COVERAGE;
+        let mut floor_m2 = [0.0; 5];
+        floor_m2[Use::Civic.index()] = footprint * kind.floors() as f32;
+        Building {
+            parcel,
+            footprint_m2: footprint,
+            floors: kind.floors(),
+            floor_m2,
+            parking: 0,
+            built_day: day,
+            start_ms: 0,
+            build_ms: 0,
+            public: Some(kind),
+        }
     }
 
     /// Simulation time (ms) at which it is finished and can be lived and
@@ -360,6 +421,15 @@ impl Land {
             self.occupant[moved.parcel as usize] = Some(id as BuildingId);
         }
         Some(gone)
+    }
+
+    /// Floor area of the city's own buildings of `kind` at each node.
+    pub fn public_floor_by_node(&self, kind: Public, node_count: usize) -> Vec<f32> {
+        let mut out = vec![0.0; node_count];
+        for b in self.buildings.iter().filter(|b| b.public == Some(kind)) {
+            out[self.parcels[b.parcel as usize].node as usize] += b.total_floor_m2();
+        }
+        out
     }
 
     /// Park area at each network node: parks count at the node their
