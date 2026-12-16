@@ -230,6 +230,13 @@ pub fn build_ms(floors: u8) -> u32 {
     ((2.0 + 0.8 * floors as f64) * MS_PER_HOUR as f64) as u32
 }
 
+/// Yearly household income from which a household pays for space: it
+/// looks for a large home (see [`lc_land::LARGE_HOME_M2`]), and lives in
+/// an ordinary one only while none is free. About one household in six.
+pub const RICH_INCOME: f32 = 90_000.0;
+/// Share of newcomers who are rich, until enough have moved in to tell.
+pub const RICH_SHARE: f32 = 0.17;
+
 /// Change in the housing rent level in each development round while
 /// homes are short or standing empty (see [`City::update_rent_level`]):
 /// 1% a round, so 30 rounds of shortage raise rents by a third.
@@ -1044,9 +1051,63 @@ impl City {
         }
     }
 
+    /// Households with at least [`RICH_INCOME`].
+    pub fn rich_households(&self) -> f32 {
+        self.population
+            .hh_income
+            .iter()
+            .filter(|&&i| i >= RICH_INCOME)
+            .count() as f32
+    }
+
+    /// Share of households who are rich, or [`RICH_SHARE`] until 100
+    /// have moved in.
+    pub fn rich_share(&self) -> f32 {
+        let households = self.population.household_count();
+        if households < 100 {
+            RICH_SHARE
+        } else {
+            self.rich_households() / households as f32
+        }
+    }
+
+    /// Large homes wanted: the rich households who live here, and the
+    /// rich among those who will move in within [`LEASE_UP_DAYS`], with
+    /// the same 5% between tenants as ordinary homes.
+    pub fn large_home_demand(&self) -> f32 {
+        let have = self.population.household_count() as f32;
+        let coming = (self
+            .housing_target()
+            .min(have + self.arrivals_per_day() * LEASE_UP_DAYS)
+            - have)
+            .max(0.0);
+        (self.rich_households() + coming * self.rich_share()) * 1.05
+    }
+
+    /// Market conditions developers see today: floor demand per use and
+    /// the demand for large homes.
+    pub fn market_today(&self) -> Market {
+        Market {
+            demand_m2: self.floor_demand(),
+            large_home_demand: self.large_home_demand(),
+            ..self.market.clone()
+        }
+    }
+
+    /// Floor area wanted per use. Ordinary housing leaves out the rich
+    /// households a large home already houses or will (see
+    /// [`City::large_home_demand`]).
     pub fn floor_demand(&self) -> [f32; 5] {
         let have = self.population.household_count() as f32;
         let target = self.housing_target();
+        let large_homes: f32 = self
+            .land
+            .buildings
+            .iter()
+            .filter(|b| b.has_large_homes())
+            .map(|b| b.units(Use::Housing))
+            .sum();
+        let in_large = large_homes.min(self.large_home_demand() / 1.05);
         let households = target.min(have + self.arrivals_per_day() * LEASE_UP_DAYS);
         let share = if target > 0.0 {
             households / target
@@ -1055,7 +1116,8 @@ impl City {
         };
         let jobs = self.jobs_with_base(self.base_jobs as f32 * share);
         let mut m2 = [0.0; 5];
-        m2[Use::Housing.index()] = households * 1.05 * Use::Housing.m2_per_unit();
+        m2[Use::Housing.index()] =
+            (households - in_large).max(0.0) * 1.05 * Use::Housing.m2_per_unit();
         for u in [Use::Retail, Use::Office, Use::Workshop] {
             m2[u.index()] = jobs[u.index()] * u.m2_per_unit();
         }
@@ -1133,12 +1195,48 @@ impl City {
     /// Vacant homes per node in buildings finished by time `t_ms`: nobody
     /// moves into a building site.
     pub fn vacant_homes_at(&self, t_ms: SimTime) -> Vec<f32> {
+        let (ordinary, large) = self.vacant_homes_by_size_at(t_ms);
+        ordinary.iter().zip(large).map(|(a, b)| a + b).collect()
+    }
+
+    /// Vacant ordinary and large homes per node (see
+    /// [`City::vacant_homes`]). At each node rich households (see
+    /// [`RICH_INCOME`]) are taken to fill its large homes first.
+    pub fn vacant_homes_by_size(&self) -> (Vec<f32>, Vec<f32>) {
+        self.vacant_homes_by_size_at(self.now)
+    }
+
+    /// As [`City::vacant_homes_by_size`], in buildings finished by `t_ms`.
+    pub fn vacant_homes_by_size_at(&self, t_ms: SimTime) -> (Vec<f32>, Vec<f32>) {
         let n = self.network.node_count();
-        let mut v = self.land.units_by_node_ready(Use::Housing, n, t_ms);
-        for &home in &self.population.hh_home {
-            v[home as usize] -= 1.0;
+        let mut large = self.land.large_homes_by_node_ready(n, t_ms);
+        let mut ordinary: Vec<f32> = self
+            .land
+            .units_by_node_ready(Use::Housing, n, t_ms)
+            .iter()
+            .zip(&large)
+            .map(|(all, l)| all - l)
+            .collect();
+        let mut rich = vec![0.0f32; n];
+        for (&home, &income) in self
+            .population
+            .hh_home
+            .iter()
+            .zip(&self.population.hh_income)
+        {
+            if income >= RICH_INCOME {
+                rich[home as usize] += 1.0;
+            }
         }
-        v
+        for &home in &self.population.hh_home {
+            ordinary[home as usize] -= 1.0;
+        }
+        for i in 0..n {
+            let in_large = rich[i].min(large[i]);
+            large[i] -= in_large;
+            ordinary[i] += in_large;
+        }
+        (ordinary, large)
     }
 
     /// Vacant jobs per node: workplace units in finished buildings minus
@@ -1324,6 +1422,7 @@ impl City {
                 let l = self.location();
                 self.appeal = self.measure_appeal(&l);
                 self.update_rent_level(midnight + hour * MS_PER_HOUR);
+                self.move_up(&l, midnight + hour * MS_PER_HOUR);
                 self.reconsider_cars(&l);
                 let workers = self
                     .population
@@ -1367,7 +1466,7 @@ impl City {
             .iter()
             .map(|b| b.built_day as u64 == day && b.build_ms > 0)
             .collect();
-        self.market.demand_m2 = self.floor_demand();
+        self.market = self.market_today();
         // Round 0 keeps the seed a whole day's round had.
         let seed = self.seed
             ^ 0xDE5E_1095
@@ -1414,10 +1513,11 @@ impl City {
         if max == 0 {
             return none;
         }
-        let homes = self.vacant_homes_at(t_ms);
+        let (homes, large_homes) = self.vacant_homes_by_size_at(t_ms);
         let jobs = self.vacant_jobs_at(t_ms);
         // Only whole vacant units can take a household or a worker.
-        let free_homes: f32 = homes.iter().map(|h| h.max(0.0).floor()).sum();
+        let whole = |v: &[f32]| v.iter().map(|h| h.max(0.0).floor()).sum::<f32>();
+        let (free_homes, free_large) = (whole(&homes), whole(&large_homes));
         // Empty office space hires nobody: openings are the jobs firms
         // need (see [`City::job_demand`]) that are not yet filled, as far
         // as there is room for them.
@@ -1433,47 +1533,108 @@ impl City {
             .map(|j| j.max(0.0).floor())
             .sum::<f32>()
             .min(openings.max(0.0));
-        let arrivals = (free_homes
+        let arrivals = (free_homes + free_large)
             .min(free_jobs / self.workers_per_household())
-            .floor() as u32)
-            .min(max);
-        if arrivals == 0 {
+            .min(max as f32)
+            .floor();
+        // Newcomers are rich in the usual share (see [`RICH_SHARE`]): the
+        // rich take free large homes first, everyone else ordinary ones.
+        let rich = (arrivals * RICH_SHARE).round();
+        let rich_large = rich.min(free_large);
+        let others = (arrivals - rich_large).min(free_homes);
+        let rich_ordinary = (rich - rich_large).min(others);
+        let batches = [
+            (others - rich_ordinary, &homes, 0.0, RICH_INCOME),
+            (rich_ordinary, &homes, RICH_INCOME, 0.0),
+            (rich_large, &large_homes, RICH_INCOME, 0.0),
+        ];
+        let total = rich_large + others;
+        if total < 1.0 {
             return none;
         }
-        // Newcomers prefer homes with good access to jobs.
-        let spec = lc_agents::PopulationSpec {
-            households: arrivals,
-            homes: homes
-                .iter()
-                .enumerate()
-                .filter(|(_, h)| **h >= 1.0)
-                .map(|(i, h)| (i as u32, h * (0.5 + loc.household_jobs(i))))
-                .collect(),
-            jobs: jobs
-                .iter()
-                .enumerate()
-                .filter(|(_, j)| **j >= 1.0)
-                .map(|(i, j)| (i as u32, *j))
-                .collect(),
-            schools: self.schools(),
-            car_need: (0..self.network.node_count())
-                .map(|i| loc.car_dependence(i))
-                .collect(),
-        };
-        let seed = self.seed
+        let first = self.population.person_count();
+        let day_seed = self.seed
             ^ 0x6A09_E667
             ^ self.day().wrapping_mul(0xBB67_AE85_84CA_A73B)
             ^ hour.wrapping_mul(0x3C6E_F372_FE94_F82B);
-        let newcomers = lc_agents::generate(&spec, seed);
-        let first = self.population.person_count();
-        self.population.extend(newcomers);
+        for (i, (count, vacant, min_income, max_income)) in batches.into_iter().enumerate() {
+            if count < 1.0 {
+                continue;
+            }
+            // Newcomers prefer homes with good access to jobs.
+            let spec = lc_agents::PopulationSpec {
+                min_income,
+                max_income,
+                households: count as u32,
+                homes: vacant
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, h)| **h >= 1.0)
+                    .map(|(i, h)| (i as u32, h * (0.5 + loc.household_jobs(i))))
+                    .collect(),
+                jobs: jobs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, j)| **j >= 1.0)
+                    .map(|(i, j)| (i as u32, *j))
+                    .collect(),
+                schools: self.schools(),
+                car_need: (0..self.network.node_count())
+                    .map(|i| loc.car_dependence(i))
+                    .collect(),
+            };
+            let seed = day_seed ^ (i as u64).wrapping_mul(0x5249_4348);
+            let newcomers = lc_agents::generate(&spec, seed);
+            self.population.extend(newcomers);
+        }
         self.trade_commuters(first);
         self.assign_schools();
         Arrival {
             at_ms,
-            households: arrivals,
+            households: total as u32,
             people: (self.population.person_count() - first) as u32,
         }
+    }
+
+    /// Rich households living in ordinary homes move into the large homes
+    /// standing empty in buildings finished by `t_ms`, the best-connected
+    /// first.
+    fn move_up(&mut self, loc: &Location, t_ms: SimTime) {
+        let (_, mut large) = self.vacant_homes_by_size_at(t_ms);
+        let mut free: Vec<usize> = (0..large.len()).filter(|&i| large[i] >= 1.0).collect();
+        if free.is_empty() {
+            return;
+        }
+        free.sort_by(|&a, &b| {
+            loc.household_jobs(b)
+                .total_cmp(&loc.household_jobs(a))
+                .then(a.cmp(&b))
+        });
+        let n = self.network.node_count();
+        // Large homes at each node not yet taken by its own rich households.
+        let mut spare = self.land.large_homes_by_node_ready(n, t_ms);
+        let pop = &self.population;
+        let mut moves = Vec::new();
+        let mut next = 0;
+        for (h, (&home, &income)) in pop.hh_home.iter().zip(&pop.hh_income).enumerate() {
+            if income < RICH_INCOME {
+                continue;
+            }
+            let home = home as usize;
+            if spare[home] >= 1.0 {
+                // Already in one of its node's large homes.
+                spare[home] -= 1.0;
+                continue;
+            }
+            while next < free.len() && large[free[next]] < 1.0 {
+                next += 1;
+            }
+            let Some(&to) = free.get(next) else { break };
+            large[to] -= 1.0;
+            spare[to] -= 1.0;
+            moves.push((h as u32, to as u32));
+        }
+        self.population.move_households(&moves);
     }
 
     /// Each day a few households (about one in fifty: when a car wears
@@ -1688,10 +1849,7 @@ impl City {
         }
         self.apply_policies();
         let loc = self.location();
-        let market = Market {
-            demand_m2: self.floor_demand(),
-            ..self.market.clone()
-        };
+        let market = self.market_today();
         Some(lc_land::develop::appraise(
             &self.land,
             &loc,
@@ -1703,7 +1861,7 @@ impl City {
 
     /// One development round with location quality already measured.
     fn develop_at(&mut self, loc: &Location, share: f64) -> RoundReport {
-        self.market.demand_m2 = self.floor_demand();
+        self.market = self.market_today();
         let seed = self.seed ^ 0xDE5E_1095 ^ self.day().wrapping_mul(0x2545_F491_4F6C_DD1D);
         let day = self.day() as u32;
         let report = lc_land::develop(

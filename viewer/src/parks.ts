@@ -43,6 +43,8 @@ const PARK_TREE_SIZE = 1.35;
 const SAME_M = 1;
 /** Open ground this close to another piece of park is part of it, metres. */
 const OPEN_TOUCH_M = 1.5;
+/** Open ground's lawn reaches this far under a park lot beside it, metres. */
+const OPEN_REACH_M = 3;
 /** A run of lots along a street longer than this gets an entrance in its middle too. */
 const LONG_RUN = 6;
 
@@ -109,30 +111,75 @@ function quadGap(a: P[], b: P[]): number {
 export function parkGroups(lots: { c: P[]; centre: P; open?: boolean }[]): { members: number[]; links: [number, number][] }[] {
   const touching = (a: { c: P[]; open?: boolean }, b: { c: P[]; open?: boolean }) =>
     a.c.some((p) => b.c.some((q) => near(p, q))) || ((a.open || b.open) && quadGap(a.c, b.c) <= OPEN_TOUCH_M);
-  const seen = new Array(lots.length).fill(false);
-  const out: { members: number[]; links: [number, number][] }[] = [];
-  for (let s = 0; s < lots.length; s++) {
-    if (seen[s]) continue;
-    const members = [s];
-    const links: [number, number][] = [];
-    seen[s] = true;
-    for (;;) {
-      let best: [number, number, number] | undefined;
-      for (const m of members) {
-        for (let o = 0; o < lots.length; o++) {
-          if (seen[o] || !touching(lots[m], lots[o])) continue;
-          const d = dist(lots[m].centre, lots[o].centre);
-          if (!best || d < best[2]) best = [m, o, d];
+  // Pieces that touch, found through a grid (a big park has hundreds of
+  // pieces), then joined nearest centres first (Kruskal).
+  const grid = new Grid(lots.map((l) => l.c), OPEN_TOUCH_M + SAME_M);
+  const pairs: [number, number, number][] = [];
+  for (let i = 0; i < lots.length; i++) {
+    for (const j of grid.near(lots[i].c, OPEN_TOUCH_M + SAME_M)) {
+      if (j > i && touching(lots[i], lots[j])) pairs.push([dist(lots[i].centre, lots[j].centre), i, j]);
+    }
+  }
+  pairs.sort((x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2]);
+  const root = lots.map((_, i) => i);
+  const find = (i: number): number => (root[i] === i ? i : (root[i] = find(root[i])));
+  const tree: [number, number][] = [];
+  for (const [, i, j] of pairs) {
+    if (find(i) === find(j)) continue;
+    root[find(i)] = find(j);
+    tree.push([i, j]);
+  }
+  const byRoot = new Map<number, { members: number[]; links: [number, number][] }>();
+  for (let i = 0; i < lots.length; i++) {
+    const r = find(i);
+    if (!byRoot.has(r)) byRoot.set(r, { members: [], links: [] });
+    byRoot.get(r)!.members.push(i);
+  }
+  for (const l of tree) byRoot.get(find(l[0]))!.links.push(l);
+  return [...byRoot.values()];
+}
+
+/** Pieces of park bucketed by where they lie, to find those near a point or piece quickly. */
+class Grid {
+  private cells = new Map<string, number[]>();
+  constructor(
+    private quads: P[][],
+    pad: number,
+    private size = 10,
+  ) {
+    quads.forEach((q, i) => {
+      const [x0, y0, x1, y1] = this.box(q, pad);
+      for (let gx = x0; gx <= x1; gx++) {
+        for (let gy = y0; gy <= y1; gy++) {
+          const k = `${gx},${gy}`;
+          const list = this.cells.get(k);
+          if (list) list.push(i);
+          else this.cells.set(k, [i]);
         }
       }
-      if (!best) break;
-      seen[best[1]] = true;
-      members.push(best[1]);
-      links.push([best[0], best[1]]);
-    }
-    out.push({ members, links });
+    });
   }
-  return out;
+
+  private box(q: P[], pad: number): [number, number, number, number] {
+    const xs = q.map((p) => p[0]);
+    const ys = q.map((p) => p[1]);
+    const g = (v: number) => Math.floor(v / this.size);
+    return [g(Math.min(...xs) - pad), g(Math.min(...ys) - pad), g(Math.max(...xs) + pad), g(Math.max(...ys) + pad)];
+  }
+
+  /** Pieces whose padded box shares a grid cell with quad `q`'s padded box. */
+  near(q: P[], pad: number): Set<number> {
+    const out = new Set<number>();
+    const [x0, y0, x1, y1] = this.box(q, pad);
+    for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) for (const i of this.cells.get(`${gx},${gy}`) ?? []) out.add(i);
+    return out;
+  }
+
+  /** Whether point p lies on any of the pieces `keep` allows. */
+  inside(p: P, keep: (i: number) => boolean = () => true): boolean {
+    const list = this.cells.get(`${Math.floor(p[0] / this.size)},${Math.floor(p[1] / this.size)}`) ?? [];
+    return list.some((i) => keep(i) && inQuad(p, this.quads[i]));
+  }
 }
 
 /**
@@ -234,10 +281,19 @@ export function buildParks(
     b.wall(q[0], q[2], a[0], a[2], h, h + 0.45, BENCH);
   };
 
+  const pieces = new Grid(
+    lots.map((l) => l.c),
+    0,
+  );
   for (const { members, links } of parkGroups(lots)) {
     const mine = members.map((i) => lots[i]);
     const area = mine.reduce((s, l) => s + l.area, 0);
-    // Lawn over every lot, striped along each lot's own street.
+    // Lawn over every lot, striped along each lot's own street. Open
+    // ground reaches under the lots beside it, so no strip of plain grass
+    // (nor a notch where a lot runs at a slant to the squares) shows
+    // between them.
+    const mineSet = new Set(members);
+    const onALot = (q: P) => pieces.inside(q, (i) => mineSet.has(i) && !lots[i].open);
     for (const l of mine) {
       const [c0, c1, , c3] = l.c;
       const width = dist(c0, c1);
@@ -245,14 +301,23 @@ export function buildParks(
       const u: P = [(c1[0] - c0[0]) / width, (c1[1] - c0[1]) / width];
       const v: P = [(c3[0] - c0[0]) / depth, (c3[1] - c0[1]) / depth];
       const pt = (a: number, d: number): P => [c0[0] + u[0] * a + v[0] * d, c0[1] + u[1] * a + v[1] * d];
-      const nu = Math.max(1, Math.round(width / CELL_M));
-      const nv = Math.max(1, Math.round(depth / CELL_M));
+      let [lo, hi, near0, far1] = [0, width, 0, depth];
+      if (l.open) {
+        const along = [0.3, width / 2, width - 0.3];
+        const back = [0.3, depth / 2, depth - 0.3];
+        if (back.some((d) => onALot(pt(-OPEN_REACH_M, d)))) lo = -OPEN_REACH_M;
+        if (back.some((d) => onALot(pt(width + OPEN_REACH_M, d)))) hi = width + OPEN_REACH_M;
+        if (along.some((a) => onALot(pt(a, -OPEN_REACH_M)))) near0 = -OPEN_REACH_M;
+        if (along.some((a) => onALot(pt(a, depth + OPEN_REACH_M)))) far1 = depth + OPEN_REACH_M;
+      }
+      const nu = Math.max(1, Math.round((hi - lo) / CELL_M));
+      const nv = Math.max(1, Math.round((far1 - near0) / CELL_M));
       for (let a = 0; a < nu; a++) {
         for (let d = 0; d < nv; d++) {
-          const [a0, a1] = [(a * width) / nu, ((a + 1) * width) / nu];
-          const [d0, d1] = [(d * depth) / nv, ((d + 1) * depth) / nv];
+          const [a0, a1] = [lo + (a * (hi - lo)) / nu, lo + ((a + 1) * (hi - lo)) / nu];
+          const [d0, d1] = [near0 + (d * (far1 - near0)) / nv, near0 + ((d + 1) * (far1 - near0)) / nv];
           const y = l.open ? OPEN_LAWN_Y : LAWN_Y;
-          upward(b, [at(pt(a0, d0), y), at(pt(a1, d0), y), at(pt(a1, d1), y), at(pt(a0, d1), y)], d % 2 ? GRASS_DARK : GRASS);
+          upward(b, [at(pt(a0, d0), y), at(pt(a1, d0), y), at(pt(a1, d1), y), at(pt(a0, d1), y)], d % 2 && !l.open ? GRASS_DARK : GRASS);
         }
       }
     }
@@ -333,7 +398,7 @@ export function buildParks(
           const p: P = [c0[0] + u[0] * ta + v[0] * td, c0[1] + u[1] * ta + v[1] * td];
           // Within the park, though it may stray onto a neighbouring park lot,
           // Its crown stays over the park: the trunk at least this far in.
-          const inside = (q: P) => mine.some((o) => inQuad(q, o.c));
+          const inside = (q: P) => pieces.inside(q, (i) => mineSet.has(i));
           if (![[0, 0], [CROWN_IN_M, 0], [-CROWN_IN_M, 0], [0, CROWN_IN_M], [0, -CROWN_IN_M]].every(([dx, dy]) => inside([p[0] + dx, p[1] + dy]))) continue;
           if (dist(p, heart.centre) < keepClear) continue;
           if (drawn.some(([s, e]) => toSegment(p, s, e) < PATH_HALF_M + 2)) continue;

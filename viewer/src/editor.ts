@@ -73,6 +73,8 @@ const MIN_RADIUS = 10;
 const MAX_RADIUS = 2000;
 /** Shortest road worth building, metres (both ends would snap together). */
 const MIN_ROAD = 2;
+/** Width of a park stroke's preview: about what the brush paints off the lots, metres. */
+const PARK_STROKE_M = 14;
 /** A drag paints a freeform road with a point this often, metres. */
 const PAINT_STEP_M = 45;
 /** What the public-building tool builds, by the numbers `Sim.public_at` uses. */
@@ -146,7 +148,7 @@ export class Editor {
   /** The city's parks: 8 floats per park, its lot's corners (see `Sim.parks`). */
   private parks: Float32Array<ArrayBufferLike> = new Float32Array();
   /** While painting parks with a drag: whether lots become parks (or stop being parks), and where a lot was last sent. */
-  private paint?: { on: boolean; last: Point };
+  private paint?: { on: boolean; last: Point; points: Point[] };
   /** A park click is waiting for its answer, to say if there was no lot. */
   private parkClick = false;
   /** What the public-building tool puts up: 2 school, 3 library, 4 clinic (as `Sim.public_at`). */
@@ -259,8 +261,11 @@ export class Editor {
         this.startDrag();
       }
       if (this.dragging && this.paint && this.cursor && dist(this.paint.last, this.cursor) >= PARK_PAINT_STEP_M) {
+        // The stroke is drawn here as it goes and laid out in one go when
+        // the button comes up: one rebuild per stroke, not per step.
         this.paint.last = this.cursor;
-        this.parkAt(this.cursor, this.paint.on);
+        this.paint.points.push(this.cursor);
+        this.showPreview();
       }
       if (this.dragging && this.tool === "road" && this.editable && this.shape === "freeform" && this.pts.length && this.cursor) {
         const last = this.pts[this.pts.length - 1];
@@ -731,8 +736,7 @@ export class Editor {
     if (this.tool === "park" && this.downGround) {
       // A drag paints parks, or clears them if it starts in one.
       const on = !this.inPark(this.downGround);
-      this.paint = { on, last: this.downGround };
-      this.parkAt(this.downGround, on);
+      this.paint = { on, last: this.downGround, points: [this.downGround] };
       this.flash(on ? "Laying out parks: drag across the lots…" : "Clearing parks…", false);
       return;
     }
@@ -750,8 +754,14 @@ export class Editor {
     const was = this.dragging;
     this.dragging = false;
     if (this.paint) {
-      if (commit && this.cursor) this.parkAt(this.cursor, this.paint.on);
+      const { on, points } = this.paint;
+      if (commit && this.cursor) points.push(this.cursor);
       this.paint = undefined;
+      if (commit) {
+        this.send({ type: "parkStroke", points: points.flat(), on });
+        this.flash(on ? "Laying out the park…" : "Clearing parks…", false);
+      }
+      this.showPreview();
       return;
     }
     if (!was || this.tool !== "road" || !this.editable) return;
@@ -1009,6 +1019,11 @@ export class Editor {
     const px = this.view.metresPerPixel();
     const layers: PreviewLayer[] = [];
     this.showGhost(layers, px);
+    if (this.paint) {
+      // The park stroke so far, about as wide as the brush paints.
+      const line = this.paint.points.length > 1 ? this.paint.points : [this.paint.points[0], this.paint.points[0]];
+      layers.push({ line, width: PARK_STROKE_M, color: this.paint.on ? 0x4f8f3a : 0xb83a2e, opacity: 0.55 });
+    }
     // Roads on their way to the simulation.
     for (const { road } of this.pending) {
       if (road.length >= 2) layers.push({ line: road, width: ROAD_WIDTH[this.kind] ?? 8, color: PENDING_COLOR, opacity: 0.55 });
@@ -1100,7 +1115,7 @@ export class Editor {
       const ok = lot.public !== kind;
       const floors = this.forms[kind] ?? (kind === 1 ? 0 : 2);
       const footprint = lot.area * (this.forms[0] ?? 0.6);
-      this.view.setGhost(`lot:${lot.index}:${kind}:${lot.corners.flat().join(",")}`, ok, () => this.view.lotModel(lot.corners, footprint, floors, lot.lane));
+      this.view.setGhost(`lot:${lot.index}:${kind}:${lot.corners.flat().join(",")}`, ok, () => this.view.lotModel(lot.corners, footprint, floors, lot.lane, kind));
       layers.push({ line: [...lot.corners, lot.corners[0]], width: Math.max(1.5, 3 * px), color: ok ? JOIN_COLOR : BAD_COLOR, opacity: 0.95 });
       return;
     }
