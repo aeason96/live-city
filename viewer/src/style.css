@@ -307,7 +307,9 @@ body.open-hud #hud, body.open-side #side { opacity: 1; visibility: visible; tran
   input[type="range"] { height: 30px; }
 
   #tools { left: calc(var(--safe-l) + var(--gap)); right: calc(var(--safe-r) + var(--gap)); transform: none; max-width: none; padding: 5px 6px 6px; border-radius: 16px; }
-  .palette { overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x proximity; mask-image: linear-gradient(90deg, #000 92%, transparent); -webkit-mask-image: linear-gradient(90deg, #000 92%, transparent); padding-right: 16px; }
+  .palette { overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x proximity; }
+  /* Undo stays in reach: pinned at the right end while the rest scrolls under it. */
+  .group[data-group="edit"] { order: 99; position: sticky; right: 0; z-index: 1; margin-left: auto; padding-left: 8px; background: var(--glass); border-left: 2px solid rgba(20, 20, 20, 0.2); box-shadow: -10px 0 10px -6px rgba(20, 20, 20, 0.18); }
   .palette::-webkit-scrollbar { display: none; }
   .group { flex: none; scroll-snap-align: start; }
   .group-label { display: none; }
