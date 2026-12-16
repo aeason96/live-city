@@ -107,6 +107,8 @@ jobs:
         run: node viewer/test/daylight.mjs
       - name: Placement previews find the lot under the cursor
         run: node viewer/test/placement.mjs
+      - name: A park's pond and clearing stay inside the park
+        run: node viewer/test/parks.mjs
       - name: Viewer type-checks and builds
         working-directory: viewer
         run: |

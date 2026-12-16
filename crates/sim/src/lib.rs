@@ -778,6 +778,16 @@ impl City {
         self.set_public(parcel, on.then_some(Public::Park))
     }
 
+    /// Lays out lot `parcel` as a park only if nothing stands on it: how
+    /// a stroke of the park brush spreads, so painting never takes a
+    /// home, a shop or a school down (replacing one is [`City::set_park`],
+    /// asked for lot by lot). Returns whether anything changed.
+    pub fn paint_park(&mut self, parcel: usize) -> bool {
+        parcel < self.land.parcels.len()
+            && self.land.occupant[parcel].is_none()
+            && self.set_park(parcel, true)
+    }
+
     /// Lays out park on the open ground of cell `c` (see
     /// [`lc_land::ParkCell`]), or clears it (`on` false): how a park
     /// reaches past the lots along its street, or fills land no lot

@@ -22,7 +22,7 @@ pub const SHAPE_CIRCLE: u32 = 3;
 /// Floats per building record in [`Sim::buildings`].
 pub const BUILDING_STRIDE: usize = 18;
 /// Floats per lot record in [`Sim::lots`].
-pub const LOT_STRIDE: usize = 8;
+pub const LOT_STRIDE: usize = 9;
 /// Floats per mover position: `[x, y, dir_x, dir_y]`.
 pub const MOVER_STRIDE: usize = 4;
 /// Floats per car record in [`Sim::cars_at`]: a mover plus the car's id.
@@ -597,11 +597,12 @@ impl Sim {
     }
 
     /// Every laid-out lot, [`LOT_STRIDE`] floats each: `[x0, y0, x1, y1,
-    /// depth_m, area_m2, lane, public]`, where the front edge runs along
+    /// depth_m, area_m2, lane, public, built]`, where the front edge runs along
     /// the sidewalk from (x0, y0) to (x1, y1) and the lot reaches
     /// `depth_m` back on its left (as in [`Sim::buildings`]); `lane` is 1
     /// on a lot no van can reach; `public` is what the city keeps there,
-    /// numbered as in [`Sim::public_at`]. Lots without a shape are left
+    /// numbered as in [`Sim::public_at`]; `built` is 1 where anything
+    /// stands (a park too), 0 on an empty lot. Lots without a shape are left
     /// out. The viewer previews parks and public buildings on these.
     pub fn lots(&self) -> Vec<f32> {
         let land = &self.city.land;
@@ -616,7 +617,18 @@ impl Sim {
                 .and_then(|k| PUBLICS.iter().position(|&q| q == k))
                 .map_or(0, |k| k + 1);
             let lane = if p.vehicle_access { 0.0 } else { 1.0 };
-            out.extend_from_slice(&[x0, y0, x1, y1, p.depth_m, p.area_m2, lane, public as f32]);
+            let built = if land.occupant[i].is_some() { 1.0 } else { 0.0 };
+            out.extend_from_slice(&[
+                x0,
+                y0,
+                x1,
+                y1,
+                p.depth_m,
+                p.area_m2,
+                lane,
+                public as f32,
+                built,
+            ]);
         }
         out
     }
@@ -639,6 +651,17 @@ impl Sim {
         match self.city.land.parcel_at(x, y) {
             Some(p) => self.city.set_park(p as usize, on),
             None => self.city.paint_park_cells(x, y, PARK_BRUSH_CELLS, on) > 0,
+        }
+    }
+
+    /// Paints park at (x, y), as a stroke of the park brush does: the lot
+    /// there becomes a park only if it is empty (see [`City::paint_park`]);
+    /// off the lots, the open ground around it. Never takes anything
+    /// down. Returns false if nothing changed.
+    pub fn paint_park_at(&mut self, x: f32, y: f32) -> bool {
+        match self.city.land.parcel_at(x, y) {
+            Some(p) => self.city.paint_park(p as usize),
+            None => self.city.paint_park_cells(x, y, PARK_BRUSH_CELLS, true) > 0,
         }
     }
 
@@ -1609,6 +1632,12 @@ mod tests {
             .find(|r| r[..4] == sim.lot_outline(lot)[..4])
             .expect("the lot is still there");
         assert_eq!(r[7], 3.0, "a library");
+        assert_eq!(r[8], 1.0, "built on");
+        // Painting park over it takes nothing down; asking for it lot by lot does.
+        assert!(!sim.paint_park_at(x, y));
+        assert_eq!(sim.public_at(x, y), 3);
+        assert!(sim.set_park_at(x, y, true));
+        assert_eq!(sim.public_at(x, y), 1);
         let forms = sim.public_forms();
         assert_eq!(forms.len(), 1 + PUBLICS.len());
         assert!(forms[0] > 0.0 && forms[0] <= 1.0);
