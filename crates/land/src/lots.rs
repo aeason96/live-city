@@ -365,7 +365,18 @@ pub fn standing_lots(
             let mid = mul(add(lot.front[0], lot.front[1]), 0.5);
             // The frontage street: the one whose setback line the front
             // runs along, with the lot on its far side.
-            let own = (0..streets.len())
+            // Streets near the front: setbacks are at most a few metres
+            // more than the widest street's half width.
+            let near = |p: P, r: f32| [sub(p, [r, r]), add(p, [r, r])];
+            let mut candidates: Vec<usize> =
+                cells_of(&[near(lot.front[0], 15.0), near(lot.front[1], 15.0)].concat())
+                    .iter()
+                    .flat_map(|c| grid.cells.get(c).into_iter().flatten().copied())
+                    .collect();
+            candidates.sort_unstable();
+            candidates.dedup();
+            let own = candidates
+                .into_iter()
                 .filter(|&i| streets[i].frontage)
                 .map(|i| {
                     let (a, b) = grid.segment(i);
@@ -400,6 +411,27 @@ pub fn standing_lots(
                     };
                     (!grid.hits_street(&l.corners(), own)).then_some(l)
                 })
+        })
+        .collect()
+}
+
+/// The lots in `fresh` that overlap none of `kept`, in order.
+pub fn clear_of(fresh: Vec<Lot>, kept: &[Lot]) -> Vec<Lot> {
+    let mut cells: std::collections::BTreeMap<(i32, i32), Vec<usize>> = Default::default();
+    for (i, k) in kept.iter().enumerate() {
+        for c in cells_of(&k.corners()) {
+            cells.entry(c).or_default().push(i);
+        }
+    }
+    fresh
+        .into_iter()
+        .filter(|l| {
+            let r = l.corners();
+            !cells_of(&r).iter().any(|c| {
+                cells
+                    .get(c)
+                    .is_some_and(|ks| ks.iter().any(|&k| rects_overlap(&r, &kept[k].corners())))
+            })
         })
         .collect()
 }

@@ -5,7 +5,8 @@ import { MapControls } from "three/examples/jsm/controls/MapControls.js";
 import { BUILT_DAY, STRIDE as BUILDING_STRIDE, Site, buildBuildings } from "./buildings";
 import { hash01, liftGeometry } from "./mesh";
 import type { Line, Station } from "./protocol";
-import { Roads } from "./roads";
+import type { Box } from "./terrain";
+import { Roads, junctions, pairKey, recordsByPair } from "./roads";
 import { SignalHeads } from "./signals";
 import { Land, StreetLevels, type TerrainData } from "./terrain";
 import { Fleet } from "./vehicles";
@@ -16,6 +17,13 @@ import { stationGeometry, stopGeometry, tramTrack, type TransitKind } from "./st
 const MAX_PIXEL_RATIO = 2;
 /** On hills, street surfaces are built from pieces this long, to follow the ground. */
 const DRAPE_STEP_M = 4;
+/** Side of a patch of street meshes, metres. */
+const ROAD_TILE_M = 200;
+/**
+ * How far an edited street reaches, metres: the street levels, junction
+ * plateaus and ground shaped round it, which the streets nearby drape on.
+ */
+const EDIT_REACH_M = 40;
 
 /** Converts simulation metres (x east, y north) to scene coordinates. */
 function toScene(x: number, y: number, centre: THREE.Vector2): [number, number] {
@@ -87,7 +95,10 @@ export class CityScene {
   private gridOn = false;
   private levels = new StreetLevels(new Uint32Array(), new Float32Array(), new Float32Array());
   private bridges?: Uint8Array;
-  private roads?: Roads;
+  /** Street meshes in square patches, so an edit redraws only the patches near it. */
+  private roadTiles = new Map<number, { roads: Roads; box: Box }>();
+  /** What each drawn street looked like, by `pairKey`, to find what an edit changed. */
+  private drawnStreets = new Map<number, { sig: string; box: Box }>();
   private streetRecords?: Uint32Array;
   private buildings?: THREE.Group;
   /** Buildings going up today, with when work starts and ends (s). */
@@ -245,6 +256,13 @@ export class CityScene {
       this.land.dispose();
     }
     this.land = new Land(terrain, size, (x, y) => toScene(x, y, this.centre));
+    // A new world: every street patch is drawn afresh.
+    for (const { roads } of this.roadTiles.values()) {
+      this.scene.remove(roads.group);
+      roads.dispose();
+    }
+    this.roadTiles.clear();
+    this.drawnStreets.clear();
     this.land.showGrid(this.gridOn);
     this.scene.add(this.land.group);
     const sc = this.sun.shadow.camera;
@@ -310,8 +328,9 @@ export class CityScene {
     this.positions = positions;
     this.bridges = bridges;
     this.levels = new StreetLevels(streets, positions, heights);
-    this.land?.conform(streets, this.levels);
-    this.setStreets(streets);
+    const changed = this.streetChanges(streets, bridges?.length === streets.length / 4 ? bridges : undefined);
+    this.land?.conform(streets, this.levels, changed);
+    this.setStreets(streets, changed);
     const pos = (n: number) => toScene(positions[2 * n], positions[2 * n + 1], this.centre);
     this.signalHeads.set(signals, streets, positions, pos, this.sceneLift);
     clearGroup(this.lines);
@@ -481,25 +500,112 @@ export class CityScene {
     }
   }
 
-  /** Rebuilds the street surfaces, e.g. after a street was changed. */
-  setStreets(streets: Uint32Array) {
+  /**
+   * Where the streets changed since they were last drawn: a box round
+   * each street added, removed or moved (or whose ends changed level),
+   * grown by the reach of the junctions, street levels and ground shaped
+   * round it. Undefined when nothing was drawn before.
+   */
+  private streetChanges(streets: Uint32Array, bridges?: Uint8Array): Box[] | undefined {
+    const positions = this.positions!;
+    const heights = this.levels.heights;
+    // Each street (both directions of a two-way street are one) as drawn now.
+    const now = new Map<number, { sig: string; box: Box }>();
+    for (let i = 0; i < streets.length / 4; i++) {
+      const [a, b, kind] = [streets[4 * i], streets[4 * i + 1], streets[4 * i + 2]];
+      if (kind === 4 || a === b) continue;
+      const [ax, ay, bx, by] = [positions[2 * a], positions[2 * a + 1], positions[2 * b], positions[2 * b + 1]];
+      const box: Box = [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
+      const pair = pairKey(a, b);
+      const sig = `${kind}|${bridges?.[i] ?? 0}|${ax},${ay},${bx},${by}|${heights[a] ?? 0},${heights[b] ?? 0}`;
+      const seen = now.get(pair);
+      now.set(pair, { sig: seen ? `${seen.sig}/${sig}` : sig, box });
+    }
+    const before = this.drawnStreets;
+    this.drawnStreets = now;
+    if (before.size === 0) return undefined;
+    const R = EDIT_REACH_M;
+    const reach = (b: Box): Box => [b[0] - R, b[1] - R, b[2] + R, b[3] + R];
+    const changed: Box[] = [];
+    for (const [pair, s] of now) if (before.get(pair)?.sig !== s.sig) changed.push(reach(s.box));
+    for (const [pair, s] of before) if (!now.has(pair)) changed.push(reach(s.box));
+    return changed;
+  }
+
+  /**
+   * Rebuilds the street surfaces after a street was changed: only the
+   * patches that reach into the `changed` areas (see `streetChanges`),
+   * all of them when it is undefined.
+   */
+  private setStreets(streets: Uint32Array, changed?: Box[]) {
     this.invalidate();
     const positions = this.positions!;
-    if (this.roads) {
-      this.scene.remove(this.roads.group);
-      this.roads.dispose();
-    }
     this.streetRecords = streets;
     const bridges = this.bridges?.length === streets.length / 4 ? this.bridges : undefined;
-    this.roads = new Roads(
-      streets,
-      (n) => toScene(positions[2 * n], positions[2 * n + 1], this.centre),
-      this.sceneLift,
-      bridges,
-      (sx, sz) => this.groundHeight(sx + this.centre.x, -sz + this.centre.y),
-      this.drapeStep,
-    );
-    this.scene.add(this.roads.group);
+    const T = ROAD_TILE_M;
+    const tileOf = (x: number, y: number) => Math.floor(x / T) * 100003 + Math.floor(y / T);
+
+    const tiles = new Map<number, Box>();
+    const grow = (t: number, b: Box) => {
+      const box = tiles.get(t);
+      if (box) {
+        box[0] = Math.min(box[0], b[0]);
+        box[1] = Math.min(box[1], b[1]);
+        box[2] = Math.max(box[2], b[2]);
+        box[3] = Math.max(box[3], b[3]);
+      } else tiles.set(t, [...b]);
+    };
+    // Each street record is drawn by the patch its midpoint is in, each
+    // junction by the patch its node is in.
+    const recsIn = new Map<number, number[]>();
+    const nodesIn = new Map<number, number[]>();
+    const push = (m: Map<number, number[]>, t: number, i: number) => {
+      const list = m.get(t);
+      if (list) list.push(i);
+      else m.set(t, [i]);
+    };
+    for (let i = 0; i < streets.length / 4; i++) {
+      const [a, b, kind] = [streets[4 * i], streets[4 * i + 1], streets[4 * i + 2]];
+      if (kind === 4 || a === b) continue;
+      const [ax, ay, bx, by] = [positions[2 * a], positions[2 * a + 1], positions[2 * b], positions[2 * b + 1]];
+      const t = tileOf((ax + bx) / 2, (ay + by) / 2);
+      push(recsIn, t, i);
+      grow(t, [Math.min(ax, bx) - 20, Math.min(ay, by) - 20, Math.max(ax, bx) + 20, Math.max(ay, by) + 20]);
+    }
+    const J = junctions(streets);
+    for (const [n, r] of J.sideRadius) {
+      const [x, y] = [positions[2 * n], positions[2 * n + 1]];
+      const t = tileOf(x, y);
+      push(nodesIn, t, n);
+      grow(t, [x - r, y - r, x + r, y + r]);
+    }
+
+    const dirty = (box: Box) => !changed || changed.some((c) => c[0] <= box[2] && box[0] <= c[2] && c[1] <= box[3] && box[1] <= c[3]);
+
+    for (const [t, old] of this.roadTiles) {
+      const box = tiles.get(t);
+      if (box && !dirty(old.box) && !dirty(box)) continue;
+      this.scene.remove(old.roads.group);
+      old.roads.dispose();
+      this.roadTiles.delete(t);
+    }
+    // Tiles in ascending order, so the scene never depends on map order.
+    for (const t of [...tiles.keys()].sort((p, q) => p - q)) {
+      if (this.roadTiles.has(t)) continue;
+      const roads = new Roads(
+        streets,
+        (n) => toScene(positions[2 * n], positions[2 * n + 1], this.centre),
+        this.sceneLift,
+        bridges,
+        (sx, sz) => this.groundHeight(sx + this.centre.x, -sz + this.centre.y),
+        this.drapeStep,
+        recsIn.get(t) ?? [],
+        nodesIn.get(t) ?? [],
+        J,
+      );
+      this.scene.add(roads.group);
+      this.roadTiles.set(t, { roads, box: tiles.get(t)! });
+    }
     this.colorStreets(this.volume);
   }
 
@@ -531,7 +637,10 @@ export class CityScene {
   colorStreets(volume?: Uint32Array) {
     this.invalidate();
     this.volume = volume;
-    this.roads?.color(volume);
+    const recs = this.streetRecords;
+    if (!recs) return;
+    const byPair = recordsByPair(recs);
+    for (const { roads } of this.roadTiles.values()) roads.color(volume, recs, byPair);
   }
 
   /**

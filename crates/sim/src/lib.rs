@@ -925,12 +925,7 @@ impl City {
                 .flatten()
                 .collect();
         let mut lots = kept.clone();
-        lots.extend(fresh.into_iter().filter(|l| {
-            let r = l.corners();
-            !kept
-                .iter()
-                .any(|k| lc_land::lots::rects_overlap(&r, &k.corners()))
-        }));
+        lots.extend(lc_land::lots::clear_of(fresh, &kept));
         // Nothing is built in the water or on slopes too steep to build.
         let mut grades = Vec::new();
         if let Some(t) = &self.terrain {

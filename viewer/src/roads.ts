@@ -68,14 +68,66 @@ const MARKINGS: Marking[][] = [
 export const SURFACE_Y = { side: 0.12, road: 0.22, mark: 0.3, barrier: 0.32 };
 const Y = SURFACE_Y;
 
-function surface(offset: number, opts: THREE.MeshLambertMaterialParameters = {}): THREE.Material {
-  return new THREE.MeshLambertMaterial({
-    vertexColors: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -offset,
-    polygonOffsetUnits: -offset * 4,
-    ...opts,
-  });
+/** Surface materials by layer, shared by every patch of streets. */
+const SURFACES = new Map<number, THREE.Material>();
+function surface(offset: number): THREE.Material {
+  let m = SURFACES.get(offset);
+  if (!m) {
+    m = new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -offset,
+      polygonOffsetUnits: -offset * 4,
+    });
+    SURFACES.set(offset, m);
+  }
+  return m;
+}
+
+/** One number for the street between nodes a and b, either way round. */
+export function pairKey(a: number, b: number): number {
+  return Math.min(a, b) * 4294967296 + Math.max(a, b);
+}
+
+/** Street record indices by `pairKey`: both directions of a two-way street. */
+export function recordsByPair(recs: Uint32Array): Map<number, number[]> {
+  const out = new Map<number, number[]>();
+  for (let i = 0; i < recs.length / 4; i++) {
+    const k = pairKey(recs[4 * i], recs[4 * i + 1]);
+    const list = out.get(k);
+    if (list) list.push(i);
+    else out.set(k, [i]);
+  }
+  return out;
+}
+
+/** How big each junction is, and which streets meet there. */
+export interface Junctions {
+  /** Half the widest carriageway meeting at each node. */
+  radius: Map<number, number>;
+  /** The same with its sidewalks. */
+  sideRadius: Map<number, number>;
+  /** The street records meeting at each node. */
+  incident: Map<number, number[]>;
+}
+
+/** Junction sizes for every node of `streets` (`[a, b, kind, edge]` records). */
+export function junctions(streets: Uint32Array): Junctions {
+  const radius = new Map<number, number>();
+  const sideRadius = new Map<number, number>();
+  const incident = new Map<number, number[]>();
+  for (let i = 0; i < streets.length / 4; i++) {
+    const kind = streets[4 * i + 2];
+    if (kind === REMOVED || streets[4 * i] === streets[4 * i + 1]) continue;
+    for (const n of [streets[4 * i], streets[4 * i + 1]]) {
+      radius.set(n, Math.max(radius.get(n) ?? 0, CARRIAGEWAY_M[kind] / 2));
+      sideRadius.set(n, Math.max(sideRadius.get(n) ?? 0, CARRIAGEWAY_M[kind] / 2 + SIDEWALK_M[kind]));
+      const list = incident.get(n) ?? [];
+      list.push(i);
+      incident.set(n, list);
+    }
+  }
+  return { radius, sideRadius, incident };
 }
 
 /**
@@ -85,21 +137,21 @@ function surface(offset: number, opts: THREE.MeshLambertMaterialParameters = {})
 export class Roads {
   readonly group = new THREE.Group();
   private road: THREE.Mesh;
-  /** First vertex and vertex count of each street's asphalt, in `road`. */
-  private streetVerts: Int32Array;
-  /**
-   * The record drawn for each street record: two-way streets are listed
-   * once per direction but drawn once, by the first record.
-   */
-  private drawnAs: Int32Array;
   /** First vertex, vertex count and the incident streets of each junction disc. */
-  private discs: { first: number; count: number; streets: number[]; paved?: THREE.Color }[] = [];
+  private discs: { first: number; count: number; pairs: number[]; paved?: THREE.Color }[] = [];
+  /** Each street drawn here, by its end nodes, and its asphalt's vertices. */
+  private drawn: { pair: number; first: number; count: number }[] = [];
 
   /**
    * `lift(x, z)` is the street's height at a scene point (zero on flat
    * land); `bridges` flags each street record that crosses water. On
    * hills, surfaces are built from pieces no longer than `step` metres so
    * that they bend with the ground under them.
+   *
+   * A big town is drawn in patches, so an edit rebuilds only the patches
+   * near it: `own` lists the street records this patch draws and
+   * `ownNodes` the junctions (all of them by default), and `shared` gives the whole network's
+   * junction sizes (see `junctions`), so patches meet seamlessly.
    */
   constructor(
     private readonly streets: Uint32Array,
@@ -108,26 +160,16 @@ export class Roads {
     bridges?: Uint8Array,
     bed: (x: number, z: number) => number = () => 0,
     step = Infinity,
+    own?: number[],
+    ownNodes?: number[],
+    shared: Junctions = junctions(streets),
   ) {
     const count = streets.length / 4;
     const live = (i: number) =>
       streets[4 * i + 2] !== REMOVED && streets[4 * i] !== streets[4 * i + 1];
 
     // Junction size: the widest street meeting at each node.
-    const radius = new Map<number, number>();
-    const sideRadius = new Map<number, number>();
-    const incident = new Map<number, number[]>();
-    for (let i = 0; i < count; i++) {
-      if (!live(i)) continue;
-      const kind = streets[4 * i + 2];
-      for (const n of [streets[4 * i], streets[4 * i + 1]]) {
-        radius.set(n, Math.max(radius.get(n) ?? 0, CARRIAGEWAY_M[kind] / 2));
-        sideRadius.set(n, Math.max(sideRadius.get(n) ?? 0, CARRIAGEWAY_M[kind] / 2 + SIDEWALK_M[kind]));
-        const list = incident.get(n) ?? [];
-        list.push(i);
-        incident.set(n, list);
-      }
-    }
+    const { radius, sideRadius, incident } = shared;
     // Streets are listed once per direction for two-way streets; count
     // distinct neighbours for junction degree.
     const degree = (n: number) => {
@@ -154,9 +196,8 @@ export class Roads {
     const mark = new MeshBuilder();
     const barrier = new MeshBuilder();
     const trees: [number, number, number][] = [];
-    this.streetVerts = new Int32Array(count * 2);
-    this.drawnAs = new Int32Array(count).fill(-1);
-    const firstRecord = new Map<number, number>();
+    // Two-way streets are listed once per direction but drawn once.
+    const drawnPairs = new Set<number>();
     // A band along a segment between two offsets from its centre line.
     const band = (m: MeshBuilder, px: number, pz: number, qx: number, qz: number, off0: number, off1: number, y: number, color: THREE.Color) => {
       const len = Math.hypot(qx - px, qz - pz) || 1;
@@ -171,18 +212,13 @@ export class Roads {
     const line = (m: MeshBuilder, px: number, pz: number, qx: number, qz: number, width: number, y: number, color: THREE.Color) =>
       band(m, px, pz, qx, qz, -width / 2, width / 2, y, color);
 
-    for (let i = 0; i < count; i++) {
-      this.streetVerts[2 * i] = road.vertexCount;
+    const records = own ?? Array.from({ length: count }, (_, i) => i);
+    for (const i of records) {
       if (!live(i)) continue;
       const [a, b, kind] = [streets[4 * i], streets[4 * i + 1], streets[4 * i + 2]];
-      const pair = Math.min(a, b) * 4294967296 + Math.max(a, b);
-      const drawn = firstRecord.get(pair);
-      if (drawn !== undefined) {
-        this.drawnAs[i] = drawn;
-        continue;
-      }
-      firstRecord.set(pair, i);
-      this.drawnAs[i] = i;
+      const pair = pairKey(a, b);
+      if (drawnPairs.has(pair)) continue;
+      drawnPairs.add(pair);
       const [ax, az] = pos(a);
       const [bx, bz] = pos(b);
       const len = Math.hypot(bx - ax, bz - az);
@@ -200,8 +236,9 @@ export class Roads {
       // onto: the street's sidewalk runs on unbroken across its mouth.
       const mouth = (n: number) => kind === ALLEY ? streetEdge(n) : 0;
       const [m0, m1] = [mouth(a), len - mouth(b)];
+      const first = road.vertexCount;
       if (m1 > m0) band(road, ax + dx * m0, az + dz * m0, ax + dx * m1, az + dz * m1, -half, half, Y.road, PAVED[kind] ?? ASPHALT);
-      this.streetVerts[2 * i + 1] = road.vertexCount - this.streetVerts[2 * i];
+      this.drawn.push({ pair, first, count: road.vertexCount - first });
 
       // Lane lines stop short of junctions but run straight on through
       // the joints of a curve (nodes where just two streets meet).
@@ -266,7 +303,7 @@ export class Roads {
         return [x + rad * Math.cos(ang), z + rad * Math.sin(ang)];
       }, y, color);
     // Nodes in ascending order, so the mesh never depends on map order.
-    for (const n of [...incident.keys()].sort((p, q) => p - q)) {
+    for (const n of [...(ownNodes ?? incident.keys())].sort((p, q) => p - q)) {
       const list = incident.get(n)!;
       const [x, z] = pos(n);
       // A junction of car-free streets is paved like the widest of them.
@@ -278,13 +315,14 @@ export class Roads {
       if (sr > r) disc(side, x, z, Math.max(0, r - 0.5), sr, Y.side, paved ? surfaceColor : CONCRETE);
       const first = road.vertexCount;
       disc(road, x, z, 0, r, Y.road, paved ? surfaceColor : ASPHALT);
-      this.discs.push({ first, count: road.vertexCount - first, streets: list, paved: paved ? surfaceColor : undefined });
+      const pairs = list.map((i) => pairKey(streets[4 * i], streets[4 * i + 1]));
+      this.discs.push({ first, count: road.vertexCount - first, pairs, paved: paved ? surfaceColor : undefined });
     }
 
     // Bridges: a deck slab with parapets, on piers down to the bed.
     const deck = new MeshBuilder();
     if (bridges) {
-      for (let i = 0; i < count; i++) {
+      for (const i of records) {
         if (!bridges[i] || !live(i)) continue;
         const [a, b, kind] = [streets[4 * i], streets[4 * i + 1], streets[4 * i + 2]];
         bridge(deck, pos(a), pos(b), CARRIAGEWAY_M[kind] / 2 + SIDEWALK_M[kind] + 0.5, lift, bed);
@@ -322,19 +360,20 @@ export class Roads {
    * Colours the asphalt by street kind, or by daily car volume per edge
    * when given: green when quiet, through yellow, to red on the busiest
    * street. Streets no car used are pale grey; car-free streets and alleys
-   * keep their paving.
+   * keep their paving. `recs` are the network's current street records
+   * (a patch built before an edit elsewhere still finds its streets in
+   * them by their end nodes), `byPair` their indices by `pairKey`.
    */
-  color(volume?: Uint32Array) {
-    const recs = this.streets;
-    const count = recs.length / 4;
+  color(volume: Uint32Array | undefined, recs: Uint32Array = this.streets, byPair: Map<number, number[]> = recordsByPair(recs)) {
     const colors = this.road.geometry.getAttribute("color") as THREE.BufferAttribute;
     let max = 1;
-    if (volume) for (let i = 0; i < count; i++) max = Math.max(max, volume[recs[4 * i + 3]] ?? 0);
+    if (volume) for (let i = 0; i < recs.length / 4; i++) max = Math.max(max, volume[recs[4 * i + 3]] ?? 0);
+    const vol = (i: number) => (volume ? (volume[recs[4 * i + 3]] ?? 0) : 0);
     const streetColor = (i: number, out: THREE.Color) => {
       const kind = recs[4 * i + 2];
       if (kind in PAVED) return out.copy(PAVED[kind]);
       if (!volume) return out.copy(ASPHALT);
-      const v = volume[recs[4 * i + 3]] ?? 0;
+      const v = vol(i);
       if (v === 0) return out.set(0xa3a7ab);
       return out.setHSL((1 - Math.sqrt(v / max)) * 0.33, 0.75, 0.45);
     };
@@ -343,29 +382,21 @@ export class Roads {
       for (let v = first; v < first + n; v++) colors.setXYZ(v, c.r, c.g, c.b);
     };
     // A two-way street takes the colour of its busier direction.
-    const busiest = new Int32Array(count).fill(-1);
-    for (let i = 0; i < count; i++) {
-      const d = this.drawnAs[i];
-      if (d < 0) continue;
-      const cur = busiest[d];
-      if (cur < 0 || (volume && (volume[recs[4 * i + 3]] ?? 0) > (volume[recs[4 * cur + 3]] ?? 0))) busiest[d] = i;
-    }
-    for (let i = 0; i < count; i++) {
-      if (this.streetVerts[2 * i + 1] === 0 || busiest[i] < 0) continue;
-      streetColor(busiest[i], c);
-      fill(this.streetVerts[2 * i], this.streetVerts[2 * i + 1]);
+    const busiest = (list: number[]) => list.reduce((best, i) => (best < 0 || vol(i) > vol(best) ? i : best), -1);
+    for (const d of this.drawn) {
+      const list = byPair.get(d.pair);
+      if (!list?.length || d.count === 0) continue;
+      streetColor(busiest(list), c);
+      fill(d.first, d.count);
     }
     // A junction takes the colour of its busiest street.
     for (const d of this.discs) {
       if (d.paved) c.copy(d.paved);
       else if (!volume) c.copy(ASPHALT);
       else {
-        let best = -1;
-        for (const i of d.streets) {
-          if (recs[4 * i + 2] in PAVED) continue;
-          if (best < 0 || (volume[recs[4 * i + 3]] ?? 0) > (volume[recs[4 * best + 3]] ?? 0)) best = i;
-        }
-        streetColor(best, c);
+        const list = d.pairs.flatMap((p) => byPair.get(p) ?? []).filter((i) => !(recs[4 * i + 2] in PAVED));
+        if (list.length) streetColor(busiest(list), c);
+        else c.copy(ASPHALT);
       }
       fill(d.first, d.count);
     }
@@ -376,7 +407,8 @@ export class Roads {
     this.group.traverse((o) => {
       if (o instanceof THREE.Mesh) {
         o.geometry.dispose();
-        (o.material as THREE.Material).dispose();
+        const mat = o.material as THREE.Material;
+        if (![...SURFACES.values()].includes(mat)) mat.dispose();
       }
     });
   }
