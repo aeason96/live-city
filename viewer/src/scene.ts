@@ -106,6 +106,7 @@ export class CityScene {
   private drawnStreets = new Map<number, { sig: string; box: Box }>();
   private streetRecords?: Uint32Array;
   private buildings?: THREE.Group;
+  private parkRecords: Float32Array = new Float32Array();
   private parks?: THREE.Group;
   /** Buildings going up today, with when work starts and ends (s). */
   private sites: { site: Site; start: number; end: number }[] = [];
@@ -401,6 +402,9 @@ export class CityScene {
     this.levels = new StreetLevels(streets, positions, heights);
     const changed = this.streetChanges(streets, bridges?.length === streets.length / 4 ? bridges : undefined);
     this.land?.conform(streets, this.levels, changed);
+    // Ground near changed streets moved: lay the parks on it again, or they
+    // sink under (or float over) the re-levelled grass.
+    if (this.parks || this.parkRecords.length > 0) this.setParks(this.parkRecords);
     this.setStreets(streets, changed);
     const pos = (n: number) => toScene(positions[2 * n], positions[2 * n + 1], this.centre);
     this.signalHeads.set(signals, streets, positions, pos, this.sceneLift);
@@ -755,15 +759,17 @@ export class CityScene {
   }
 
   /**
-   * Replaces all buildings with the given records. Buildings not yet
-   * finished at the start of day `today` are drawn as construction sites:
-   * [`setTimeOfDay`] shows each from the hour its crew starts and raises
-   * it until the hour it is done, which may be tomorrow. Without `today`,
-   * all are finished.
+   * The parks to lay out with the next [`setNetwork`], which re-levels the
+   * ground first: a street edit can cut a park's lot and move the ground.
    */
+  setParkRecords(records: Float32Array) {
+    this.parkRecords = records;
+  }
+
   /** The city's parks: 8 floats per park, its lot's corners (see `Sim.parks`). */
   setParks(records: Float32Array) {
     this.invalidate();
+    this.parkRecords = records;
     if (this.parks) {
       this.scene.remove(this.parks);
       this.parks.traverse((o) => {
@@ -777,6 +783,13 @@ export class CityScene {
     this.scene.add(this.parks);
   }
 
+  /**
+   * Replaces all buildings with the given records. Buildings not yet
+   * finished at the start of day `today` are drawn as construction sites:
+   * [`setTimeOfDay`] shows each from the hour its crew starts and raises
+   * it until the hour it is done, which may be tomorrow. Without `today`,
+   * all are finished.
+   */
   setBuildings(records: Float32Array, today = -1) {
     this.invalidate();
     if (this.buildings) {

@@ -32,8 +32,9 @@ function sendNetwork(edit: boolean, ok = true) {
   const heights = sim.node_heights();
   const bridges = sim.street_bridges();
   const signals = sim.signals();
+  const parks = sim.parks();
   const terrain = edit ? undefined : terrainData(sim);
-  const transfer: Transferable[] = [positions.buffer, streets.buffer, heights.buffer, bridges.buffer, signals.buffer];
+  const transfer: Transferable[] = [positions.buffer, streets.buffer, heights.buffer, bridges.buffer, signals.buffer, parks.buffer];
   if (terrain) transfer.push(terrain.ground.buffer, terrain.water.buffer);
   post(
     {
@@ -43,6 +44,7 @@ function sendNetwork(edit: boolean, ok = true) {
       heights,
       bridges,
       signals,
+      parks,
       terrain,
       lines: JSON.parse(sim.lines_json()),
       drawn: JSON.parse(sim.drawn_lines_json()),

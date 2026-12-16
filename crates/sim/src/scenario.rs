@@ -117,7 +117,9 @@ pub fn all() -> Vec<Scenario> {
         developers_respond_gradually(),
         growth_follows_the_streets(),
         parks_lift_nearby_rents(),
+        parks_survive_a_street_drawn_through_them(),
         public_buildings_serve_their_neighbourhoods(),
+        dead_ends_are_built_round(),
     ]
 }
 
@@ -3700,10 +3702,13 @@ fn growth_follows_the_streets() -> Scenario {
     }
 }
 
+/// Least area of the park in [`parks_lift_nearby_rents`], m².
+const PARK_M2: f32 = 2_400.0;
+
 fn parks_lift_nearby_rents() -> Scenario {
     Scenario {
         name: "parks_lift_nearby_rents",
-        description: "In demo towns (three seeds) grown for 3 days, the player turns the 8 lots nearest the middle of town into a park. Homes within 150 m of it are worth at least 10% more rent from their location (a park by the door is worth paying for), while homes over 1 km away change by under 2%. The next day at least 20 more people than before go out to the park's streets in their free time, and the city pays its upkeep.",
+        description: "In demo towns (three seeds) grown for 3 days, the player turns the lots nearest the middle of town into a park of about 2,400 m² (some 8 lots). Homes within 150 m of it are worth at least 10% more rent from their location (a park by the door is worth paying for), while homes over 1 km away change by under 2%. The next day at least 20 more people than before go out to the park's streets in their free time, and the city pays its upkeep.",
         seed: 7,
         days: 0,
         build: |seed| City::blank(seed, 0),
@@ -3717,8 +3722,6 @@ fn parks_lift_nearby_rents() -> Scenario {
                 let mean = towns.iter().map(|t| t.get(key).unwrap()).sum::<f64>() / TOWNS as f64;
                 m.set(key, mean);
             }
-            // Every town must keep its park.
-            m.set("parks_kept", towns.iter().map(|t| t.get("parks_kept").unwrap()).fold(f64::MAX, f64::min));
             m
         },
         check: |m| {
@@ -3738,8 +3741,8 @@ fn parks_lift_nearby_rents() -> Scenario {
             if now < was + 20.0 {
                 return Err(format!("only {now} went out to the park's streets, against {was} before it"));
             }
-            if g("parks_kept") < 8.0 {
-                return Err(format!("developers took park land: {} of 8 left", g("parks_kept")));
+            if g("parks_kept") < g("park_lots") {
+                return Err(format!("developers took park land: {} of {} left", g("parks_kept"), g("park_lots")));
             }
             if g("park_upkeep_per_day") <= 0.0 {
                 return Err("the park costs nothing".into());
@@ -3769,7 +3772,17 @@ fn park_town(seed: u64) -> Metrics {
     let dist = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
     let mut lots: Vec<usize> = (0..c.land.parcels.len()).collect();
     lots.sort_by(|&a, &b| dist(mid(&c, a), centre).total_cmp(&dist(mid(&c, b), centre)));
-    let park: Vec<usize> = lots[..8].to_vec();
+    // The lots nearest the middle, enough for a park of 2,400 m²
+    // (about 8 lots), whatever their sizes.
+    let mut park: Vec<usize> = Vec::new();
+    let mut area = 0.0;
+    for &p in &lots {
+        if area >= PARK_M2 {
+            break;
+        }
+        park.push(p);
+        area += c.land.parcels[p].area_m2;
+    }
     let park_at: Vec<[f32; 2]> = park.iter().map(|&p| mid(&c, p)).collect();
     let from_park = |at: [f32; 2]| {
         park_at
@@ -3831,6 +3844,7 @@ fn park_town(seed: u64) -> Metrics {
     );
     c.live_day(0.1);
     m.set("leisure_trips_there_after", leisure_to(&c));
+    m.set("park_lots", park.len() as f64);
     m.set(
         "parks_kept",
         c.land.buildings.iter().filter(|b| b.is_park()).count() as f64,
@@ -3838,7 +3852,7 @@ fn park_town(seed: u64) -> Metrics {
     m
 }
 
-const PARK_TOWN_KEYS: [&str; 10] = [
+const PARK_TOWN_KEYS: [&str; 12] = [
     "near_lots",
     "far_lots",
     "near_rent_before",
@@ -3849,6 +3863,8 @@ const PARK_TOWN_KEYS: [&str; 10] = [
     "far_rent_after",
     "park_upkeep_per_day",
     "leisure_trips_there_after",
+    "park_lots",
+    "parks_kept",
 ];
 
 fn public_buildings_serve_their_neighbourhoods() -> Scenario {
@@ -4000,6 +4016,172 @@ fn public_buildings_serve_their_neighbourhoods() -> Scenario {
             }
             if g("running_cost_per_day") <= 0.0 {
                 return Err("public buildings cost nothing to run".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+/// A grid suburb with cul-de-sacs: local streets ending inside blocks, an
+/// alley stub, and streets and an avenue ending at the edge of town.
+const CUL_DE_SACS_LAYOUT: &str = include_str!("../../../docs/layouts/cul-de-sacs.json");
+
+fn dead_ends_are_built_round() -> Scenario {
+    Scenario {
+        name: "dead_ends_are_built_round",
+        description: "A grid suburb with cul-de-sacs, an alley stub and streets ending at the edge of town: the land round each dead end is laid out as a fan of lots facing it (none before: lots stopped level with the end), a building fits those lots as often as any other lot in town, and some are built within 40 days.",
+        seed: 31,
+        days: 0,
+        build: |_| crate::layout::build_json(CUL_DE_SACS_LAYOUT).expect("the cul-de-sac layout builds"),
+        measure: |_| {
+            let mut city = crate::layout::build_json(CUL_DE_SACS_LAYOUT).unwrap();
+            let mut m = Metrics::default();
+            let map = city.street_map.as_ref().unwrap();
+            // Dead ends: nodes one street reaches, with the other end of it.
+            let mut ends: Vec<(u32, u32)> = Vec::new();
+            for v in 0..map.nodes.len() as u32 {
+                let at: Vec<u32> = map
+                    .streets
+                    .iter()
+                    .filter(|s| s.kind != crate::StreetKind::Removed && (s.a == v || s.b == v))
+                    .map(|s| if s.a == v { s.b } else { s.a })
+                    .collect();
+                if let [other] = at[..] {
+                    ends.push((v, other));
+                }
+            }
+            let nodes = map.nodes.clone();
+            // A fan lot: its door at the dead end, its front beyond the end.
+            let fan = |city: &City, i: usize| {
+                let p = &city.land.parcels[i];
+                ends.iter().any(|&(v, o)| {
+                    let (e, q) = (nodes[v as usize], nodes[o as usize]);
+                    let mid = [(p.front[0][0] + p.front[1][0]) / 2.0, (p.front[0][1] + p.front[1][1]) / 2.0];
+                    let ahead = (mid[0] - e[0]) * (e[0] - q[0]) + (mid[1] - e[1]) * (e[1] - q[1]);
+                    p.node == v && ahead > 0.0
+                })
+            };
+            let fans: Vec<usize> = (0..city.land.parcels.len()).filter(|&i| fan(&city, i)).collect();
+            m.set("dead_ends", ends.len() as f64);
+            m.set("lots", city.land.parcels.len() as f64);
+            m.set("fan_lots", fans.len() as f64);
+            m.set("fan_lots_per_dead_end", fans.len() as f64 / ends.len().max(1) as f64);
+            // Whether a building fits each lot under the rules, whatever
+            // today's rents.
+            let mut fits = [(0.0, 0.0); 2];
+            for i in 0..city.land.parcels.len() {
+                let ok = city.appraise_lot(i).unwrap().proposal.is_some();
+                let f = &mut fits[fan(&city, i) as usize];
+                *f = (f.0 + ok as u32 as f64, f.1 + 1.0);
+            }
+            m.set("fan_lots_where_something_fits", fits[1].0 / f64::max(fits[1].1, 1.0));
+            m.set("other_lots_where_something_fits", fits[0].0 / f64::max(fits[0].1, 1.0));
+            for _ in 0..40 {
+                city.grow_day(0.2);
+            }
+            let built = city
+                .land
+                .buildings
+                .iter()
+                .filter(|b| fan(&city, b.parcel as usize))
+                .count();
+            m.set("buildings", city.land.buildings.len() as f64);
+            m.set("fan_lots_built", built as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("dead_ends") < 10.0 {
+                return Err(format!("only {} dead ends in the layout", g("dead_ends")));
+            }
+            if g("fan_lots_per_dead_end") < 2.5 {
+                return Err(format!(
+                    "{:.1} lots round each dead end; a cul-de-sac's head is lined with about 3",
+                    g("fan_lots_per_dead_end")
+                ));
+            }
+            let (fan, other) = (g("fan_lots_where_something_fits"), g("other_lots_where_something_fits"));
+            if fan < other - 0.1 {
+                return Err(format!(
+                    "a building fits {:.0}% of lots round dead ends against {:.0}% elsewhere",
+                    fan * 100.0,
+                    other * 100.0
+                ));
+            }
+            if g("fan_lots_built") < 1.0 {
+                return Err(format!(
+                    "none of {} lots round dead ends was built in 40 days ({} buildings in town)",
+                    g("fan_lots"),
+                    g("buildings")
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn parks_survive_a_street_drawn_through_them() -> Scenario {
+    Scenario {
+        name: "parks_survive_a_street_drawn_through_them",
+        description: "On a blank map with a small grid of streets, the player turns the lots along 120 m of one street into a park, then draws a new street 18 m behind it, through the park's back. The street takes only the strip it runs on: the lots left in front stay park (at least half the park's area remains, none of it built on), and after four days of growth developers have put up buildings elsewhere but nothing on the park's ground.",
+        seed: 7,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = City::blank(city.seed, 3_000);
+            for y in [0.0, 200.0, 400.0] {
+                c.draw_street([0.0, y], [600.0, y], crate::StreetKind::Local);
+            }
+            for x in [0.0, 200.0, 400.0, 600.0] {
+                c.draw_street([x, 0.0], [x, 400.0], crate::StreetKind::Local);
+            }
+            let mid = |c: &City, p: usize| {
+                let [a, b, cc, d] = c.land.parcels[p].corners();
+                [(a[0] + b[0] + cc[0] + d[0]) / 4.0, (a[1] + b[1] + cc[1] + d[1]) / 4.0]
+            };
+            // The lots north of the street at y = 200, from x = 240 to 360.
+            let on_ground = |at: [f32; 2]| (240.0..=360.0).contains(&at[0]) && (200.0..=228.0).contains(&at[1]);
+            let park: Vec<usize> = (0..c.land.parcels.len()).filter(|&p| on_ground(mid(&c, p))).collect();
+            for &p in &park {
+                c.set_park(p, true);
+            }
+            let park_m2 = |c: &City| c.land.park_m2_by_node(c.network.node_count()).iter().map(|&a| a as f64).sum::<f64>();
+            let mut m = Metrics::default();
+            m.set("park_lots", park.len() as f64);
+            m.set("park_m2_before", park_m2(&c));
+            c.draw_street([200.0, 232.0], [400.0, 232.0], crate::StreetKind::Local);
+            m.set("park_m2_after_street", park_m2(&c));
+            for _ in 0..4 {
+                c.live_day(0.1);
+            }
+            m.set("park_m2_after_days", park_m2(&c));
+            let built_on_park = c
+                .land
+                .buildings
+                .iter()
+                .filter(|b| b.public.is_none() && on_ground(mid(&c, b.parcel as usize)))
+                .count();
+            m.set("private_buildings_on_park", built_on_park as f64);
+            m.set("private_buildings", c.land.buildings.iter().filter(|b| b.public.is_none()).count() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("park_lots") < 6.0 {
+                return Err(format!("only {} lots in the park", g("park_lots")));
+            }
+            let kept = g("park_m2_after_street") / g("park_m2_before");
+            if kept < 0.5 {
+                return Err(format!("the new street left only {:.0}% of the park", 100.0 * kept));
+            }
+            if g("park_m2_after_days") < g("park_m2_after_street") - 1.0 {
+                return Err("the park shrank as the town grew".into());
+            }
+            if g("private_buildings") < 5.0 {
+                return Err("developers built too little to tell".into());
+            }
+            if g("private_buildings_on_park") > 0.0 {
+                return Err(format!("developers built {} buildings on the park", g("private_buildings_on_park")));
             }
             Ok(())
         },

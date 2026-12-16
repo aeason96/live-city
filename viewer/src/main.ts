@@ -162,6 +162,8 @@ function handle(m: FromWorker) {
       // again on the new ones and carry on to midnight.
       pending = undefined;
       view.setMovers(new Float32Array(), new Float32Array());
+      view.setParkRecords(m.parks);
+      editor.setParks(m.parks);
       view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
       editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals, m.stations);
       setBusy(false);
@@ -179,6 +181,8 @@ function handle(m: FromWorker) {
       showClock();
       setStat("congestion", "–");
     }
+    view.setParkRecords(m.parks);
+    editor.setParks(m.parks);
     view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
     editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals, m.stations);
     setBusy(false);
