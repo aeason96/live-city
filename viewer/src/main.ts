@@ -166,6 +166,7 @@ function handle(m: FromWorker) {
       view.colorStreets(undefined);
       view.setMovers(new Float32Array(), new Float32Array());
       view.setTimeOfDay(86400);
+      showClock();
       setStat("congestion", "–");
     }
     view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
@@ -236,6 +237,7 @@ function applyState(m: State) {
   }
   if (openedNote) status.textContent = openedNote;
   openedNote = "";
+  showClock();
   setBusy(false);
   if (headStart) {
     continueHeadStart(m.day, m.households);
@@ -453,7 +455,12 @@ function showClock() {
   slider.value = String(Math.floor(clock));
   fill(slider);
   if (haveDay) view.setTimeOfDay(clock);
+  // Day and night follow the clock while a day runs; with no day to show
+  // (drawing a new town, growth only) the town stands in daylight.
+  view.setSkyTime(haveDay || waitingDay ? clock : NO_DAY_LIGHT);
 }
+/** The light shown when no day is running: late morning. */
+const NO_DAY_LIGHT = 10.5 * 3600;
 
 /**
  * At a fast clock, real speeds would flash people and cars across town in
@@ -754,7 +761,13 @@ $("start-blank").onclick = () => {
   showOverlay("start", false);
   newCity("blank");
 };
+// One of the pre-grown showcase cities at random when the site has them,
+// else a generated town on the chosen land.
 $("start-demo").onclick = () => {
+  if (showcases.length) {
+    void openShowcase(showcases[Math.floor(Math.random() * showcases.length)]);
+    return;
+  }
   showOverlay("start", false);
   newCity("demo");
 };
@@ -1092,6 +1105,8 @@ type Showcase = { id: string; name: string; blurb: string; land: string; days: n
 let playOnLoad = false;
 /** Turn the view to the opened city when its streets arrive. */
 let frameOpened = false;
+/** The site's showcase cities, empty until (or unless) the index loads. */
+let showcases: Showcase[] = [];
 async function showShowcases() {
   let list: Showcase[] = [];
   try {
@@ -1114,6 +1129,12 @@ async function showShowcases() {
   });
   $("showcase-list").replaceChildren(...rows);
   $("start-showcase").hidden = rows.length === 0;
+  showcases = list;
+  if (list.length) {
+    $("start-demo-title").textContent = "Showcase city";
+    $("start-demo-note").textContent =
+      `One of ${list.length} cities already grown for months, picked at random: transit, traffic and tens of thousands of people.`;
+  }
 }
 async function openShowcase(c: Showcase) {
   showOverlay("start", false);

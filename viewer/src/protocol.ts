@@ -1,5 +1,6 @@
 // Messages between the page and the simulation worker.
 import type { SaveSummary } from "./saves";
+import type { TerrainData } from "./terrain";
 
 export type ToWorker =
   | {
@@ -107,7 +108,7 @@ export type FromWorker =
       /** [node, from, phase] per signalised approach: see `Sim.signals`. */
       signals: Uint32Array;
       /** The land, sent with a new city (not after edits); absent when flat. */
-      terrain?: { info: Float32Array; ground: Float32Array; water: Float32Array };
+      terrain?: TerrainData;
       lines: Line[];
       drawn: DrawnLine[];
       stations: Station[];

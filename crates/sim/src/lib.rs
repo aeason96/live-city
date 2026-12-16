@@ -93,6 +93,12 @@ pub struct City {
     /// last traffic day, with their routes. Not saved, like [`City::trips`].
     #[serde(skip)]
     pub last_foot: Option<foot::RecordedFoot>,
+    /// People walking along each edge in a day (see [`foot::walk_volume`]),
+    /// averaged over recent days: shops pay for passing trade. Empty until
+    /// people have walked on today's streets; cleared when the network is
+    /// rebuilt, since edges then no longer line up.
+    #[serde(default)]
+    pub foot_volume: Vec<f32>,
     /// Walking and cycling routers do not depend on congestion, so they are
     /// reused across days until the network or timetable changes.
     #[serde(skip)]
@@ -270,6 +276,7 @@ impl City {
             record_drives: false,
             last_drive: None,
             last_foot: None,
+            foot_volume: Vec::new(),
             static_routers: None,
             street_map: None,
             lines: Vec::new(),
@@ -603,6 +610,7 @@ impl City {
             car_share: self.car_share(),
             margin: [0.0; 5],
             cars_per_household: self.cars_per_household(),
+            passers: self.passers(),
         }
         .with_margin(self.land.parcels.iter().map(|p| p.node as usize))
     }
@@ -1052,6 +1060,7 @@ impl City {
         self.apply_heights();
         self.lay_out_lots();
         self.car_weights.clear();
+        self.foot_volume.clear();
         self.last_day = None;
         self.last_drive = None;
         self.last_foot = None;
@@ -1228,6 +1237,45 @@ impl City {
         self.plan_and_route();
     }
 
+    /// Blends a day's walkers per edge into [`City::foot_volume`]: half
+    /// the new day, half what came before, so passing trade (and the rents
+    /// it brings) settles rather than jumping with each day's trips.
+    fn learn_foot_volume(&mut self, walked: &[u32]) {
+        if self.foot_volume.len() == walked.len() {
+            for (v, &w) in self.foot_volume.iter_mut().zip(walked) {
+                *v = 0.5 * *v + 0.5 * w as f32;
+            }
+        } else {
+            self.foot_volume = walked.iter().map(|&w| w as f32).collect();
+        }
+    }
+
+    /// People walking past each parcel's front in a day, both ways along
+    /// the street it faces; zeros before anyone has walked.
+    pub fn passers(&self) -> Vec<f32> {
+        let g = &self.network;
+        let vol = &self.foot_volume;
+        if vol.len() != g.edge_count() {
+            return vec![0.0; self.land.parcels.len()];
+        }
+        let along = |a: u32, b: u32| {
+            g.find_edge(a, b, Profile::Walk, None)
+                .map_or(0.0, |e| vol[e])
+        };
+        self.land
+            .parcels
+            .iter()
+            .map(|p| {
+                let [a, b] = p.street;
+                if a == b {
+                    0.0
+                } else {
+                    along(a, b) + along(b, a)
+                }
+            })
+            .collect()
+    }
+
     /// Plans trips and returns each car trip's route as edge indices,
     /// paired with the trip's index in `self.trips`.
     pub fn plan_and_route(&mut self) -> Vec<(usize, CarJourney)> {
@@ -1324,6 +1372,8 @@ impl City {
             ));
         }
         drop(q);
+        let walked = foot::walk_volume(&self.network, &statics.walk, &self.trips);
+        self.learn_foot_volume(&walked);
         self.last_foot = self.record_drives.then(|| {
             foot::RecordedFoot::record(
                 &self.network,
@@ -1349,7 +1399,9 @@ impl City {
         }
         let plans = self.population.p_plan.clone();
         let (choice, rules) = (self.choice.clone(), self.build_rules.clone());
+        let walked = self.foot_volume.clone();
         let journeys = self.plan_and_route();
+        self.foot_volume = walked;
         self.population.p_plan = plans;
         self.choice = choice;
         self.build_rules = rules;

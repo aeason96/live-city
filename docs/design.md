@@ -106,6 +106,12 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
 - **Accessibility** per parcel: jobs, people, shops, services reachable in
   10/20/30 minutes by each mode, computed by the routing engine.
 - **Land value** from accessibility, amenities, noise/pollution, neighbours.
+- **Passing trade.** Each traffic day counts the people who walk along
+  every street and alley (`foot::walk_volume`, averaged with earlier
+  days). Shop rent on a lot rises with each doubling of the people
+  walking past its door (`Market::rent_per_passer_doubling`), so the
+  streets and alleys people actually walk fill with shops, bars and
+  eateries.
 - **Developer agents** pick the best-return project per parcel (e.g. shop with
   flats above, office tower, workshop) given land value, demand per use,
   construction cost and policy limits. Mixed use is a normal outcome.
@@ -156,6 +162,23 @@ to the browser and can download and open save files. A layout file
 what was laid out (land by landform and seed, streets, stations, lines,
 lights, policies): agents write one to make a test map and run it
 headless with `live-city layout`.
+
+## Day and night (viewer)
+
+The viewer lights the town for the clock (`viewer/src/daylight.ts`, tested
+by `viewer/test/daylight.mjs`). The sun follows its real path for a
+temperate town (45° N, a late-April day, solar noon at 12:30): it rises in
+the east about 05:40 and sets in the west about 19:20, its light reddening
+and shadows lengthening as it goes down; the sky runs through sunset and
+twilight to a night sky with stars and a moon, whose light is dim and
+blue. After dark the city lights up: windows by who is in (homes in the
+early morning and evening, shops while open, offices in the working day,
+one window at a time so the share lit matches), street lamps by street
+kind with pools of light on the ground, headlights and tail lights with
+beams on the road, lit transit windows, shop signs, izakaya lanterns and
+doors. All of it is drawn by the materials' own shaders from a few shared
+values, so night adds no lights and almost no draw calls, and a paused
+clock still draws nothing. Rendering only: no simulation rule reads it.
 
 ## Workflow
 

@@ -3,6 +3,7 @@
 // contains no simulation rules.
 import * as THREE from "three";
 import { MeshBuilder, hash01, liftGeometry } from "./mesh";
+import { glowAtNight, poolMaterial } from "./night";
 
 const CAR_FREE = 0;
 const LOCAL = 1;
@@ -196,6 +197,7 @@ export class Roads {
     const mark = new MeshBuilder();
     const barrier = new MeshBuilder();
     const trees: [number, number, number][] = [];
+    const lamps: Lamp[] = [];
     // Two-way streets are listed once per direction but drawn once.
     const drawnPairs = new Set<number>();
     // A band along a segment between two offsets from its centre line.
@@ -270,6 +272,33 @@ export class Roads {
               const [qx, qz] = at(from + dir * 3.5, off);
               line(mark, px, pz, qx, qz, 0.6, Y.mark, WHITE);
             }
+          }
+        }
+      }
+
+      // Street lamps along the kerb, clear of junctions and between the trees.
+      const style = LAMPS[kind];
+      if (style) {
+        // Clear of junctions; at the joints of a curve the lamps run on,
+        // one every `spacing` metres on average, wherever they fall.
+        const joint = (n: number) => kind !== ALLEY && degree(n) === 2;
+        const clear = (n: number) => (kind === ALLEY ? mouth(n) + 3 : joint(n) ? 0 : (sideRadius.get(n) ?? 0) + 3);
+        const s1 = len - clear(b);
+        // Avenues: halfway between two street trees.
+        const s0 =
+          kind === AVENUE
+            ? (degree(a) === 2 ? 4 : (sideRadius.get(a) ?? 0) + 4) + 7
+            : clear(a) + (joint(a) ? hash01(ax, az, 5) * style.spacing : Math.min(style.spacing / 2, Math.max(0, (s1 - clear(a)) / 2)));
+        let k = 0;
+        for (let t = s0; t <= s1; t += style.spacing, k++) {
+          const sides = style.place === "both" ? [-1, 1] : style.place === "centre" ? [0] : [(k + i) % 2 ? 1 : -1];
+          for (const sgn of sides) {
+            const off = sgn * style.off(half);
+            const [px, pz] = at(t, off);
+            // The arm reaches over the road: towards the centre line, or
+            // along the normal for a lamp in the middle.
+            const [vx, vz] = sgn === 0 ? [nx, nz] : [-sgn * nx, -sgn * nz];
+            lamps.push({ x: px, z: pz, yaw: Math.atan2(-vz, vx), vx, vz, kind });
           }
         }
       }
@@ -354,6 +383,7 @@ export class Roads {
     const wall = add(barrier, surface(4));
     if (wall) wall.castShadow = true;
     if (trees.length) this.group.add(streetTrees(trees, lift));
+    if (lamps.length) this.group.add(...streetLamps(lamps, lift));
   }
 
   /**
@@ -406,9 +436,9 @@ export class Roads {
   dispose() {
     this.group.traverse((o) => {
       if (o instanceof THREE.Mesh) {
-        o.geometry.dispose();
+        if (!SHARED.has(o.geometry)) o.geometry.dispose();
         const mat = o.material as THREE.Material;
-        if (![...SURFACES.values()].includes(mat)) mat.dispose();
+        if (![...SURFACES.values()].includes(mat) && !SHARED.has(mat)) mat.dispose();
       }
     });
   }
@@ -528,4 +558,131 @@ function bridge(
       b.face([P(p[0], foot, p[1]), P(q[0], foot, q[1]), P(q[0], top, q[1]), P(p[0], top, p[1])], PIER, [mx, 0, mz]);
     }
   }
+}
+
+/** A street lamp to place: where, which way its arm points, and its street's kind. */
+interface Lamp {
+  x: number;
+  z: number;
+  yaw: number;
+  /** Unit direction the arm reaches, scene x/z. */
+  vx: number;
+  vz: number;
+  kind: number;
+}
+
+interface LampStyle {
+  /** Metres between lamps along the street. */
+  spacing: number;
+  /** One side, alternating; both sides; or down the middle. */
+  place: "stagger" | "both" | "centre";
+  /** Distance from the centre line, given half the carriageway's width. */
+  off: (half: number) => number;
+  /** Height of the lamp, its arm's reach, and the radius of the pool of light it throws. */
+  height: number;
+  arm: number;
+  pool: number;
+}
+
+/**
+ * Lamps by street kind: tall lamps on arms along local streets and
+ * avenues, double-armed masts down an expressway's median, low lantern
+ * posts on car-free streets and small wall lamps in alleys.
+ */
+const LAMPS: (LampStyle | undefined)[] = [
+  { spacing: 24, place: "stagger", off: (h) => Math.max(1, h - 0.8), height: 4.2, arm: 0, pool: 6 },
+  { spacing: 32, place: "stagger", off: (h) => h + 0.5, height: 7, arm: 1.6, pool: 7.5 },
+  { spacing: 28, place: "both", off: (h) => h + 0.5, height: 9, arm: 2.2, pool: 9.5 },
+  { spacing: 45, place: "centre", off: () => 0, height: 12, arm: 4.5, pool: 12 },
+  undefined,
+  { spacing: 18, place: "stagger", off: (h) => h - 0.2, height: 3.6, arm: 0.5, pool: 4.5 },
+];
+
+/** Materials and geometries every patch of streets shares: never freed with a patch. */
+const SHARED = new Set<object>();
+const LAMP_METAL = new THREE.Color(0x3c4046);
+const LAMP_LIGHT = new THREE.Color(0xfff1d6);
+
+let lampMat: THREE.Material | undefined;
+let pool: { geo: THREE.BufferGeometry; mat: THREE.Material } | undefined;
+const lampGeos = new Map<number, THREE.BufferGeometry>();
+
+/** A lamp of `style`, standing at the origin with its arm along +x. */
+function lampGeometry(style: LampStyle): THREE.BufferGeometry {
+  const b = new MeshBuilder();
+  const { height: h, arm } = style;
+  b.walls(-0.09, -0.09, 0.09, 0.09, 0, h, LAMP_METAL);
+  const head = (x: number) => {
+    b.box(x - 0.35, -0.18, x + 0.35, 0.18, h - 0.05, h + 0.12, LAMP_METAL);
+    // The lit glass under the head, facing down.
+    b.glow = [2.6, 2.2, 1.6];
+    b.poly([[x - 0.3, h - 0.08, -0.15], [x + 0.3, h - 0.08, -0.15], [x + 0.3, h - 0.08, 0.15], [x - 0.3, h - 0.08, 0.15]], LAMP_LIGHT);
+    b.glow = null;
+  };
+  if (arm === 0) {
+    // A lantern on top of a post, lit all round.
+    b.glow = [2.2, 1.8, 1.2];
+    b.box(-0.22, -0.22, 0.22, 0.22, h, h + 0.5, LAMP_LIGHT);
+    b.glow = null;
+    b.box(-0.28, -0.28, 0.28, 0.28, h + 0.5, h + 0.6, LAMP_METAL);
+  } else {
+    const both = style.place === "centre";
+    b.box(both ? -arm : 0, -0.05, arm, 0.05, h + 0.05, h + 0.13, LAMP_METAL);
+    head(arm - 0.3);
+    if (both) head(-arm + 0.3);
+  }
+  return b.geometry();
+}
+
+/**
+ * Street lamps (one instanced mesh per kind of lamp) and the pools of
+ * light they throw on the ground at night (one more).
+ */
+function streetLamps(lamps: Lamp[], lift: (x: number, z: number) => number): THREE.Object3D[] {
+  if (!lampMat) {
+    const m = new THREE.MeshLambertMaterial({ vertexColors: true });
+    glowAtNight(m);
+    SHARED.add((lampMat = m));
+  }
+  if (!pool) {
+    const geo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+    pool = { geo, mat: poolMaterial() };
+    SHARED.add(geo).add(pool.mat);
+  }
+  const out: THREE.Object3D[] = [];
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const one = new THREE.Vector3(1, 1, 1);
+  const p = new THREE.Vector3();
+  const spots: [number, number, number, number][] = [];
+  for (const kind of [...new Set(lamps.map((l) => l.kind))].sort((x, y) => x - y)) {
+    const style = LAMPS[kind]!;
+    let geo = lampGeos.get(kind);
+    if (!geo) {
+      SHARED.add((geo = lampGeometry(style)));
+      lampGeos.set(kind, geo);
+    }
+    const mine = lamps.filter((l) => l.kind === kind);
+    const mesh = new THREE.InstancedMesh(geo, lampMat, mine.length);
+    mine.forEach((l, i) => {
+      const y = lift(l.x, l.z) + SURFACE_Y.side;
+      q.setFromAxisAngle(up, l.yaw);
+      mesh.setMatrixAt(i, m.compose(p.set(l.x, y, l.z), q, one));
+      const reach = style.arm === 0 ? [0] : style.place === "centre" ? [style.arm - 0.3, -style.arm + 0.3] : [style.arm - 0.3];
+      for (const r of reach) {
+        const [x, z] = [l.x + l.vx * r, l.z + l.vz * r];
+        spots.push([x, lift(x, z) + SURFACE_Y.barrier + 0.05, z, style.pool]);
+      }
+    });
+    mesh.castShadow = true;
+    mesh.computeBoundingSphere();
+    out.push(mesh);
+  }
+  const pools = new THREE.InstancedMesh(pool.geo, pool.mat, spots.length);
+  spots.forEach(([x, y, z, r], i) => pools.setMatrixAt(i, m.compose(p.set(x, y, z), q.identity(), new THREE.Vector3(r, 1, r))));
+  pools.computeBoundingSphere();
+  pools.renderOrder = 1;
+  out.push(pools);
+  return out;
 }
