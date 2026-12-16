@@ -4,9 +4,10 @@
 //! The plan borrows the way real towns grew rather than copying any one
 //! of them. Around the flattest, driest spot near the middle of the map:
 //!
-//! - an **old town**: a market square ringed by a car-free street, crooked
-//!   lanes running out from it, a lane circling halfway out, and narrow
-//!   alleys (yokocho, medieval lanes) cutting the blocks between;
+//! - an **old town**: a market square round a built-up block in the
+//!   middle, straight streets out through the gates and gently curving
+//!   lanes between them, a lane circling halfway out, and narrow alleys
+//!   (yokocho, medieval lanes) cutting the outer blocks;
 //! - a **ring boulevard** where the old walls stood, an avenue all round
 //!   the old town;
 //! - **radial boulevards** running from the old town's gates out to the
@@ -70,7 +71,7 @@ pub fn demo_town(seed: u64, form: Landform, size_m: f32, margin_m: f32) -> City 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     pub centre: P,
-    /// Radius of the old town's market square, metres.
+    /// Half the width of the old town's market square, metres.
     pub square_m: f32,
     /// Mean radius of the ring boulevard round the old town, metres.
     pub old_town_m: f32,
@@ -89,7 +90,7 @@ impl Plan {
         let mut rng = Rng::new(seed ^ 0xD3E0_7041_5EED_C17E);
         let centre = find_centre(terrain, size_m, &mut rng);
         let mut u = || rng.unit_f64() as f32;
-        let square_m = 38.0 + 12.0 * u();
+        let square_m = 45.0 + 15.0 * u();
         let old_town_m = 260.0 + 80.0 * u();
         let old_phase = [u() * TAU, u() * TAU];
         let edge_phase = [u() * TAU, u() * TAU, u() * TAU];
@@ -220,9 +221,10 @@ impl Layout<'_> {
             }
         }
         if closed && usable.iter().all(|&u| u) {
-            let mut ring = simplify(&pts);
-            ring.pop();
-            if ring.len() >= 3 {
+            // A ring repeats its first point at the end, as
+            // `StreetMap::draw_path` expects.
+            let ring = simplify(&pts);
+            if ring.len() >= 4 {
                 self.roads.push(Road {
                     points: ring,
                     closed: true,
@@ -340,24 +342,30 @@ pub fn town_on(seed: u64, terrain: Terrain, size_m: f32) -> City {
     let n = plan.spokes.len();
     let spoke = |k: usize| plan.spokes[k % n] + if k >= n { TAU } else { 0.0 };
 
-    // The old town's market square: a car-free street round a few
-    // straight sides.
-    let corners = 5 + rng.below(2) as usize;
-    let turn = rng.unit_f64() as f32 * TAU;
-    let square: Vec<P> = (0..corners)
+    // The old town's market square: four straight streets round a block
+    // built up like the market hall or town hall block of an old town
+    // (straight sides leave room for lots, a curve would not).
+    let facing = plan.spokes[0];
+    let square: Vec<P> = (0..4)
         .map(|k| {
-            let phi =
-                turn + (k as f32 + 0.35 * (rng.unit_f64() as f32 - 0.5)) * TAU / corners as f32;
-            plan.at(phi, plan.square_m * (0.85 + 0.3 * rng.unit_f64() as f32))
+            plan.at(
+                facing + PI / 4.0 + k as f32 * PI / 2.0,
+                plan.square_m * 2f32.sqrt(),
+            )
         })
         .collect();
-    lay.add(&square, true, StreetKind::CarFree);
+    lay.add(&square, true, StreetKind::Local);
+    // Where a street leaving the centre in direction `dir` meets the square.
+    let square_edge = |dir: f32| {
+        let d = dir - facing;
+        plan.square_m / d.cos().abs().max(d.sin().abs())
+    };
 
     // The ring boulevard where the walls stood.
     let walls = arc(&plan, 0.0, TAU, |phi| plan.old_ring_m(phi), 30.0);
     lay.add(&walls[..walls.len() - 1], true, StreetKind::Avenue);
 
-    // Crooked lanes from the square to the ring: one through each gate
+    // Lanes from the market square to the ring: one through each gate
     // (where a boulevard leaves) and more between wide-apart gates.
     let mut lane_dirs: Vec<(f32, bool)> = Vec::new();
     for k in 0..n {
@@ -372,26 +380,26 @@ pub fn town_on(seed: u64, terrain: Terrain, size_m: f32) -> City {
     }
     let mut lanes: Vec<Lane> = Vec::new();
     for &(dir, gate) in &lane_dirs {
-        let r0 = plan.square_m;
-        let r1 = plan.old_ring_m(dir);
-        let steps = ((r1 - r0) / 35.0).ceil().max(2.0) as usize;
-        let mut drift = vec![0.0f32; steps + 1];
-        for k in 1..=steps {
-            drift[k] = (drift[k - 1] + 18.0 * (rng.unit_f64() as f32 - 0.5)).clamp(-22.0, 22.0);
-        }
-        if gate {
-            // Through a gate the lane meets its boulevard head on.
-            let end = drift[steps];
-            for (k, d) in drift.iter_mut().enumerate() {
-                *d -= end * k as f32 / steps as f32;
+        // Through a gate the street runs dead straight on into its
+        // boulevard; between gates a lane sweeps in one gentle curve.
+        let (r0, r1) = (square_edge(dir), plan.old_ring_m(dir));
+        let sweep = if gate {
+            0.0
+        } else {
+            let s = 12.0 + 10.0 * rng.unit_f64() as f32;
+            if rng.below(2) == 0 {
+                s
+            } else {
+                -s
             }
-        }
+        };
+        let steps = ((r1 - r0) / 15.0).ceil().max(2.0) as usize;
         let points: Vec<P> = (0..=steps)
             .map(|k| {
-                let r = r0 + (r1 - r0) * k as f32 / steps as f32;
-                let phi = dir + drift[k] / r;
-                let r = if k == steps { plan.old_ring_m(phi) } else { r };
-                plan.at(phi, r)
+                let f = k as f32 / steps as f32;
+                let r = r0 + (r1 - r0) * f;
+                let phi = dir + sweep * (f * PI).sin() / r;
+                plan.at(phi, if k == steps { plan.old_ring_m(phi) } else { r })
             })
             .collect();
         lay.add(&points, false, StreetKind::Local);
@@ -399,8 +407,8 @@ pub fn town_on(seed: u64, terrain: Terrain, size_m: f32) -> City {
     }
 
     // A lane circling halfway out, and alleys across the blocks between
-    // lanes: one round each band, and one out to the ring where the
-    // blocks are wide.
+    // lanes: a clean arc round the outer band, and one out to the ring
+    // where the blocks are wide.
     let mid_m = 0.55 * plan.old_town_m;
     let wob = rng.unit_f64() as f32 * TAU;
     let mid_r = |phi: f32| mid_m * (1.0 + 0.06 * (3.0 * phi + wob).sin());
@@ -408,23 +416,12 @@ pub fn town_on(seed: u64, terrain: Terrain, size_m: f32) -> City {
     lay.add(&mid[..mid.len() - 1], true, StreetKind::Local);
     for k in 0..lanes.len() {
         let (a, b) = (&lanes[k], &lanes[(k + 1) % lanes.len()]);
-        for r in [
-            0.5 * (plan.square_m + mid_m),
-            0.5 * (mid_m * 1.06 + plan.old_town_m * 0.95),
-        ] {
-            let (Some(p), Some(q)) = (a.at_radius(&plan, r), b.at_radius(&plan, r)) else {
-                continue;
-            };
+        // Alleys only in the outer band: the inner blocks are small.
+        let r = 0.5 * (mid_m * 1.06 + plan.old_town_m * 0.95);
+        if let (Some(p), Some(q)) = (a.at_radius(&plan, r), b.at_radius(&plan, r)) {
             let (pa, pb) = (plan.polar(p).1, plan.polar(q).1);
             let span = wrap(pb - pa);
-            let bulge = 6.0 * (rng.unit_f64() as f32 - 0.5);
-            let mut points = arc(
-                &plan,
-                pa,
-                pa + span,
-                |phi| r + bulge * ((phi - pa) / span * PI).sin(),
-                20.0,
-            );
+            let mut points = arc(&plan, pa, pa + span, |_| r, 20.0);
             let last = points.len() - 1;
             (points[0], points[last]) = (p, q);
             lay.add(&points, false, StreetKind::Alley);
