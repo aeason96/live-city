@@ -127,8 +127,16 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   (`Costs::park_m2_year`). Scenario `parks_lift_nearby_rents`. Park lots
   that touch are drawn as one park: one lawn, paths linking every lot
   and entering at the ends of each run, a clearing (a pond in a park of
-  2,500 m² or more). Later: freely drawn wooded parks of any shape with
-  the same effects.
+  2,500 m² or more). Dragging on from a park spreads it over open ground
+  off the lots (`lc_land::ParkCell`, 5 m squares, a 3-square brush): across
+  gaps between lots and back from any street, as long as each square
+  touches the park and keeps clear of lots, streets and water. Squares
+  count as park at the street corner nearest them. A new street takes the
+  squares under it; a new lot standing mostly on squares is park; a park
+  or public building whose lot a new street cuts moves onto the lots left
+  on its ground (scenarios `parks_spread_over_open_ground`,
+  `parks_survive_a_street_drawn_through_them`). Later: freely drawn
+  wooded parks of any shape with the same effects.
 - **Public buildings.** Schools, libraries and clinics go on a lot with
   their own tools (click again to take one down). They are civic floor
   space the city keeps (`Public::School`, `Library`, `Clinic`): pupils go
