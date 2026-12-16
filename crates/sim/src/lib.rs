@@ -1228,6 +1228,29 @@ impl City {
         self.develop_at(&loc, share)
     }
 
+    /// A developer's sums for lot `parcel` today, for the lot inspector:
+    /// rents, costs and the margin behind what stands there or why it is
+    /// empty (see [`lc_land::develop::Appraisal`]). Reads today's policies
+    /// and demand, and changes nothing the simulation keeps.
+    pub fn appraise_lot(&mut self, parcel: usize) -> Option<lc_land::develop::Appraisal> {
+        if parcel >= self.land.parcels.len() {
+            return None;
+        }
+        self.apply_policies();
+        let loc = self.location();
+        let market = Market {
+            demand_m2: self.floor_demand(),
+            ..self.market.clone()
+        };
+        Some(lc_land::develop::appraise(
+            &self.land,
+            &loc,
+            &self.build_rules,
+            &market,
+            parcel,
+        ))
+    }
+
     /// One development round with location quality already measured.
     fn develop_at(&mut self, loc: &Location, share: f64) -> RoundReport {
         self.market.demand_m2 = self.floor_demand();

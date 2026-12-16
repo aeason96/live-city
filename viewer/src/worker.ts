@@ -209,6 +209,16 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         ]);
         break;
       }
+      case "inspectLot": {
+        if (!sim) break;
+        const lot = sim.lot_at(m.x, m.y);
+        if (lot < 0) {
+          post({ type: "lot", outline: [], report: null });
+          break;
+        }
+        post({ type: "lot", outline: Array.from(sim.lot_outline(lot)), report: JSON.parse(sim.lot_report(lot)) });
+        break;
+      }
       case "policy":
         if (!sim?.set_policy(m.name, m.value)) throw new Error(`unknown policy ${m.name}`);
         post({ type: "policies", values: JSON.parse(sim.policies_json()) });

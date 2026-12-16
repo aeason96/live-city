@@ -896,6 +896,77 @@ impl Sim {
         )
     }
 
+    /// The laid-out lot under (x, y), or -1 if none.
+    pub fn lot_at(&self, x: f32, y: f32) -> i32 {
+        self.city.land.parcel_at(x, y).map_or(-1, |p| p as i32)
+    }
+
+    /// Corners of lot `p` as [x0, y0, .. x3, y3]: front start, front end,
+    /// back end, back start. Empty for an unknown lot.
+    pub fn lot_outline(&self, p: u32) -> Vec<f32> {
+        self.city
+            .land
+            .parcels
+            .get(p as usize)
+            .map(|l| l.corners().iter().flatten().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// The lot inspector's report on lot `p` as JSON, or "" for an
+    /// unknown lot: what a developer sees there today (see
+    /// `lc_land::develop::Appraisal`). Money in yearly rent per m², or
+    /// whole-project value and cost; uses keyed like `USES`.
+    pub fn lot_report(&mut self, p: u32) -> String {
+        let Some(a) = self.city.appraise_lot(p as usize) else {
+            return String::new();
+        };
+        let per_use = |v: &[f32; 5]| {
+            let parts: Vec<String> = USES
+                .iter()
+                .map(|u| format!("\"{}\":{:.2}", use_key(*u), v[u.index()]))
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        };
+        let building = |b: &lc_land::Building| {
+            format!(
+                "\"floors\":{},\"footprint_m2\":{:.1},\"floor_m2\":{},\"parking\":{}",
+                b.floors,
+                b.footprint_m2,
+                per_use(&b.floor_m2),
+                b.parking
+            )
+        };
+        let proposal = |p: &Option<lc_land::develop::Proposal>| match p {
+            None => "null".to_string(),
+            Some(p) => format!(
+                "{{{},\"detached\":{},\"value\":{:.0},\"cost\":{:.0},\"margin\":{:.4}}}",
+                building(&p.building),
+                p.detached,
+                p.value,
+                p.cost,
+                p.margin()
+            ),
+        };
+        let standing = match &a.standing {
+            None => "null".to_string(),
+            Some(b) => format!("{{{},\"built_day\":{}}}", building(b), b.built_day),
+        };
+        format!(
+            "{{\"lot\":{p},\"verdict\":\"{}\",\"area_m2\":{:.1},\"rent\":{},\"scarcity\":{},\"required_margin\":{:.4},\"site_cost_share\":{:.4},\"pioneer\":{},\"rent_rise_needed\":{:.4},\"proposal\":{},\"paying\":{},\"standing\":{}}}",
+            a.verdict.name(),
+            a.area_m2,
+            per_use(&a.rent),
+            per_use(&a.scarcity),
+            a.required_margin,
+            a.site_cost_share,
+            a.pioneer,
+            a.rent_rise_needed,
+            proposal(&a.proposal),
+            proposal(&a.paying),
+            standing
+        )
+    }
+
     /// Rebuilds the street between nodes `a` and `b` (both directions) as
     /// `kind`, one of the `STREET_*` constants. Returns false if no street
     /// joins them or the kind is unknown. Call [`Sim::streets`] again after.
@@ -1121,6 +1192,17 @@ fn street_code(kind: StreetKind) -> u32 {
     }
 }
 
+/// A use's key in JSON reports.
+fn use_key(u: lc_land::Use) -> &'static str {
+    match u {
+        lc_land::Use::Housing => "housing",
+        lc_land::Use::Retail => "retail",
+        lc_land::Use::Office => "office",
+        lc_land::Use::Workshop => "workshop",
+        lc_land::Use::Civic => "civic",
+    }
+}
+
 fn street_kind(kind: u32) -> Option<StreetKind> {
     Some(match kind {
         STREET_CAR_FREE => StreetKind::CarFree,
@@ -1254,6 +1336,42 @@ mod tests {
             assert!(floor > 0.0 && floor <= r[5] * r[6] * 1.001);
             assert!((0.0..=1.0).contains(&r[13]) && (r[14] == 0.0 || r[14] == 1.0));
         }
+    }
+
+    #[test]
+    fn lot_inspector_reports_built_and_empty_lots() {
+        let mut sim = Sim::new(7);
+        for _ in 0..8 {
+            sim.grow_day();
+        }
+        assert_eq!(sim.lot_at(-1e6, -1e6), -1);
+        let land = &sim.city.land;
+        let built = land.buildings[0].parcel;
+        let empty = land
+            .occupant
+            .iter()
+            .position(|o| o.is_none())
+            .expect("an empty lot") as u32;
+        for (lot, standing) in [(built, true), (empty, false)] {
+            let c = sim.lot_outline(lot);
+            assert_eq!(c.len(), 8);
+            let (x, y) = ((c[0] + c[4]) / 2.0, (c[1] + c[5]) / 2.0);
+            assert_eq!(sim.lot_at(x, y), lot as i32);
+            let r = sim.lot_report(lot);
+            assert!(
+                r.starts_with(&format!("{{\"lot\":{lot},\"verdict\":")),
+                "{r}"
+            );
+            assert_eq!(r.contains("\"standing\":null"), !standing, "{r}");
+            let verdict = r.split('"').nth(5).unwrap();
+            let ok: &[&str] = if standing {
+                &["stays", "would_replace"]
+            } else {
+                &["would_build", "too_thin", "nothing_fits"]
+            };
+            assert!(ok.contains(&verdict), "{r}");
+        }
+        assert_eq!(sim.lot_report(u32::MAX), "");
     }
 
     #[test]

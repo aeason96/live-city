@@ -16,7 +16,7 @@ import { lineColor } from "./scene";
 import type { DrawnLine, Station, ToWorker } from "./protocol";
 import { bend, circle, dist, freeform, length, project, type Point } from "./curves";
 
-type Tool = "look" | "road" | "bulldoze" | "line" | "signal";
+type Tool = "look" | "inspect" | "road" | "bulldoze" | "line" | "signal";
 /** How a road is drawn: matches the simulation's SHAPE_* constants by index. */
 const SHAPES = ["straight", "curve", "freeform", "circle"] as const;
 type RoadShape = (typeof SHAPES)[number];
@@ -59,6 +59,8 @@ const PENDING_COLOR = 0x9aa0a6;
 const ANGLE_STEP = 15;
 /** How close (degrees) a direction must be to a guide to snap to it. */
 const ANGLE_PULL = 4;
+/** Outline of the lot the inspector is showing. */
+const LOT_COLOR = 0xffd166;
 /** Circle radii the simulation accepts (curve::MIN_RADIUS_M, MAX_RADIUS_M). */
 const MIN_RADIUS = 10;
 const MAX_RADIUS = 2000;
@@ -128,6 +130,8 @@ export class Editor {
   private dragging = false;
   /** The drag itself started the road, so letting go finishes it. */
   private dragStarted = false;
+  /** Corners of the lot the inspector is showing, metres; empty for none. */
+  private lot: Point[] = [];
 
   constructor(
     private view: CityScene,
@@ -347,6 +351,7 @@ export class Editor {
   private choose(b: HTMLButtonElement) {
     this.cancel();
     this.tool = b.dataset.tool as Tool;
+    if (this.tool !== "inspect") this.lot = [];
     if (b.dataset.kind) this.kind = Number(b.dataset.kind);
     if (b.dataset.vehicle) this.vehicle = Number(b.dataset.vehicle);
     for (const x of document.querySelectorAll("#tools button[data-tool]")) x.classList.toggle("active", x === b);
@@ -388,6 +393,9 @@ export class Editor {
           break;
         case "road":
           h.textContent = !this.editable ? "Click a street to rebuild it as this kind. " + editableHint : this.roadHint(touch);
+          break;
+        case "inspect":
+          h.textContent = `${touch ? "Tap" : "Click"} a lot to see a developer's sums for it: its rents, what would pay to build there, and why it is empty or not.`;
           break;
         case "bulldoze":
           h.textContent = "Click a street to remove it.";
@@ -699,6 +707,9 @@ export class Editor {
     const p = this.cursor;
     if (!p) return;
     switch (this.tool) {
+      case "inspect":
+        this.ask({ type: "inspectLot", x: p[0], y: p[1] });
+        break;
       case "road": {
         if (!this.editable) {
           const street = this.view.pickStreet(x, y);
@@ -918,8 +929,16 @@ export class Editor {
       const n = this.nearestJunction(this.cursor);
       if (n >= 0) layers.push({ rings: [this.node(n)], ring: 11 * px, color: this.lit.has(n) ? LIGHTS_ON_COLOR : LIGHTS_OFF_COLOR, opacity: 0.95 });
     }
+    if (this.lot.length) layers.push({ line: [...this.lot, this.lot[0]], width: Math.max(1.5, 3 * px), color: LOT_COLOR, opacity: 0.95 });
     this.view.setPreviewLayers(layers);
     this.showMeasure();
+  }
+
+  /** Outlines the lot the inspector reports on (corners in metres, flat [x, y, ...]); empty clears it. */
+  showLot(outline: number[]) {
+    this.lot = [];
+    for (let i = 0; i + 1 < outline.length; i += 2) this.lot.push([outline[i], outline[i + 1]]);
+    this.showPreview();
   }
 
   /**
