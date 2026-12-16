@@ -146,7 +146,11 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   `Location::walk_services` (2,000 m² by the door scores 1; 37% at 10
   generalised minutes, nothing past 30), and the city pays
   `Costs::civic_m2_year` to run them. Scenario
-  `public_buildings_serve_their_neighbourhoods`.
+  `public_buildings_serve_their_neighbourhoods`. Each has a model of its
+  own (`viewer/src/publics.ts`, gallery section "Public buildings"): a
+  brick school with a bell cupola and a playground, a stone library with
+  a columned porch and a reading garden, a white clinic with a lit green
+  cross and an ambulance bay; building records carry the kind.
 - **Developer agents** pick the best-return project per parcel (e.g. shop with
   flats above, office tower, workshop) given land value, demand per use,
   construction cost and policy limits. Mixed use is a normal outcome.

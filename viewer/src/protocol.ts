@@ -168,7 +168,7 @@ export type FromWorker =
       day: number;
       households: number;
       people: number;
-      /** 15 floats per building, see crates/wasm. */
+      /** 16 floats per building, see crates/wasm. */
       buildings: Float32Array;
       /** 8 floats per park: its lot's corners, see `Sim.parks`. */
       parks: Float32Array;
