@@ -116,6 +116,13 @@ export class Editor {
   /** The pointer gesture under way. */
   private pointers = new Set<number>();
   private multiTouch = false;
+  /** When the gesture started and when the last two-finger gesture ended, ms. */
+  private downTime = 0;
+  private multiEnded = -Infinity;
+  /** A finger tap waiting to be placed, in case a second finger lands. */
+  private tapTimer = 0;
+  /** How many points the road had before the drag began, to go back to if the drag is dropped. */
+  private dragBase = 0;
   private downAt?: Point;
   private downGround?: Point;
   private dragging = false;
@@ -147,8 +154,14 @@ export class Editor {
     });
 
     canvas.addEventListener("pointerdown", (e) => {
+      // Another finger landing right after a tap means both were one
+      // two-finger touch: neither is a tap.
+      const tapWaiting = this.tapTimer !== 0;
+      clearTimeout(this.tapTimer);
+      this.tapTimer = 0;
       this.pointers.add(e.pointerId);
-      if (this.pointers.size > 1) {
+      this.downTime = e.timeStamp;
+      if (this.pointers.size > 1 || (tapWaiting && e.pointerType === "touch")) {
         // Two fingers move the map: drop the gesture.
         this.multiTouch = true;
         this.endDrag(false);
@@ -161,7 +174,10 @@ export class Editor {
     const lift = (e: PointerEvent) => {
       this.pointers.delete(e.pointerId);
       const multi = this.multiTouch;
-      if (this.pointers.size === 0) this.multiTouch = false;
+      if (this.pointers.size === 0 && multi) {
+        this.multiTouch = false;
+        this.multiEnded = e.timeStamp;
+      }
       return multi;
     };
     canvas.addEventListener("pointercancel", (e) => {
@@ -179,9 +195,30 @@ export class Editor {
         this.endDrag(true);
         return;
       }
-      if (Math.hypot(e.clientX - d[0], e.clientY - d[1]) > slop(e)) return;
-      if (e.button === 2) this.cancel();
-      else if (e.button === 0) this.click(e.clientX, e.clientY);
+      const moved = Math.hypot(e.clientX - d[0], e.clientY - d[1]);
+      let at: Point | undefined;
+      if (e.button === 2) {
+        if (moved <= slop(e)) this.cancel();
+      } else if (e.button === 0 && moved <= slop(e)) {
+        at = [e.clientX, e.clientY];
+      } else if (e.button === 0 && this.tool === "road" && !this.drawsByDrag() && moved <= 4 * slop(e)) {
+        // Straight streets are drawn click to click: a click that wobbled
+        // a little still places its point where the button went down.
+        at = d;
+      }
+      if (!at) return;
+      if (e.pointerType !== "touch") {
+        this.click(at[0], at[1]);
+        return;
+      }
+      // A finger tap: not if a two-finger gesture just ended (its last
+      // finger lifting), and only once no second finger lands right after.
+      if (this.downTime - this.multiEnded < TAP_QUIET_MS) return;
+      const [x, y] = at;
+      this.tapTimer = window.setTimeout(() => {
+        this.tapTimer = 0;
+        this.click(x, y);
+      }, TAP_WAIT_MS);
     });
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     canvas.addEventListener("pointermove", (e) => {
@@ -189,7 +226,10 @@ export class Editor {
       // Touch has no hover: the preview follows a finger only while it is down.
       if (e.pointerType === "touch" && !down) return;
       this.moveCursor(e.clientX, e.clientY);
-      if (down && this.downGround && !this.dragging && Math.hypot(e.clientX - this.downAt![0], e.clientY - this.downAt![1]) > slop(e)) {
+      // A finger waits a moment before drawing, so a second finger has
+      // time to land and make it a two-finger gesture.
+      const settled = e.pointerType !== "touch" || e.timeStamp - this.downTime > TAP_WAIT_MS;
+      if (down && settled && this.downGround && !this.dragging && this.drawsByDrag() && Math.hypot(e.clientX - this.downAt![0], e.clientY - this.downAt![1]) > slop(e)) {
         this.startDrag();
       }
       if (this.dragging && this.tool === "road" && this.editable && this.shape === "freeform" && this.pts.length && this.cursor) {
@@ -386,7 +426,7 @@ export class Editor {
     }
     switch (this.shape) {
       case "straight":
-        return n ? `${click} the next point, or keep going from here. ${stop}` : `${click} to start a street, or drag from start to end.`;
+        return n ? `${click} where the street ends. ${stop}` : `${click} where the street starts, then where it ends.`;
       case "curve":
         if (n === 0) return `${click} where the curve starts, or drag from the start to the bend point.`;
         if (n === 1)
@@ -563,8 +603,14 @@ export class Editor {
     this.showPreview();
   }
 
+  /** Whether a drag draws with the current tool: every road shape but straight, which is click to click. */
+  private drawsByDrag(): boolean {
+    return this.tool === "road" && this.editable && this.shape !== "straight";
+  }
+
   private startDrag() {
     this.dragging = true;
+    this.dragBase = this.pts.length;
     if (this.tool !== "road" || !this.editable || this.pts.length) return;
     // A drag on empty ground starts a road at the press point.
     const start = this.target(this.downGround!).p;
@@ -579,7 +625,12 @@ export class Editor {
     this.dragging = false;
     if (!was || this.tool !== "road" || !this.editable) return;
     if (!commit) {
-      if (this.dragStarted) this.cancel();
+      // Dropped (a second finger landed): take back what the drag placed.
+      this.pts.length = Math.min(this.pts.length, this.dragBase);
+      if (!this.pts.length) this.tangent = undefined;
+      this.dragStarted = false;
+      this.hint();
+      this.showPreview();
       return;
     }
     if (this.shape === "freeform") {
@@ -589,8 +640,6 @@ export class Editor {
       if (this.dragStarted) this.finishFreeform();
     } else if (this.cursor) {
       this.clickRoad(this.target(this.cursor).p);
-      // A dragged straight street is one road; clicks go on from its end.
-      if (this.dragStarted && this.shape === "straight") this.pts = [];
     }
     this.dragStarted = false;
     this.hint();
@@ -747,9 +796,10 @@ export class Editor {
     const last = this.pts[n - 1];
     switch (this.shape) {
       case "straight":
-        // Keep going from the end of each street.
+        // One street per two clicks: the next click starts a new one
+        // (snapping to this one's end if it is near).
         this.build("straight", [...last, ...q], [last, q]);
-        this.pts = [q];
+        this.pts = [];
         break;
       case "curve":
         if (n === 1) {
@@ -920,7 +970,12 @@ export class Editor {
   }
 }
 
+/** A finger tap is placed this long after it lifts, unless a second finger lands first, ms. */
+const TAP_WAIT_MS = 150;
+/** A tap starting this soon after a two-finger gesture ended belongs to that gesture, ms. */
+const TAP_QUIET_MS = 300;
+
 /** How far a pointer may move and still be a click, pixels. */
 function slop(e: PointerEvent): number {
-  return e.pointerType === "touch" ? 12 : 5;
+  return e.pointerType === "touch" ? 14 : 8;
 }

@@ -47,9 +47,9 @@ and `?land=N` picks the land (0 flat to 5 coast).
 (keys 1 to 4): **Straight** streets one after another; **Curve** (start,
 bend point, end; the next curve carries on smoothly from the last);
 **Freeform** (click points, then Enter, Build road or click the last
-point again); **Circle** (centre, then radius). Dragging works too: drag
-a straight street from start to end, drag out a circle from its centre,
-or paint a freeform road. A ghost of the road follows the cursor, and
+point again); **Circle** (centre, then radius). Straight streets are drawn
+click to click; for the other shapes dragging works too: drag out a
+circle from its centre, or paint a freeform road. A ghost of the road follows the cursor, and
 the ring under it shows what the click snaps to: green joins a junction
 or street, blue sits on a 15° angle guide (drawn as a line), white is
 free or on the grid. A road that can't be built turns red and the hint
