@@ -20,6 +20,17 @@ assert.ok(arrived > 0, "people move in");
 assert.equal(sim.households(), arrived);
 const buildings = sim.buildings();
 assert.ok(buildings instanceof Float32Array && buildings.length > 0 && buildings.length % 15 === 0);
+// The lot inspector: the first building's lot, found by a point on it.
+{
+  const [x0, y0, x1, y1] = buildings;
+  const lot = sim.lot_at((x0 + x1) / 2 + 0.01 * (y0 - y1), (y0 + y1) / 2 + 0.01 * (x1 - x0));
+  assert.ok(lot >= 0, "a lot under the first building's front");
+  assert.equal(sim.lot_outline(lot).length, 8);
+  const report = JSON.parse(sim.lot_report(lot));
+  assert.ok(["stays", "would_replace"].includes(report.verdict), report.verdict);
+  assert.ok(report.standing.floors > 0 && report.rent.housing > 0);
+  assert.equal(sim.lot_at(-1e6, -1e6), -1);
+}
 
 const t1 = performance.now();
 const stats = JSON.parse(sim.traffic_day());
