@@ -6,6 +6,7 @@
 // `viewScale`), so they stay visible from a city-wide view. No rules here.
 import * as THREE from "three";
 import { MeshBuilder, hash01, pick } from "./mesh";
+import { fadeWithNight, glowAtNight } from "./night";
 import { CARRIAGEWAY_M, SIDEWALK_M, SURFACE_Y } from "./roads";
 /** Floats per car record: x, y, dir x, dir y, id. */
 export const CAR_STRIDE = 5;
@@ -97,7 +98,32 @@ export function carGeometry(): THREE.BufferGeometry {
   for (const x of [-1.45, 1.45]) {
     for (const z of [-0.9, 0.9]) b.box(x - 0.33, z - 0.12, x + 0.33, z + 0.12, 0, 0.62, tyre);
   }
+  // Headlights and tail lights, lit after dark.
+  const lamp = new THREE.Color(0.95, 0.95, 0.88);
+  const tail = new THREE.Color(0.55, 0.05, 0.04);
+  for (const z of [-0.62, 0.62]) {
+    b.glow = [2.2, 2.1, 1.8];
+    b.box(2.25, z - 0.22, 2.3, z + 0.22, 0.62, 0.82, lamp);
+    b.glow = [1.6, 0.06, 0.04];
+    b.box(-2.3, z - 0.24, -2.25, z + 0.24, 0.66, 0.84, tail);
+  }
+  b.glow = null;
   return b.geometry();
+}
+
+/**
+ * Light thrown on the road ahead of a car by its headlights: a flat
+ * fan, bright at the car and fading out 16 m ahead. Drawn added on top
+ * of the road, as bright as it is dark.
+ */
+export function beamGeometry(): THREE.BufferGeometry {
+  const pos = [2.4, 0.05, -0.9, 2.4, 0.05, 0.9, 18, 0.05, 3.4, 18, 0.05, -3.4];
+  const col = [1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0];
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex([0, 2, 1, 0, 3, 2]);
+  return geo;
 }
 
 /**
@@ -110,7 +136,10 @@ export function transitGeometry(): THREE.BufferGeometry {
   const band = new THREE.Color(0.18, 0.22, 0.26);
   const roof = new THREE.Color(0.85, 0.86, 0.87);
   b.walls(-0.5, -0.5, 0.5, 0.5, 0.12, 0.45, white);
+  // Windows lit from inside after dark.
+  b.glow = [0.9, 0.75, 0.5];
   b.walls(-0.5, -0.5, 0.5, 0.5, 0.45, 0.85, band);
+  b.glow = null;
   b.walls(-0.5, -0.5, 0.5, 0.5, 0.85, 1, white);
   b.top(-0.5, -0.5, 0.5, 0.5, 1, roof);
   return b.geometry();
@@ -153,6 +182,8 @@ export function transitStyle(kind: number, scale: THREE.Vector3, color: THREE.Co
 /** Instanced cars, one colour per car that stays the same all day. */
 export class Fleet {
   readonly cars: THREE.InstancedMesh;
+  /** Headlight beams on the road, one per car, placed with the cars. */
+  readonly beams: THREE.InstancedMesh;
   readonly transit: THREE.InstancedMesh;
   readonly walkers: THREE.InstancedMesh;
   readonly cyclists: THREE.InstancedMesh;
@@ -164,7 +195,25 @@ export class Fleet {
 
   constructor(carCapacity: number, transitCapacity: number, peopleCapacity = 20000) {
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    glowAtNight(mat);
     this.cars = new THREE.InstancedMesh(carGeometry(), mat, carCapacity);
+    const beamMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      color: new THREE.Color(0xfff0d0).multiplyScalar(0.35),
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -8,
+    });
+    fadeWithNight(beamMat);
+    this.beams = new THREE.InstancedMesh(beamGeometry(), beamMat, carCapacity);
+    // The same placements as the cars: no extra work per frame.
+    this.beams.instanceMatrix = this.cars.instanceMatrix;
+    this.beams.count = 0;
+    this.beams.frustumCulled = false;
     this.transit = new THREE.InstancedMesh(transitGeometry(), mat, transitCapacity);
     this.walkers = new THREE.InstancedMesh(personGeometry(false), mat, peopleCapacity);
     this.cyclists = new THREE.InstancedMesh(personGeometry(true), mat, peopleCapacity);
@@ -206,6 +255,7 @@ export class Fleet {
         s.set(k, k, k);
         c.copy(pick(PAINT, hash01(rec[i + 4])));
       });
+      this.beams.count = this.cars.count;
       place(this.transit, transit, TRANSIT_STRIDE, () => 3, () => SURFACE_Y.road, toScene, level, (rec, i, s, c) => {
         transitStyle(rec[i + 4], s, c);
         s.multiplyScalar(k);

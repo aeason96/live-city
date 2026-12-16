@@ -11,11 +11,36 @@ const NO_UV: UV = [0.5, 0.02];
 export class MeshBuilder {
   /** Added to the height of every vertex: where the current piece stands. */
   lift = 0;
+  /**
+   * Light the pieces added now give off after dark (linear RGB), e.g. a
+   * paper lantern or a lit sign; null for none. See `night.ts`.
+   */
+  glow: V3 | null = null;
+  /**
+   * The building the pieces added now belong to, for lit windows at
+   * night: [share of floor space that is homes, share that is shops, a
+   * number in [0, 1) of its own]; null for none.
+   */
+  win: V3 | null = null;
   private pos: number[] = [];
   private nor: number[] = [];
   private uv: number[] = [];
   private col: number[] = [];
   private idx: number[] = [];
+  private glows: number[] = [];
+  private wins: number[] = [];
+  private anyGlow = false;
+  private anyWin = false;
+
+  /** Per-vertex extras for one new vertex. */
+  private extras() {
+    const g = this.glow;
+    const w = this.win;
+    if (g) this.anyGlow = true;
+    if (w) this.anyWin = true;
+    this.glows.push(g?.[0] ?? 0, g?.[1] ?? 0, g?.[2] ?? 0);
+    this.wins.push(w?.[0] ?? 0, w?.[1] ?? 0, w?.[2] ?? 0);
+  }
 
   get vertexCount(): number {
     return this.pos.length / 3;
@@ -36,6 +61,7 @@ export class MeshBuilder {
       const t = uvs?.[i] ?? NO_UV;
       this.uv.push(t[0], t[1]);
       this.col.push(color.r, color.g, color.b);
+      this.extras();
     });
     for (let i = 1; i + 1 < corners.length; i++) this.idx.push(first, first + i, first + i + 1);
     return first;
@@ -134,6 +160,7 @@ export class MeshBuilder {
         this.nor.push(0, 1, 0);
         this.uv.push(NO_UV[0], NO_UV[1]);
         this.col.push(color.r, color.g, color.b);
+        this.extras();
       }
     }
     // Wind the triangles to face up: (row step) x (column step) points
@@ -157,6 +184,8 @@ export class MeshBuilder {
     geo.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(this.nor), 3));
     geo.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(this.uv), 2));
     geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(this.col), 3));
+    if (this.anyGlow) geo.setAttribute("glow", new THREE.BufferAttribute(new Float32Array(this.glows), 3));
+    if (this.anyWin) geo.setAttribute("win", new THREE.BufferAttribute(new Float32Array(this.wins), 3));
     const index = this.vertexCount > 65535 ? new Uint32Array(this.idx) : new Uint16Array(this.idx);
     geo.setIndex(new THREE.BufferAttribute(index, 1));
     geo.computeBoundingSphere();

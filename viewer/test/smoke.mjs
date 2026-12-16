@@ -19,7 +19,7 @@ const growMs = performance.now() - t0;
 assert.ok(arrived > 0, "people move in");
 assert.equal(sim.households(), arrived);
 const buildings = sim.buildings();
-assert.ok(buildings instanceof Float32Array && buildings.length > 0 && buildings.length % 13 === 0);
+assert.ok(buildings instanceof Float32Array && buildings.length > 0 && buildings.length % 15 === 0);
 
 const t1 = performance.now();
 const stats = JSON.parse(sim.traffic_day());
@@ -105,7 +105,7 @@ for (let d = 0; d < 3; d++) lakeTown.grow_day();
 assert.ok(lakeTown.households() > 0, "people move into the lakeside town");
 
 // Save and load: the lakeside town comes back as it was, and grows on
-// the same way as the one never saved.
+// the same way as the one never saved, even after re-planning today.
 lakeTown.live_day();
 const t2 = performance.now();
 const saved = lakeTown.save(JSON.stringify({ name: "Lakeside" }));
@@ -115,14 +115,17 @@ assert.equal(JSON.parse(Sim.save_label(saved)).name, "Lakeside");
 const reloaded = Sim.load(saved);
 assert.equal(reloaded.day(), lakeTown.day());
 assert.deepEqual(reloaded.buildings(), lakeTown.buildings());
-assert.deepEqual(reloaded.cars_at(8 * 3.6e6, reloaded.day()), lakeTown.cars_at(8 * 3.6e6, lakeTown.day()));
+// Saves keep no trips: today's are planned again to be shown.
+assert.equal(reloaded.cars_at(8 * 3.6e6, reloaded.day()).length, 0);
+assert.ok(JSON.parse(reloaded.replay_today()).trips > 0);
+assert.ok(reloaded.cars_at(8 * 3.6e6, reloaded.day()).length > 0, "cars again after planning the day");
 assert.equal(reloaded.live_day(), lakeTown.live_day());
 assert.deepEqual(reloaded.buildings(), lakeTown.buildings());
 assert.throws(() => Sim.load(new Uint8Array([1, 2, 3])), /not a Live City save/);
 console.log(`save: ${(saved.length / 1e6).toFixed(2)} MB in ${saveMs.toFixed(0)} ms (format ${Sim.save_version()})`);
 
 console.log(
-  `ok: ${sim.households()} households, ${buildings.length / 13} buildings, ` +
+  `ok: ${sim.households()} households, ${buildings.length / 15} buildings, ` +
     `10 growth days in ${growMs.toFixed(0)} ms, traffic day in ${trafficMs.toFixed(0)} ms ` +
     `(${stats.trips} trips, congestion ${stats.congestion_index})`,
 );

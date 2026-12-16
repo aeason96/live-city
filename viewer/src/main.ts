@@ -110,6 +110,7 @@ function handle(m: FromWorker) {
   if (m.type === "error") {
     if (loadingFile) {
       loadingFile = false;
+      playOnLoad = false;
       status.textContent = `Could not open the city: ${m.message}.`;
       setBusy(false);
       return;
@@ -140,6 +141,11 @@ function handle(m: FromWorker) {
   }
   if (m.type === "network") {
     if (!m.edit) view.setWorld(m.worldSize, m.terrain);
+    if (!m.edit && frameOpened) {
+      // An opened city may lie anywhere on its land: look at it.
+      frameOpened = false;
+      view.lookAtStreets(m.positions, m.streets);
+    }
     if (m.edit && pending) {
       // Edited in the evening with tomorrow already worked out: the
       // evening's trips no longer fit the streets, so work tomorrow out
@@ -160,6 +166,7 @@ function handle(m: FromWorker) {
       view.colorStreets(undefined);
       view.setMovers(new Float32Array(), new Float32Array());
       view.setTimeOfDay(86400);
+      showClock();
       setStat("congestion", "–");
     }
     view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
@@ -230,6 +237,7 @@ function applyState(m: State) {
   }
   if (openedNote) status.textContent = openedNote;
   openedNote = "";
+  showClock();
   setBusy(false);
   if (headStart) {
     continueHeadStart(m.day, m.households);
@@ -447,7 +455,12 @@ function showClock() {
   slider.value = String(Math.floor(clock));
   fill(slider);
   if (haveDay) view.setTimeOfDay(clock);
+  // Day and night follow the clock while a day runs; with no day to show
+  // (drawing a new town, growth only) the town stands in daylight.
+  view.setSkyTime(haveDay || waitingDay ? clock : NO_DAY_LIGHT);
 }
+/** The light shown when no day is running: late morning. */
+const NO_DAY_LIGHT = 10.5 * 3600;
 
 /**
  * At a fast clock, real speeds would flash people and cars across town in
@@ -748,7 +761,13 @@ $("start-blank").onclick = () => {
   showOverlay("start", false);
   newCity("blank");
 };
+// One of the pre-grown showcase cities at random when the site has them,
+// else a generated town on the chosen land.
 $("start-demo").onclick = () => {
+  if (showcases.length) {
+    void openShowcase(showcases[Math.floor(Math.random() * showcases.length)]);
+    return;
+  }
   showOverlay("start", false);
   newCity("demo");
 };
@@ -911,6 +930,7 @@ function openBytes(bytes: Uint8Array, from?: SaveEntry) {
   clearTimeout(autosaveTimer);
   autosaveTimer = 0;
   loadingFile = true;
+  frameOpened = true;
   loadedFrom = from;
   status.textContent = "Opening the city…";
   setBusy(true);
@@ -943,7 +963,14 @@ function cityLoaded(summary: SaveSummary) {
     summary.day === 0 && !summary.people
       ? `Opened “${cityName}”. Press Run to watch people move in.`
       : `Opened “${cityName}”, day ${summary.day}. Press Run to carry on.`;
-  status.textContent = openedNote;
+  // Today's trips are planned again before the day shows.
+  status.textContent = summary.traffic ? `Opened “${cityName}”. Planning the day’s trips…` : openedNote;
+  if (playOnLoad) {
+    playOnLoad = false;
+    openedNote = `${cityName}, day ${summary.day}: ${fmt.format(summary.people ?? 0)} people. Working out today's traffic…`;
+    status.textContent = openedNote;
+    setPlaying(true);
+  }
 }
 
 async function openStored(entry: SaveEntry) {
@@ -1064,6 +1091,68 @@ document.addEventListener("visibilitychange", () => {
 void showSaves();
 // The "ago" times in the lists stay current.
 setInterval(() => void showSaves(), 60_000);
+
+// ---------- Showcase cities ----------
+// Cities laid out to show what the simulation grows, opened already grown
+// from save files the site builds (crates/sim/src/showcase.rs). Without
+// them (a local build that skipped them) the list stays hidden.
+const LAND_LABELS: Record<string, string> = {
+  Flat: "Flat land", Hills: "Rolling hills", RiverValley: "River valley", Lakes: "Lakes",
+  Highlands: "Highlands", Coast: "Coast",
+};
+type Showcase = { id: string; name: string; blurb: string; land: string; days: number; file: string };
+/** Run the opened city at once: a showcase is there to be watched. */
+let playOnLoad = false;
+/** Turn the view to the opened city when its streets arrive. */
+let frameOpened = false;
+/** The site's showcase cities, empty until (or unless) the index loads. */
+let showcases: Showcase[] = [];
+async function showShowcases() {
+  let list: Showcase[] = [];
+  try {
+    const r = await fetch("./showcase/index.json");
+    if (r.ok) list = (await r.json()) as Showcase[];
+  } catch {
+    return;
+  }
+  const rows = list.map((c) => {
+    const li = document.createElement("li");
+    const open = document.createElement("button");
+    open.className = "save-open";
+    open.innerHTML = `<b></b><span></span>`;
+    open.querySelector("b")!.textContent = c.name;
+    open.querySelector("span")!.textContent = `${LAND_LABELS[c.land] ?? c.land} · day ${c.days} · ${c.blurb}`;
+    open.title = `Open ${c.name}`;
+    open.onclick = () => void openShowcase(c);
+    li.appendChild(open);
+    return li;
+  });
+  $("showcase-list").replaceChildren(...rows);
+  $("start-showcase").hidden = rows.length === 0;
+  showcases = list;
+  if (list.length) {
+    $("start-demo-title").textContent = "Showcase city";
+    $("start-demo-note").textContent =
+      `One of ${list.length} cities already grown for months, picked at random: transit, traffic and tens of thousands of people.`;
+  }
+}
+async function openShowcase(c: Showcase) {
+  showOverlay("start", false);
+  status.textContent = `Fetching ${c.name}…`;
+  setBusy(true);
+  try {
+    const r = await fetch(`./showcase/${c.file}`);
+    if (!r.ok) throw new Error(`${r.status}`);
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    setBusy(false);
+    playOnLoad = true;
+    openBytes(bytes);
+  } catch (e) {
+    setBusy(false);
+    status.textContent = `Could not fetch ${c.name} (${String(e)}).`;
+  }
+}
+void showShowcases();
 
 // ?demo opens a generated town on day 0 (?demo=classic the old flat grid)
 // and ?blank a blank map, both without the start menu (for tests).

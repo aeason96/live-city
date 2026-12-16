@@ -12,7 +12,11 @@ import { Land, StreetLevels, type TerrainData } from "./terrain";
 import { Fleet } from "./vehicles";
 import { CARRIAGEWAY_M, SURFACE_Y } from "./roads";
 import { stationGeometry, stopGeometry, tramTrack, type TransitKind } from "./stations";
+import { daylight } from "./daylight";
+import { Sky } from "./night";
 
+/** How far from the middle of the world the sun's light is placed, metres. */
+const SUN_DISTANCE_M = 6000;
 /** Most device pixels drawn per CSS pixel. */
 const MAX_PIXEL_RATIO = 2;
 /** On hills, street surfaces are built from pieces this long, to follow the ground. */
@@ -104,6 +108,10 @@ export class CityScene {
   /** Buildings going up today, with when work starts and ends (s). */
   private sites: { site: Site; start: number; end: number }[] = [];
   private sun: THREE.DirectionalLight;
+  private hemi: THREE.HemisphereLight;
+  private sky = new Sky();
+  /** Side of the world, metres: what the sun's shadows must cover. */
+  private worldSize = 4000;
   private lines = new THREE.Group();
   /** Stations, stops and tram track: built things, always shown. */
   private transit = new THREE.Group();
@@ -140,18 +148,17 @@ export class CityScene {
     this.controls.screenSpacePanning = false; // pan along the ground
     this.setBuilding(false);
 
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8d8a7a, 1.6));
+    this.hemi = new THREE.HemisphereLight(0xffffff, 0x8d8a7a, 1.6);
+    this.scene.add(this.hemi);
+    // The sun by day, the moon by night: one light that casts shadows.
     const sun = (this.sun = new THREE.DirectionalLight(0xfff4e0, 2.2));
-    sun.position.set(-1500, 3000, 1200);
     sun.castShadow = true;
     sun.shadow.mapSize.set(4096, 4096);
-    const s = sun.shadow.camera;
-    s.left = s.bottom = -2600;
-    s.right = s.top = 2600;
-    s.far = 8000;
-    this.scene.add(sun);
+    sun.shadow.normalBias = 0.4;
+    this.scene.add(sun, this.sky.dome);
+    this.setSkyTime(12 * 3600);
 
-    this.scene.add(this.fleet.cars, this.fleet.transit, this.fleet.walkers, this.fleet.cyclists, this.lines, this.transit, this.preview, this.signalHeads.group);
+    this.scene.add(this.fleet.cars, this.fleet.beams, this.fleet.transit, this.fleet.walkers, this.fleet.cyclists, this.lines, this.transit, this.preview, this.signalHeads.group);
 
     window.addEventListener("resize", () => this.resize());
     this.resize();
@@ -265,16 +272,39 @@ export class CityScene {
     this.drawnStreets.clear();
     this.land.showGrid(this.gridOn);
     this.scene.add(this.land.group);
-    const sc = this.sun.shadow.camera;
-    sc.left = sc.bottom = -size / 2 - 300;
-    sc.right = sc.top = size / 2 + 300;
-    sc.updateProjectionMatrix();
+    this.worldSize = size;
+    this.fitShadows();
     const d = Math.min(size, 4000);
     const mid = this.land.height(size / 2, size / 2);
     this.camera.position.set(-0.2 * d, 0.55 * d + mid, 0.75 * d);
     this.controls.target.set(0, mid, 0);
     this.setBuildings(new Float32Array());
     this.setMovers(new Float32Array(), new Float32Array());
+  }
+
+  /**
+   * Turns the view to the middle of the streets (`streets` as in the
+   * network message, over node `positions` in metres), keeping the
+   * camera's angle and distance: an opened city may lie anywhere on its
+   * land.
+   */
+  lookAtStreets(positions: Float32Array, streets: Uint32Array) {
+    let [sx, sy, n] = [0, 0, 0];
+    for (let i = 0; i + 3 < streets.length; i += 4) {
+      for (const node of [streets[i], streets[i + 1]]) {
+        sx += positions[2 * node];
+        sy += positions[2 * node + 1];
+        n++;
+      }
+    }
+    if (!n) return;
+    const [mx, my] = [sx / n, sy / n];
+    const [x, z] = toScene(mx, my, this.centre);
+    const target = this.controls.target;
+    const offset = this.camera.position.clone().sub(target);
+    target.set(x, this.land?.height(mx, my) ?? 0, z);
+    this.camera.position.copy(target).add(offset);
+    this.invalidate();
   }
 
   /** Shows or hides the faint 100 m ground grid, a guide while drawing roads. */
@@ -702,6 +732,38 @@ export class CityScene {
   }
 
   private clock = 86400;
+
+  /**
+   * Lights the scene for `seconds` since midnight: the sun's place and
+   * colour, the sky, and the city's lights after dark. Draws again only
+   * when the light visibly changed.
+   */
+  setSkyTime(seconds: number) {
+    const d = daylight(seconds);
+    if (!this.sky.apply(d, this.sun, this.hemi, this.scene)) return;
+    this.sun.position.set(d.key[0], d.key[1], d.key[2]).multiplyScalar(SUN_DISTANCE_M);
+    this.fitShadows();
+    this.invalidate();
+  }
+
+  /** Fits the shadow camera round the whole world as seen from the sun. */
+  private fitShadows() {
+    const sc = this.sun.shadow.camera;
+    const look = new THREE.Matrix4().lookAt(this.sun.position, this.sun.target.position, new THREE.Vector3(0, 1, 0));
+    const toLight = look.setPosition(this.sun.position).invert();
+    const half = this.worldSize / 2 + 150;
+    const box = new THREE.Box3();
+    const p = new THREE.Vector3();
+    for (const x of [-half, half]) for (const y of [-100, 600]) for (const z of [-half, half]) box.expandByPoint(p.set(x, y, z).applyMatrix4(toLight));
+    sc.left = box.min.x;
+    sc.right = box.max.x;
+    sc.bottom = box.min.y;
+    sc.top = box.max.y;
+    // The camera looks down -z.
+    sc.near = Math.max(1, -box.max.z - 50);
+    sc.far = -box.min.z + 50;
+    sc.updateProjectionMatrix();
+  }
 
   /** Seconds since midnight: raises today's construction sites to match. */
   setTimeOfDay(seconds: number) {

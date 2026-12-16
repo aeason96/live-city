@@ -348,6 +348,9 @@ body.open-hud #hud, body.open-side #side { opacity: 1; visibility: visible; tran
 .save-list .save-icon .icon { width: 16px; height: 16px; }
 .save-list .save-icon.armed { background: var(--bad) !important; color: #fff; }
 .start-saves { display: grid; gap: 8px; margin-bottom: 12px; }
+.start-showcase { display: grid; gap: 6px; margin-top: 12px; }
+.showcase-list { max-height: 260px; }
+.showcase-list .save-open span { white-space: normal; text-align: left; }
 .start-saves .save-list { margin: 0; max-height: none; overflow: visible; padding-bottom: 3px; grid-template-columns: 1fr 1fr; }
 .start-saves .save-open { min-height: 44px; border-radius: 12px; border: 1px solid var(--edge-strong); background: var(--glass-hi); }
 .choice.continue { flex-direction: row; align-items: center; }

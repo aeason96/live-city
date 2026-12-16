@@ -1,16 +1,28 @@
 // Runs the simulation off the main thread so the view stays smooth.
 import init, { Sim } from "../pkg/lc_wasm.js";
 import type { FromWorker, ToWorker } from "./protocol";
+import type { TerrainData } from "./terrain";
 import type { SaveSummary } from "./saves";
 
 /** Floats per building record in `Sim.buildings`. */
-const BUILDING_STRIDE = 13;
+const BUILDING_STRIDE = 15;
 
 let sim: Sim | undefined;
 const ready = init();
 
 function post(msg: FromWorker, transfer: Transferable[] = []) {
   (self as unknown as Worker).postMessage(msg, transfer);
+}
+
+/** The land to draw: the finer grid where the land has one. */
+function terrainData(sim: Sim): TerrainData | undefined {
+  const detail = sim.terrain_detail();
+  if (detail.length) {
+    const n = detail[3] * detail[4];
+    return { info: detail.slice(0, 5), ground: detail.slice(5, 5 + n), water: detail.slice(5 + n), detail: true };
+  }
+  const info = sim.terrain_info();
+  return info.length ? { info, ground: sim.terrain_ground(), water: sim.terrain_water() } : undefined;
 }
 
 function sendNetwork(edit: boolean, ok = true) {
@@ -20,8 +32,7 @@ function sendNetwork(edit: boolean, ok = true) {
   const heights = sim.node_heights();
   const bridges = sim.street_bridges();
   const signals = sim.signals();
-  const info = sim.terrain_info();
-  const terrain = !edit && info.length ? { info, ground: sim.terrain_ground(), water: sim.terrain_water() } : undefined;
+  const terrain = edit ? undefined : terrainData(sim);
   const transfer: Transferable[] = [positions.buffer, streets.buffer, heights.buffer, bridges.buffer, signals.buffer];
   if (terrain) transfer.push(terrain.ground.buffer, terrain.water.buffer);
   post(
@@ -129,8 +140,9 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         post({ type: "loaded", summary });
         sendNetwork(false);
         post({ type: "policies", values: JSON.parse(sim.policies_json()) });
-        // The day's traffic was saved with the city: it replays at once.
-        sendState(start, summary.traffic ? (s) => s.today_json() : undefined);
+        // Saves keep no trips: today's are planned again to show them,
+        // without changing what happens next.
+        sendState(start, summary.traffic ? (s) => s.replay_today() : undefined);
         break;
       }
       case "layout": {

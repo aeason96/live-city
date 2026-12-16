@@ -132,8 +132,10 @@ pub struct Terrain {
     pub ny: usize,
     /// Ground height (the bed, under water) per grid point, row by row
     /// (`i + j * nx`), metres.
+    #[serde(default)]
     pub ground: Vec<f32>,
     /// Water depth per grid point, metres; zero on dry land.
+    #[serde(default)]
     pub water: Vec<f32>,
     /// How the land was generated, when it came from [`Terrain::generate`]:
     /// enough to make it again, so a layout file names the land instead
@@ -143,13 +145,58 @@ pub struct Terrain {
 }
 
 /// The inputs of [`Terrain::generate`] besides the grid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TerrainSource {
     pub seed: u64,
     pub landform: Landform,
+    /// Side of the square generated, metres. Zero in files written before
+    /// it was recorded: then `(nx - 1) * cell_m`.
+    #[serde(default)]
+    pub size_m: f32,
 }
 
 impl Terrain {
+    /// The same land again, from [`Terrain::source`]; `None` for land made
+    /// by hand.
+    pub fn regenerate(&self) -> Option<Terrain> {
+        let s = self.source?;
+        let size = if s.size_m > 0.0 {
+            s.size_m
+        } else {
+            (self.nx - 1) as f32 * self.cell_m
+        };
+        Some(Terrain::generate(
+            s.seed,
+            s.landform,
+            self.origin,
+            size,
+            self.cell_m,
+        ))
+    }
+}
+
+impl Terrain {
+    /// The same land on a grid `factor` times finer, from
+    /// [`Terrain::source`], for drawing: shores and the tops of river
+    /// banks fall between the coarse grid's points, and only a finer grid
+    /// shows them as smooth curves rather than steps. `None` for land made
+    /// by hand.
+    pub fn refined(&self, factor: u32) -> Option<Terrain> {
+        let s = self.source?;
+        let size = if s.size_m > 0.0 {
+            s.size_m
+        } else {
+            (self.nx - 1) as f32 * self.cell_m
+        };
+        Some(Terrain::generate(
+            s.seed,
+            s.landform,
+            self.origin,
+            size,
+            self.cell_m / factor.max(1) as f32,
+        ))
+    }
+
     /// Flat dry land covering `size_m` square from `origin`.
     pub fn flat(origin: [f32; 2], size_m: f32, cell_m: f32) -> Terrain {
         let n = (size_m / cell_m).ceil() as usize + 1;
@@ -195,6 +242,7 @@ impl Terrain {
         t.source = Some(TerrainSource {
             seed,
             landform: form,
+            size_m,
         });
         t
     }
@@ -426,7 +474,28 @@ impl Terrain {
 /// `reach`.
 fn nearest_on(course: &[[f32; 2]], surface: &[f32], p: [f32; 2], reach: f32) -> Option<(f32, f32)> {
     let mut best: Option<(f32, f32)> = None;
-    for k in 0..course.len().saturating_sub(1) {
+    let n = course.len().saturating_sub(1);
+    if n == 0 {
+        return None;
+    }
+    // A course runs steadily along one axis, so only the segments that
+    // start within the quick-reject distance along that axis can pass it:
+    // look at those alone, in the same order.
+    let ax = usize::from((course[n][0] - course[0][0]).abs() < (course[n][1] - course[0][1]).abs());
+    let (lo, hi) = (p[ax] - (reach + 40.0), p[ax] + (reach + 40.0));
+    let starts = &course[..n];
+    let (first, last) = if course[n][ax] >= course[0][ax] {
+        (
+            starts.partition_point(|q| q[ax] < lo),
+            starts.partition_point(|q| q[ax] <= hi),
+        )
+    } else {
+        (
+            starts.partition_point(|q| q[ax] > hi),
+            starts.partition_point(|q| q[ax] >= lo),
+        )
+    };
+    for k in first..last.max(first) {
         let (a, b) = (course[k], course[k + 1]);
         // Quick reject: both ends far away.
         let da = (p[0] - a[0]).hypot(p[1] - a[1]);
@@ -545,6 +614,84 @@ mod tests {
                 assert!((t.surface_at(p) - surface[k]).abs() < 2.0 || t.depth_at(p) > 4.0);
             }
         }
+    }
+
+    /// `nearest_on` checking every segment: the oracle for its windowed search.
+    fn nearest_on_every_segment(
+        course: &[[f32; 2]],
+        surface: &[f32],
+        p: [f32; 2],
+        reach: f32,
+    ) -> Option<(f32, f32)> {
+        let mut best: Option<(f32, f32)> = None;
+        for k in 0..course.len().saturating_sub(1) {
+            let (a, b) = (course[k], course[k + 1]);
+            if (p[0] - a[0]).hypot(p[1] - a[1]) > reach + 40.0 {
+                continue;
+            }
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len2 = (dx * dx + dy * dy).max(1e-6);
+            let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
+            let d = (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy);
+            if d <= reach && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, surface[k] + (surface[k + 1] - surface[k]) * t));
+            }
+        }
+        best
+    }
+
+    #[test]
+    fn nearest_on_matches_checking_every_segment() {
+        let mut rng = Rng::new(9);
+        for seed in 0..8 {
+            let mut t = Terrain::flat([0.0, 0.0], SIZE, 25.0);
+            let (course, surface) = t.carve_river(seed, 60.0, SIZE, 70.0);
+            for _ in 0..2_000 {
+                let p = [rng.unit_f64() as f32 * SIZE, rng.unit_f64() as f32 * SIZE];
+                let reach = 10.0 + rng.unit_f64() as f32 * 600.0;
+                assert_eq!(
+                    nearest_on(&course, &surface, p, reach),
+                    nearest_on_every_segment(&course, &surface, p, reach)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refined_land_is_the_same_land_on_a_finer_grid() {
+        for form in [
+            Landform::Hills,
+            Landform::RiverValley,
+            Landform::Highlands,
+            Landform::Coast,
+        ] {
+            let t = make(5, form);
+            let fine = t.refined(2).expect("generated land can be refined");
+            assert_eq!(fine.origin, t.origin);
+            assert_eq!(fine.cell_m, t.cell_m / 2.0);
+            assert_eq!(fine.nx, 2 * (t.nx - 1) + 1);
+            // Away from water the same hills, point for point.
+            let mut same = 0;
+            let mut dry = 0;
+            for j in 0..t.ny {
+                for i in 0..t.nx {
+                    let idx = i + j * t.nx;
+                    if t.water[idx] > 0.0 {
+                        continue;
+                    }
+                    let fine_idx = 2 * i + 2 * j * fine.nx;
+                    if fine.water[fine_idx] > 0.0 {
+                        continue;
+                    }
+                    dry += 1;
+                    if (fine.ground[fine_idx] - t.ground[idx]).abs() < 0.5 {
+                        same += 1;
+                    }
+                }
+            }
+            assert!(same as f32 > 0.98 * dry as f32, "{form:?}: {same} of {dry}");
+        }
+        assert!(Terrain::flat([0.0, 0.0], 100.0, 25.0).refined(2).is_none());
     }
 
     #[test]

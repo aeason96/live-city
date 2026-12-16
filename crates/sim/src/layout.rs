@@ -218,7 +218,7 @@ pub fn of(city: &City, name: &str) -> Result<Layout, String> {
     let land = match &city.terrain {
         None => None,
         Some(t) => {
-            let TerrainSource { seed, landform } = t
+            let TerrainSource { seed, landform, .. } = t
                 .source
                 .ok_or("this city's land was made by hand, not generated")?;
             Some(Land {
