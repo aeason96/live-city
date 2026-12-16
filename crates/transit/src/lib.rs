@@ -51,6 +51,9 @@ pub struct Route {
     /// the route runs straight from stop to stop (metro, rail, or routes
     /// built without a street path).
     pub path: Vec<Vec<NodeId>>,
+    /// The route its vehicles turn round onto at the last stop, for a line
+    /// that runs both ways: they lay over at the terminus between the two.
+    pub returns: Option<RouteId>,
 }
 
 /// One leg of a transit journey.
@@ -148,6 +151,7 @@ impl Timetable {
             stops,
             trips,
             path: Vec::new(),
+            returns: None,
         });
         id
     }
@@ -218,6 +222,8 @@ impl Timetable {
         let bwd_trips = make(&rev_stops, &rev_runs);
         let a = self.add_route(name, vehicle, stops.to_vec(), fwd_trips);
         let b = self.add_route(name, vehicle, rev_stops, bwd_trips);
+        self.routes[a as usize].returns = Some(b);
+        self.routes[b as usize].returns = Some(a);
         (a, b)
     }
 
@@ -259,10 +265,80 @@ impl Timetable {
                     route: r as RouteId,
                     stop_index: i as u32,
                     fraction,
+                    bay: None,
                 });
             }
         }
+        self.layovers(t, slow, &mut out);
         out
+    }
+
+    /// Vehicles standing at a terminus at `t`, waiting to leave on a trip
+    /// (see [`VehicleAt::bay`]). A vehicle that ends a trip turns round onto
+    /// the line's other direction: it takes the first departure from that
+    /// terminus at least [`MIN_LAYOVER_MS`] after it arrived, and stands
+    /// there until then. A departure no vehicle arrives in time for is run
+    /// by one that pulls out of the depot [`DEPOT_MS`] early; a vehicle
+    /// left without a trip stands that long before pulling in. So vehicles
+    /// appear and disappear only at termini, never mid-line. `slow` as in
+    /// [`Timetable::vehicles_slowed`]: arrivals come that much later and
+    /// breaks last that much longer.
+    fn layovers(&self, t: Time, slow: Time, out: &mut Vec<VehicleAt>) {
+        for (r, route) in self.routes.iter().enumerate() {
+            // Departures from this route's first stop, in order.
+            let departs: Vec<Time> = route
+                .trips
+                .iter()
+                .step_by(slow as usize)
+                .map(|trip| trip[0].1)
+                .collect();
+            // Vehicles arriving there at the end of the other direction.
+            let mut arrives: Vec<Time> = route
+                .returns
+                .map(|q| {
+                    self.routes[q as usize]
+                        .trips
+                        .iter()
+                        .step_by(slow as usize)
+                        .map(|trip| {
+                            let (start, end) = (trip[0].0, trip[trip.len() - 1].0);
+                            start + (end - start) * slow
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            arrives.sort_unstable();
+            // Breaks stretch with everything else in slow motion.
+            let (min_layover, depot) = (MIN_LAYOVER_MS * slow, DEPOT_MS * slow);
+            // When each vehicle standing here came and when it leaves.
+            let mut stands: Vec<(Time, Time)> = Vec::new();
+            let mut next = 0;
+            for &d in &departs {
+                if next < arrives.len() && arrives[next] + min_layover <= d {
+                    stands.push((arrives[next], d));
+                    next += 1;
+                } else {
+                    stands.push((d.saturating_sub(depot), d));
+                }
+            }
+            for &a in &arrives[next..] {
+                stands.push((a, a + depot));
+            }
+            // Bays fill in order of arrival.
+            stands.sort_unstable();
+            let mut bay = 0;
+            for &(from, until) in &stands {
+                if from <= t && t < until {
+                    out.push(VehicleAt {
+                        route: r as RouteId,
+                        stop_index: 0,
+                        fraction: 0.0,
+                        bay: Some(bay),
+                    });
+                    bay += 1;
+                }
+            }
+        }
     }
 }
 
@@ -307,7 +383,18 @@ pub struct VehicleAt {
     pub stop_index: u32,
     /// Share of the way to the next stop, 0..1.
     pub fraction: f32,
+    /// `Some(k)` for a vehicle standing at the route's first stop, the
+    /// terminus, before it leaves: the `k`-th of those standing there now,
+    /// in order of arrival. `None` while in service.
+    pub bay: Option<u32>,
 }
+
+/// Shortest time a vehicle stands at a terminus between trips, ms: the
+/// driver's break and recovery time.
+pub const MIN_LAYOVER_MS: Time = 3 * 60_000;
+/// Time a vehicle stands at a terminus after pulling out of the depot
+/// before its first trip, or after its last before pulling in, ms.
+pub const DEPOT_MS: Time = 5 * 60_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Label {
@@ -597,8 +684,8 @@ mod tests {
         assert_eq!(tt.service(fwd, 0, 300 * MIN), None);
     }
 
-    #[test]
-    fn vehicles_follow_their_schedule() {
+    /// Every 10 min from 06:00 to 06:20 both ways, 4 min per hop, 1 min dwell.
+    fn three_stop_line() -> Timetable {
         let mut tt = Timetable::default();
         let stops: Vec<StopId> = (0..3).map(|i| tt.add_stop(&format!("S{i}"), i)).collect();
         // Leaves every 10 min from 06:00 to 06:20, 4 min per hop, 1 min dwell.
@@ -612,34 +699,88 @@ mod tests {
             360 * MIN,
             380 * MIN,
         );
-        assert!(tt.vehicles_at(359 * MIN).is_empty());
+        tt
+    }
+
+    /// Vehicles in service, leaving out those standing at termini.
+    fn moving(tt: &Timetable, t: Time, slow: u32) -> Vec<VehicleAt> {
+        let mut v = tt.vehicles_slowed(t, slow);
+        v.retain(|x| x.bay.is_none());
+        v
+    }
+
+    #[test]
+    fn vehicles_follow_their_schedule() {
+        let tt = three_stop_line();
+        assert!(moving(&tt, 359 * MIN, 1).is_empty());
         // 06:02: one vehicle each way, halfway along the first hop.
-        let v = tt.vehicles_at(362 * MIN);
+        let v = moving(&tt, 362 * MIN, 1);
         assert_eq!(v.len(), 2);
         for x in &v {
             assert_eq!(x.stop_index, 0);
             assert!((x.fraction - 0.5).abs() < 1e-6);
         }
         // 06:04:30: dwelling at the middle stop.
-        let v = tt.vehicles_at(364 * MIN + 30_000);
+        let v = moving(&tt, 364 * MIN + 30_000, 1);
         assert!(v.iter().all(|x| x.stop_index == 1 && x.fraction == 0.0));
         // 06:09 (arrives at the end at 06:09): out of service; none yet for 06:10.
-        assert!(tt.vehicles_at(369 * MIN).is_empty());
+        assert!(moving(&tt, 369 * MIN, 1).is_empty());
         // 06:25: the 06:20 trips are under way; the 06:10 ones have finished.
-        assert_eq!(tt.vehicles_at(385 * MIN).len(), 2);
+        assert_eq!(moving(&tt, 385 * MIN, 1).len(), 2);
 
         // Slow motion, twice as slow: every other trip, at half speed. At
         // 06:04 the 06:00 trips are where they really were at 06:02.
-        let v = tt.vehicles_slowed(364 * MIN, 2);
+        let v = moving(&tt, 364 * MIN, 2);
         assert_eq!(v.len(), 2);
         assert!(v
             .iter()
             .all(|x| x.stop_index == 0 && (x.fraction - 0.5).abs() < 1e-6));
         // The 06:00 trips now finish at 06:18; the 06:10 trips are not shown.
-        assert_eq!(tt.vehicles_slowed(377 * MIN, 2).len(), 2);
-        assert!(tt.vehicles_slowed(379 * MIN, 2).is_empty());
+        assert_eq!(moving(&tt, 377 * MIN, 2).len(), 2);
+        assert!(moving(&tt, 379 * MIN, 2).is_empty());
         // As many vehicles on the line as really run: two at 06:25.
-        assert_eq!(tt.vehicles_slowed(385 * MIN, 2).len(), 2);
+        assert_eq!(moving(&tt, 385 * MIN, 2).len(), 2);
+    }
+
+    #[test]
+    fn vehicles_lay_over_at_termini_instead_of_vanishing() {
+        let tt = three_stop_line();
+        let standing = |t: Time| -> Vec<VehicleAt> {
+            tt.vehicles_at(t)
+                .into_iter()
+                .filter(|v| v.bay.is_some())
+                .collect()
+        };
+        // Trips leave each end at 06:00, 06:10 and 06:20 and take 9 min.
+        // 05:57: the first vehicles have pulled out of the depot and wait
+        // at both ends.
+        assert_eq!(standing(357 * MIN).len(), 2);
+        assert!(tt.vehicles_at(354 * MIN).is_empty());
+        // The 06:00 trips arrive at 06:09, too late to turn round for the
+        // 06:10 departure (3 min break), so that one also comes from the
+        // depot; the 06:00 vehicles wait for the 06:20.
+        assert_eq!(tt.vehicles_at(367 * MIN).len(), 4);
+        let v = standing(375 * MIN);
+        assert_eq!(v.len(), 2);
+        assert!(v.iter().all(|x| x.stop_index == 0 && x.bay == Some(0)));
+        // Every vehicle that arrives stands at the terminus: the fleet of
+        // four is on show from the second departure until vehicles start
+        // pulling in.
+        for t in (365 * MIN..384 * MIN).step_by(30_000) {
+            assert_eq!(tt.vehicles_at(t).len(), 4, "at {} s", t / 1000);
+        }
+        // After the last trips they stand 5 min, then pull in.
+        assert_eq!(tt.vehicles_at(392 * MIN).len(), 2);
+        assert!(tt.vehicles_at(400 * MIN).is_empty());
+        // Two at one terminus at once take bays 0 and 1.
+        let both = |t| {
+            standing(t)
+                .iter()
+                .filter(|v| v.route == 0)
+                .map(|v| v.bay)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(both(379 * MIN + 30_000), vec![Some(0), Some(1)]);
     }
 
     /// Two crossing lines plus a transfer walk.
