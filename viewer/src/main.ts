@@ -3,6 +3,24 @@ import { CAR_STRIDE, PERSON_STRIDE, TRANSIT_STRIDE } from "./vehicles";
 import { CityScene } from "./scene";
 import { Editor } from "./editor";
 import { decorate, icon } from "./icons";
+import "./themes.css";
+
+// PREVIEW: art directions to pick from (src/themes.css), by ?theme=NAME or
+// the Style menu in the city panel. Remembered between visits.
+const THEMES = [
+  ["", "Current (glass)"],
+  ["drafting", "Drafting table"],
+  ["signage", "Enamel signage"],
+  ["atlas", "Cartographer's atlas"],
+  ["control", "Control room"],
+  ["toybox", "Tabletop toybox"],
+];
+function setTheme(name: string) {
+  if (name) document.body.dataset.theme = name;
+  else delete document.body.dataset.theme;
+  localStorage.setItem("theme", name);
+}
+setTheme(new URLSearchParams(location.search).get("theme") ?? localStorage.getItem("theme") ?? "");
 import type { FromWorker, ToWorker } from "./protocol";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -647,6 +665,12 @@ $("start-demo").onclick = () => {
   showOverlay("start", false);
   newCity("demo");
 };
+{
+  const pick = $<HTMLSelectElement>("theme");
+  for (const [value, label] of THEMES) pick.add(new Option(label, value));
+  pick.value = document.body.dataset.theme ?? "";
+  pick.onchange = () => setTheme(pick.value);
+}
 $("open-start").onclick = () => {
   if (small.matches) openPanel();
   openStart();

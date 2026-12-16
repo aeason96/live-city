@@ -1,0 +1,337 @@
+/*
+ * PREVIEW: five art directions for the HUD, picked with ?theme=NAME or the
+ * Style menu in the city panel. Each overrides the variables and the few
+ * shapes in style.css that give the HUD its character. Once one is chosen
+ * it moves into style.css and this file goes.
+ */
+@import "@fontsource/barlow-condensed/500.css";
+@import "@fontsource/barlow-condensed/700.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+@import "@fontsource/ibm-plex-mono/600.css";
+@import "@fontsource/archivo/500.css";
+@import "@fontsource/archivo/700.css";
+@import "@fontsource/archivo-black/400.css";
+@import "@fontsource/fraunces/400.css";
+@import "@fontsource/fraunces/600.css";
+@import "@fontsource/fraunces/400-italic.css";
+@import "@fontsource/vt323/400.css";
+@import "@fontsource/share-tech-mono/400.css";
+@import "@fontsource/fredoka/500.css";
+@import "@fontsource/fredoka/600.css";
+@import "@fontsource/fredoka/700.css";
+
+body[data-theme] .group-btns { counter-reset: none; }
+
+/* =====================================================================
+ * 1. DRAFTING TABLE: the planner's blueprint. Cyanotype blue sheets on a
+ * 12 px drafting grid, white technical line work, condensed stencil caps,
+ * mono figures, square corners, numbered tool groups.
+ * ===================================================================== */
+body[data-theme="drafting"] {
+  --glass: #163e6e; --glass-strong: #12325a; --glass-hi: rgba(255, 255, 255, 0.07);
+  --edge: rgba(220, 235, 255, 0.28); --edge-strong: rgba(230, 242, 255, 0.6);
+  --text: #f1f7ff; --muted: #a9c3e6; --faint: #7d9cc6;
+  --accent: #ffffff; --accent-soft: rgba(255, 255, 255, 0.14); --accent-ink: #12325a;
+  --sun: #ffd84a; --good: #9ff0b0; --bad: #ffb3a1;
+  --radius: 2px; --radius-sm: 2px;
+  --shadow: 5px 5px 0 rgba(6, 22, 44, 0.45);
+  --blur: none;
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif; font-size: 15px; font-weight: 500; letter-spacing: 0.02em;
+}
+body[data-theme="drafting"] :is(#status, #hint, .policy output, #measure, #movers) { font-family: "IBM Plex Mono", monospace; font-size: 12px; }
+body[data-theme="drafting"] :is(#topbar .pill, #topbar .bar-btn, #chips li, .panel, #tools, #status, .start-card, .loading-card) {
+  background-color: var(--glass);
+  background-image: linear-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+  background-size: 12px 12px; border: 1.5px solid var(--edge-strong); border-radius: 2px;
+  outline: 1px dashed rgba(230, 242, 255, 0.22); outline-offset: -6px;
+}
+body[data-theme="drafting"] :is(#topbar .bar-btn, #chips li, #topbar .pill) { outline: none; }
+body[data-theme="drafting"] :is(.panel h2, .group-label, #chips span, #mini .day, .kicker, .start-label, #replay legend, .bar-btn .lbl, .palette button .lbl, .choice-text b, .start-card h1) {
+  font-family: "Barlow Condensed", sans-serif; text-transform: uppercase; letter-spacing: 0.12em;
+}
+body[data-theme="drafting"] .tools-wrap, body[data-theme="drafting"] .palette { counter-reset: grp; }
+body[data-theme="drafting"] .group-label::before { counter-increment: grp; content: counter(grp, decimal-leading-zero) " · "; color: var(--text); }
+body[data-theme="drafting"] .group-label { color: var(--muted); font-size: 11px; }
+body[data-theme="drafting"] .palette button { border-radius: 0; border: 1px dotted rgba(230, 242, 255, 0.3); font-size: 12px; }
+body[data-theme="drafting"] .palette button.active { background: #fff; color: #12325a; box-shadow: 3px 3px 0 var(--sun); border-style: solid; }
+body[data-theme="drafting"] .palette button.layer[aria-pressed="true"] { border: 1px solid #fff; background: rgba(255, 255, 255, 0.12); }
+body[data-theme="drafting"] .palette button.layer::before { border-radius: 0; }
+body[data-theme="drafting"] #topbar .bar-btn, body[data-theme="drafting"] #clockbox { border-radius: 2px; }
+body[data-theme="drafting"] #topbar .bar-btn[aria-expanded="true"] { background: #fff; color: #12325a; }
+body[data-theme="drafting"] #play { border-radius: 0; background: var(--sun); color: #12325a; }
+body[data-theme="drafting"] #play.playing { background: transparent; color: var(--sun); box-shadow: inset 0 0 0 1.5px var(--sun); }
+body[data-theme="drafting"] :is(#mini .time, #clock, #chips b, .panel dd, .loading-day b) { font-family: "IBM Plex Mono", monospace; font-weight: 600; }
+body[data-theme="drafting"] #speed, body[data-theme="drafting"] select { border-radius: 0; }
+body[data-theme="drafting"] .panel button:not(#line-list button), body[data-theme="drafting"] #tray button, body[data-theme="drafting"] .chips-row button { border-radius: 0; }
+body[data-theme="drafting"] #tray .segmented { border-radius: 0; }
+body[data-theme="drafting"] #tray .segmented button.active { background: #fff; color: #12325a; border-radius: 0; }
+body[data-theme="drafting"] .chips-row button[aria-checked="true"] { background: #fff; color: #12325a; }
+body[data-theme="drafting"] .start-card h1 { font-size: 56px; font-weight: 700; letter-spacing: 0.04em; }
+body[data-theme="drafting"] .choice { border-radius: 0; border-style: dashed; }
+body[data-theme="drafting"] .choice.featured { background: rgba(255, 255, 255, 0.08); border: 1.5px solid #fff; box-shadow: 5px 5px 0 var(--sun); }
+body[data-theme="drafting"] .choice-art { border-radius: 0; border: 1px solid var(--edge-strong); }
+body[data-theme="drafting"] .choice.featured .choice-art { background: #fff; color: #12325a; }
+body[data-theme="drafting"] input[type="range"]::-webkit-slider-thumb { border-radius: 0; border-color: #12325a; background: var(--sun); transform: rotate(45deg); }
+body[data-theme="drafting"] input[type="range"]::-webkit-slider-runnable-track { height: 2px; background: linear-gradient(90deg, #fff var(--p), rgba(255, 255, 255, 0.25) var(--p)); }
+body[data-theme="drafting"] input[type="range"]::-webkit-slider-thumb { margin-top: -7px; }
+
+/* =====================================================================
+ * 2. ENAMEL SIGNAGE: the city's own street furniture. Cream enamel plates
+ * with heavy black rims and hard drop shadows, bold grotesk lettering,
+ * tool groups tagged with line colours like route bullets, and the
+ * numbers on a black departure board in signal amber.
+ * ===================================================================== */
+body[data-theme="signage"] {
+  --glass: #f3ecd9; --glass-strong: #f3ecd9; --glass-hi: rgba(20, 20, 20, 0.05);
+  --edge: rgba(20, 20, 20, 0.16); --edge-strong: #161616;
+  --text: #161616; --muted: #57514a; --faint: #8b8378;
+  --accent: #161616; --accent-soft: rgba(20, 20, 20, 0.08); --accent-ink: #f3ecd9;
+  --sun: #e2402d; --good: #1f8a4c; --bad: #e2402d;
+  --radius: 12px; --radius-sm: 8px;
+  --shadow: 0 5px 0 #161616;
+  --blur: none;
+  color-scheme: light;
+  font-family: "Archivo", "Helvetica Neue", sans-serif;
+}
+body[data-theme="signage"] :is(#topbar .pill, #topbar .bar-btn, .panel, #tools, #status, .start-card, .loading-card) { border: 3px solid #161616; }
+body[data-theme="signage"] :is(.panel h2, .group-label, .kicker, .start-label, #replay legend, .start-card h1, .choice-text b, .bar-btn .lbl) { font-family: "Archivo Black", sans-serif; font-weight: 400; }
+body[data-theme="signage"] .panel h2, body[data-theme="signage"] #replay legend { color: #161616; letter-spacing: 0.06em; font-size: 12px; }
+body[data-theme="signage"] #chips li { background: #161616; border: 3px solid #161616; border-radius: 8px; box-shadow: 0 5px 0 rgba(0, 0, 0, 0.35); }
+body[data-theme="signage"] #chips span { color: #b9b2a5; }
+body[data-theme="signage"] #chips b { color: #ffc42e; font-family: "Archivo", sans-serif; }
+body[data-theme="signage"] #chips b.down { color: #ff7a64; }
+body[data-theme="signage"] #chips b.up { color: #6be39a; }
+body[data-theme="signage"] .group-label { display: inline-block; align-self: flex-start; padding: 1px 8px; border-radius: 10px; color: #fff; letter-spacing: 0.08em; font-size: 10px; background: #161616; }
+body[data-theme="signage"] .group[data-group="view"] .group-label { background: #1d6fd8; }
+body[data-theme="signage"] .group[data-group="roads"] .group-label { background: #f2a900; color: #161616; }
+body[data-theme="signage"] .group[data-group="transit"] .group-label { background: #e2402d; }
+body[data-theme="signage"] .group[data-group="edit"] .group-label { background: #6b655d; }
+body[data-theme="signage"] .group[data-group="layers"] .group-label { background: #1f8a4c; }
+body[data-theme="signage"] .group + .group { border-left: 2px solid rgba(20, 20, 20, 0.2); }
+body[data-theme="signage"] .palette button { color: #161616; font-weight: 700; border-radius: 10px; }
+body[data-theme="signage"] .palette button .lbl { color: #3a3631; }
+body[data-theme="signage"] .palette button:hover:not(:disabled) { background: rgba(20, 20, 20, 0.07); }
+body[data-theme="signage"] .palette button.active { background: #161616; color: #f3ecd9; box-shadow: none; }
+body[data-theme="signage"] .palette button.active .lbl { color: #f3ecd9; }
+body[data-theme="signage"] .palette button.layer[aria-pressed="true"] { border: 2px solid #1f8a4c; background: rgba(31, 138, 76, 0.1); }
+body[data-theme="signage"] .palette button.layer[aria-pressed="true"]::before { background: #1f8a4c; box-shadow: none; }
+body[data-theme="signage"] #topbar .bar-btn[aria-expanded="true"] { background: #161616; color: #f3ecd9; border-color: #161616; }
+body[data-theme="signage"] #play { background: #e2402d; color: #fff; border: 3px solid #161616; }
+body[data-theme="signage"] #play.playing { background: #161616; color: #fff; box-shadow: none; }
+body[data-theme="signage"] #speed { background-color: rgba(20, 20, 20, 0.07); }
+body[data-theme="signage"] :is(#mini .time, #clock) { font-family: "Archivo Black", sans-serif; font-weight: 400; letter-spacing: 0.02em; }
+body[data-theme="signage"] #mini .day b { color: #e2402d; }
+body[data-theme="signage"] .panel button:not(#line-list button), body[data-theme="signage"] #tray button, body[data-theme="signage"] .chips-row button { border: 2px solid #161616; background: #fff; font-weight: 700; }
+body[data-theme="signage"] #tray .segmented { border: 2px solid #161616; background: #fff; }
+body[data-theme="signage"] #tray .segmented button { border: none; }
+body[data-theme="signage"] #tray .segmented button.active { background: #161616; color: #f3ecd9; }
+body[data-theme="signage"] #tray button.go { background: #1f8a4c; color: #fff; }
+body[data-theme="signage"] #tray button.danger { background: #e2402d; color: #fff; }
+body[data-theme="signage"] .chips-row button[aria-checked="true"] { background: #161616; color: #f3ecd9; }
+body[data-theme="signage"] .kicker { color: #e2402d; }
+body[data-theme="signage"] .start-card h1 { font-size: 52px; letter-spacing: -0.01em; }
+body[data-theme="signage"] .choice { border: 3px solid #161616; background: #fff; box-shadow: 0 5px 0 #161616; }
+body[data-theme="signage"] .choice:hover { background: #fff; box-shadow: 0 8px 0 #161616; border-color: #161616; }
+body[data-theme="signage"] .choice.featured { background: #ffc42e; border-color: #161616; }
+body[data-theme="signage"] .choice-art { background: #161616; color: #fff; border-radius: 50%; }
+body[data-theme="signage"] .choice.featured .choice-art { background: #e2402d; color: #fff; }
+body[data-theme="signage"] .choice-text span { color: #3a3631; }
+body[data-theme="signage"] .overlay { background: rgba(243, 236, 217, 0.25); }
+body[data-theme="signage"] select option { background: #fff; color: #161616; }
+body[data-theme="signage"] input[type="range"]::-webkit-slider-runnable-track { height: 6px; background: linear-gradient(90deg, #161616 var(--p), rgba(20, 20, 20, 0.15) var(--p)); }
+body[data-theme="signage"] input[type="range"]::-webkit-slider-thumb { border-color: #161616; background: #ffc42e; }
+body[data-theme="signage"] .gallery-link a, body[data-theme="signage"] #measure { color: #1d6fd8; }
+
+/* =====================================================================
+ * 3. CARTOGRAPHER'S ATLAS: the city as a hand-kept map book. Parchment
+ * leaves in double-ruled frames, an old-style serif with small caps,
+ * sepia ink, an oxblood stamp for the chosen tool and italic figures.
+ * ===================================================================== */
+body[data-theme="atlas"] {
+  --glass: #efe4c8; --glass-strong: #efe4c8; --glass-hi: rgba(80, 50, 20, 0.06);
+  --edge: rgba(90, 62, 34, 0.22); --edge-strong: rgba(90, 62, 34, 0.55);
+  --text: #3a2918; --muted: #7a6146; --faint: #a58d6f;
+  --accent: #8c2f1f; --accent-soft: rgba(140, 47, 31, 0.1); --accent-ink: #f7eedb;
+  --sun: #8c2f1f; --good: #3f6b3a; --bad: #a3321f;
+  --radius: 4px; --radius-sm: 3px;
+  --shadow: 0 8px 22px rgba(50, 32, 12, 0.35), 0 1px 0 rgba(255, 255, 255, 0.5) inset;
+  --blur: none;
+  color-scheme: light;
+  font-family: "Fraunces", Georgia, serif; font-size: 14px;
+}
+body[data-theme="atlas"] :is(#topbar .pill, #topbar .bar-btn, #chips li, .panel, #tools, #status, .start-card, .loading-card) {
+  background: radial-gradient(ellipse at 30% 20%, #f6eed9, #e9dcbc 75%, #ddcca5);
+  border: 3px double rgba(90, 62, 34, 0.6);
+}
+body[data-theme="atlas"] :is(.panel h2, .group-label, #chips span, #mini .day, .kicker, .start-label, #replay legend) {
+  font-variant: small-caps; text-transform: lowercase; letter-spacing: 0.08em; font-size: 14px; font-weight: 600; color: #6d5236;
+}
+body[data-theme="atlas"] .group-label { font-size: 12.5px; }
+body[data-theme="atlas"] .panel h2 { border-bottom: 1px solid rgba(90, 62, 34, 0.3); padding-bottom: 3px; }
+body[data-theme="atlas"] :is(#mini .time, #clock, #chips b, .panel dd, .loading-day b, .policy output) { font-family: "Fraunces", serif; font-style: italic; font-weight: 600; }
+body[data-theme="atlas"] #mini .time { font-size: 20px; }
+body[data-theme="atlas"] .palette button { color: #3a2918; font-family: "Fraunces", serif; font-weight: 600; font-size: 12px; }
+body[data-theme="atlas"] .palette button .lbl { color: #5e4630; }
+body[data-theme="atlas"] .palette button:hover:not(:disabled) { background: rgba(90, 62, 34, 0.08); }
+body[data-theme="atlas"] .palette button.active { background: rgba(140, 47, 31, 0.08); color: #8c2f1f; box-shadow: inset 0 0 0 2px #8c2f1f, inset 0 0 0 4px rgba(140, 47, 31, 0.15); border-radius: 14px; transform: rotate(-2deg); }
+body[data-theme="atlas"] .palette button.active .lbl { color: #8c2f1f; }
+body[data-theme="atlas"] .palette button.layer[aria-pressed="true"] { background: rgba(63, 107, 58, 0.12); border-color: rgba(63, 107, 58, 0.5); }
+body[data-theme="atlas"] .palette button.layer[aria-pressed="true"]::before { background: #3f6b3a; box-shadow: none; }
+body[data-theme="atlas"] .group + .group { border-left: 1px solid rgba(90, 62, 34, 0.3); }
+body[data-theme="atlas"] .icon { stroke-width: 1.5; }
+body[data-theme="atlas"] #topbar .bar-btn[aria-expanded="true"] { background: #3a2918; color: #f3e8cf; border: 3px double #f3e8cf; }
+body[data-theme="atlas"] #play { background: #8c2f1f; color: #f7eedb; box-shadow: 0 0 0 3px rgba(140, 47, 31, 0.2); }
+body[data-theme="atlas"] #play.playing { background: transparent; color: #8c2f1f; box-shadow: inset 0 0 0 2px #8c2f1f; }
+body[data-theme="atlas"] #speed { background-color: rgba(90, 62, 34, 0.08); font-family: "Fraunces", serif; }
+body[data-theme="atlas"] .panel button:not(#line-list button), body[data-theme="atlas"] #tray button, body[data-theme="atlas"] .chips-row button { font-family: "Fraunces", serif; background: rgba(255, 252, 240, 0.6); border-color: rgba(90, 62, 34, 0.45); color: #3a2918; }
+body[data-theme="atlas"] #tray .segmented button.active, body[data-theme="atlas"] .chips-row button[aria-checked="true"] { background: #3a2918; color: #f3e8cf; }
+body[data-theme="atlas"] #tray button.go { background: #3f6b3a; color: #f7eedb; }
+body[data-theme="atlas"] #tray button.danger { background: #8c2f1f; color: #f7eedb; }
+body[data-theme="atlas"] .kicker { color: #8c2f1f; font-size: 15px; }
+body[data-theme="atlas"] .start-card h1 { font-family: "Fraunces", serif; font-weight: 600; font-style: italic; font-size: 58px; letter-spacing: -0.01em; }
+body[data-theme="atlas"] .choice { background: rgba(255, 252, 240, 0.55); border: 1px solid rgba(90, 62, 34, 0.45); border-radius: 4px; }
+body[data-theme="atlas"] .choice.featured { background: rgba(140, 47, 31, 0.07); border: 3px double #8c2f1f; }
+body[data-theme="atlas"] .choice-art { background: transparent; border: 1.5px solid #5e4630; border-radius: 50%; color: #3a2918; }
+body[data-theme="atlas"] .choice.featured .choice-art { background: #8c2f1f; color: #f7eedb; border-color: #8c2f1f; }
+body[data-theme="atlas"] .choice-text b { font-weight: 600; font-size: 20px; }
+body[data-theme="atlas"] .overlay { background: radial-gradient(ellipse, rgba(60, 40, 15, 0.15), rgba(60, 40, 15, 0.55)); }
+body[data-theme="atlas"] select option { background: #f6eed9; color: #3a2918; }
+body[data-theme="atlas"] input[type="range"]::-webkit-slider-runnable-track { height: 3px; background: linear-gradient(90deg, #5e4630 var(--p), rgba(90, 62, 34, 0.2) var(--p)); }
+body[data-theme="atlas"] input[type="range"]::-webkit-slider-thumb { background: #efe4c8; border: 2px solid #8c2f1f; margin-top: -6.5px; }
+body[data-theme="atlas"] .bar i, body[data-theme="atlas"] #dayfill { background: #8c2f1f; }
+
+/* =====================================================================
+ * 4. CONTROL ROOM: the traffic operations desk. Black bevelled hardware,
+ * amber phosphor text with a soft glow and scan lines, pixel-font LED
+ * figures, bracketed tool keys that light up when engaged.
+ * ===================================================================== */
+body[data-theme="control"] {
+  --glass: #0d0f0e; --glass-strong: #0d0f0e; --glass-hi: rgba(255, 181, 71, 0.06);
+  --edge: rgba(255, 181, 71, 0.16); --edge-strong: rgba(255, 181, 71, 0.4);
+  --text: #ffbf5e; --muted: #b8873f; --faint: #7a5a2a;
+  --accent: #ffb547; --accent-soft: rgba(255, 181, 71, 0.12); --accent-ink: #120c02;
+  --sun: #ffb547; --good: #7dff9e; --bad: #ff5a48;
+  --radius: 4px; --radius-sm: 2px;
+  --shadow: 0 0 0 1px #000, 0 10px 24px rgba(0, 0, 0, 0.55);
+  --blur: none;
+  font-family: "Share Tech Mono", ui-monospace, monospace; font-size: 12.5px;
+  text-shadow: 0 0 6px rgba(255, 170, 50, 0.35);
+}
+body[data-theme="control"] :is(#topbar .pill, #topbar .bar-btn, #chips li, .panel, #tools, #status, .start-card, .loading-card) {
+  background-color: #0d0f0e;
+  background-image: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.028) 0 1px, transparent 1px 3px), linear-gradient(180deg, #171a18, #0b0c0b);
+  border: 2px solid #2d312e; border-top-color: #3d423e; border-bottom-color: #080908;
+  box-shadow: var(--shadow), inset 0 0 0 1px rgba(255, 181, 71, 0.08);
+}
+body[data-theme="control"] :is(.panel h2, .group-label, #chips span, #mini .day, .kicker, .start-label, #replay legend) { letter-spacing: 0.18em; color: #9c7234; }
+body[data-theme="control"] :is(#mini .time, #clock, #chips b, .panel dd, .loading-day b, .start-card h1, .policy output) { font-family: "VT323", monospace; font-weight: 400; text-shadow: 0 0 8px rgba(255, 170, 50, 0.6); }
+body[data-theme="control"] #mini .time { font-size: 28px; line-height: 0.9; }
+body[data-theme="control"] #chips b { font-size: 24px; line-height: 0.9; }
+body[data-theme="control"] #clock { font-size: 30px; }
+body[data-theme="control"] .panel dd { font-size: 19px; }
+body[data-theme="control"] #chips b.down { color: #ff5a48; text-shadow: 0 0 8px rgba(255, 90, 72, 0.6); }
+body[data-theme="control"] #chips b.up { color: #7dff9e; text-shadow: 0 0 8px rgba(125, 255, 158, 0.5); }
+body[data-theme="control"] .palette button { border-radius: 2px; border: 1px solid #2d312e; background: linear-gradient(180deg, #1b1e1c, #121413); color: #b8873f; font-family: "Share Tech Mono", monospace; text-transform: uppercase; font-size: 10.5px; letter-spacing: 0.06em; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 2px 0 #050605; }
+body[data-theme="control"] .palette button .lbl { color: inherit; }
+body[data-theme="control"] .palette button .lbl::before { content: "["; opacity: 0.45; }
+body[data-theme="control"] .palette button .lbl::after { content: "]"; opacity: 0.45; }
+body[data-theme="control"] .palette button:hover:not(:disabled) { background: linear-gradient(180deg, #232724, #161917); color: #ffbf5e; }
+body[data-theme="control"] .palette button.active { background: #ffb547; color: #120c02; text-shadow: none; box-shadow: 0 0 16px rgba(255, 181, 71, 0.55), inset 0 -2px 0 rgba(0, 0, 0, 0.25); border-color: #ffd28a; }
+body[data-theme="control"] .palette button.active .lbl { color: #120c02; }
+body[data-theme="control"] .palette button.layer::before { border-radius: 1px; width: 8px; height: 4px; }
+body[data-theme="control"] .palette button.layer[aria-pressed="true"] { border-color: #2d312e; background: linear-gradient(180deg, #1b1e1c, #121413); color: #ffbf5e; }
+body[data-theme="control"] .palette button.layer[aria-pressed="true"]::before { background: #7dff9e; box-shadow: 0 0 8px #7dff9e; }
+body[data-theme="control"] .group + .group { border-left: 1px solid #262a27; }
+body[data-theme="control"] .icon { filter: drop-shadow(0 0 3px rgba(255, 170, 50, 0.45)); }
+body[data-theme="control"] .palette button.active .icon { filter: none; }
+body[data-theme="control"] #topbar .bar-btn[aria-expanded="true"] { background: #ffb547; color: #120c02; text-shadow: none; }
+body[data-theme="control"] #play { border-radius: 3px; background: #ffb547; color: #120c02; box-shadow: 0 0 14px rgba(255, 181, 71, 0.5); }
+body[data-theme="control"] #play.playing { background: #1b1e1c; color: #7dff9e; box-shadow: inset 0 0 0 1px #7dff9e, 0 0 12px rgba(125, 255, 158, 0.35); }
+body[data-theme="control"] #topbar .bar-btn, body[data-theme="control"] #clockbox { border-radius: 4px; }
+body[data-theme="control"] :is(#speed, select) { border-radius: 2px; background-color: #080908; border-color: #2d312e; font-family: "Share Tech Mono", monospace; }
+body[data-theme="control"] .panel button:not(#line-list button), body[data-theme="control"] #tray button, body[data-theme="control"] .chips-row button { white-space: nowrap; font-size: 11.5px; border-radius: 2px; background: #151816; border-color: #2d312e; color: #ffbf5e; text-transform: uppercase; letter-spacing: 0.05em; font-family: "Share Tech Mono", monospace; }
+body[data-theme="control"] #tray .segmented { border-radius: 2px; background: #080908; }
+body[data-theme="control"] #tray .segmented button.active, body[data-theme="control"] .chips-row button[aria-checked="true"] { background: #ffb547; color: #120c02; text-shadow: none; }
+body[data-theme="control"] #tray button.go { background: #7dff9e; color: #04140a; text-shadow: none; }
+body[data-theme="control"] #tray button.danger { background: #3a0f0a; border-color: #ff5a48; color: #ff8a7a; }
+body[data-theme="control"] .start-card h1 { font-size: 72px; line-height: 0.8; letter-spacing: 0.02em; margin: 8px 0 12px; }
+body[data-theme="control"] .start-card h1::after { content: "_"; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+body[data-theme="control"] .choice { border-radius: 3px; background: #121413; border: 1px solid #2d312e; }
+body[data-theme="control"] .choice.featured { background: #1a140a; border: 1px solid #ffb547; box-shadow: 0 0 18px rgba(255, 181, 71, 0.2); }
+body[data-theme="control"] .choice-art { border-radius: 2px; background: #080908; color: #ffbf5e; border: 1px solid #2d312e; }
+body[data-theme="control"] .choice.featured .choice-art { background: #ffb547; color: #120c02; }
+body[data-theme="control"] .choice-text b { text-transform: uppercase; letter-spacing: 0.08em; }
+body[data-theme="control"] .overlay { background: rgba(0, 0, 0, 0.55); }
+body[data-theme="control"] input[type="range"]::-webkit-slider-runnable-track { height: 6px; border-radius: 0; background: repeating-linear-gradient(90deg, #ffb547 0 4px, transparent 4px 6px) 0 0 / var(--p) 100% no-repeat, repeating-linear-gradient(90deg, #2d312e 0 4px, transparent 4px 6px); }
+body[data-theme="control"] input[type="range"]::-webkit-slider-thumb { border-radius: 1px; width: 10px; height: 18px; margin-top: -6px; background: #ffd28a; border: 1px solid #120c02; }
+body[data-theme="control"] .bar i, body[data-theme="control"] #dayfill { background: repeating-linear-gradient(90deg, #ffb547 0 5px, transparent 5px 7px); }
+body[data-theme="control"] .gallery-link a, body[data-theme="control"] #measure { color: #7dff9e; }
+
+/* =====================================================================
+ * 5. TABLETOP TOYBOX: a board game you can press. Cream card stock with
+ * thick indigo outlines, chunky tiles that sink when pushed, a rounded
+ * friendly typeface and one bright colour per tool family.
+ * ===================================================================== */
+body[data-theme="toybox"] {
+  --glass: #fff8ea; --glass-strong: #fff8ea; --glass-hi: rgba(43, 35, 80, 0.05);
+  --edge: rgba(43, 35, 80, 0.14); --edge-strong: #2b2350;
+  --text: #2b2350; --muted: #6a6291; --faint: #9c95bd;
+  --accent: #2b2350; --accent-soft: rgba(43, 35, 80, 0.08); --accent-ink: #fff8ea;
+  --sun: #ff6b5b; --good: #1fa37a; --bad: #e5484d;
+  --radius: 20px; --radius-sm: 12px;
+  --shadow: 0 6px 0 #2b2350;
+  --blur: none;
+  color-scheme: light;
+  font-family: "Fredoka", "Nunito", system-ui, sans-serif; font-weight: 500; font-size: 14px;
+}
+body[data-theme="toybox"] :is(#topbar .pill, #topbar .bar-btn, #chips li, .panel, #tools, #status, .start-card, .loading-card) { border: 3px solid #2b2350; }
+body[data-theme="toybox"] #tools { border-radius: 24px; padding: 8px 10px 12px; }
+body[data-theme="toybox"] :is(.panel h2, .group-label, #chips span, #mini .day, .kicker, .start-label, #replay legend) { font-weight: 700; letter-spacing: 0.06em; color: #6a6291; }
+body[data-theme="toybox"] :is(#mini .time, #clock, #chips b, .panel dd, .loading-day b, .start-card h1, .choice-text b, .policy output) { font-family: "Fredoka", sans-serif; font-weight: 700; }
+body[data-theme="toybox"] #chips li { border-radius: 16px; }
+body[data-theme="toybox"] .palette button { --tile: #ece6ff; border: 2.5px solid #2b2350; border-radius: 14px; background: var(--tile); box-shadow: 0 4px 0 #2b2350; color: #2b2350; font-weight: 600; font-size: 11.5px; height: 56px; margin-bottom: 4px; transition: transform 90ms, box-shadow 90ms, background-color var(--fast); }
+body[data-theme="toybox"] .group[data-group="view"] button { --tile: #9ae6dc; }
+body[data-theme="toybox"] .group[data-group="roads"] button { --tile: #ffd966; }
+body[data-theme="toybox"] .group[data-group="transit"] button { --tile: #ffaea3; }
+body[data-theme="toybox"] .group[data-group="edit"] button { --tile: #e4e1ee; }
+body[data-theme="toybox"] .group[data-group="layers"] button { --tile: #d4c6ff; }
+body[data-theme="toybox"] .palette button .lbl { color: #2b2350; }
+body[data-theme="toybox"] .palette button:hover:not(:disabled) { background: var(--tile); transform: translateY(-1px); box-shadow: 0 5px 0 #2b2350; }
+body[data-theme="toybox"] .palette button:active:not(:disabled), body[data-theme="toybox"] .palette button.active { transform: translateY(4px); box-shadow: 0 0 0 #2b2350; }
+body[data-theme="toybox"] .palette button.active { background: #2b2350; color: #fff8ea; }
+body[data-theme="toybox"] .palette button.active .lbl { color: #fff8ea; }
+body[data-theme="toybox"] .palette button.layer[aria-pressed="false"] { background: #f3f0fa; }
+body[data-theme="toybox"] .palette button.layer[aria-pressed="true"] { border-color: #2b2350; }
+body[data-theme="toybox"] .palette button.layer::before { width: 9px; height: 9px; border: 2px solid #2b2350; background: #fff; top: 4px; right: 5px; }
+body[data-theme="toybox"] .palette button.layer[aria-pressed="true"]::before { background: #1fa37a; box-shadow: none; }
+body[data-theme="toybox"] .group + .group { border-left: 2.5px dashed rgba(43, 35, 80, 0.2); }
+body[data-theme="toybox"] .group-btns { gap: 6px; }
+body[data-theme="toybox"] .icon { stroke-width: 2.1; }
+body[data-theme="toybox"] #topbar .bar-btn[aria-expanded="true"] { background: #2b2350; color: #fff8ea; border-color: #2b2350; }
+body[data-theme="toybox"] #play { background: #ff6b5b; color: #fff; border: 2.5px solid #2b2350; box-shadow: 0 3px 0 #2b2350; }
+body[data-theme="toybox"] #play.playing { background: #ffd966; color: #2b2350; box-shadow: 0 1px 0 #2b2350; transform: translateY(2px); }
+body[data-theme="toybox"] #speed { background-color: #ece6ff; border: 2px solid #2b2350; font-weight: 600; }
+body[data-theme="toybox"] select { border: 2px solid #2b2350; background-color: #fff; }
+body[data-theme="toybox"] .panel button:not(#line-list button), body[data-theme="toybox"] #tray button, body[data-theme="toybox"] .chips-row button { border: 2.5px solid #2b2350; background: #fff; color: #2b2350; box-shadow: 0 3px 0 #2b2350; border-radius: 12px; font-weight: 600; }
+body[data-theme="toybox"] #tray .segmented { border: 2.5px solid #2b2350; background: #fff; }
+body[data-theme="toybox"] #tray .segmented button { box-shadow: none; border: none; }
+body[data-theme="toybox"] #tray .segmented button.active, body[data-theme="toybox"] .chips-row button[aria-checked="true"] { background: #2b2350; color: #fff8ea; }
+body[data-theme="toybox"] #tray button.go { background: #1fa37a; color: #fff; }
+body[data-theme="toybox"] #tray button.danger { background: #ff6b5b; color: #fff; }
+body[data-theme="toybox"] .kicker { color: #ff6b5b; }
+body[data-theme="toybox"] .start-card h1 { font-size: 56px; letter-spacing: 0; }
+body[data-theme="toybox"] .start-card { border-radius: 30px; box-shadow: 0 10px 0 #2b2350; }
+body[data-theme="toybox"] .choice { border: 3px solid #2b2350; background: #fff; box-shadow: 0 6px 0 #2b2350; border-radius: 20px; }
+body[data-theme="toybox"] .choice:hover { background: #fff; border-color: #2b2350; box-shadow: 0 9px 0 #2b2350; }
+body[data-theme="toybox"] .choice.featured { background: #ffd966; border-color: #2b2350; }
+body[data-theme="toybox"] .choice-art { background: #9ae6dc; color: #2b2350; border: 2.5px solid #2b2350; border-radius: 16px; }
+body[data-theme="toybox"] .choice.featured .choice-art { background: #ff6b5b; color: #fff; }
+body[data-theme="toybox"] .choice-text span { color: #4d4575; }
+body[data-theme="toybox"] .overlay { background: rgba(43, 35, 80, 0.3); }
+body[data-theme="toybox"] select option { background: #fff; color: #2b2350; }
+body[data-theme="toybox"] input[type="range"]::-webkit-slider-runnable-track { height: 10px; border-radius: 6px; border: 2px solid #2b2350; background: linear-gradient(90deg, #9ae6dc var(--p), #fff var(--p)); }
+body[data-theme="toybox"] input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; margin-top: -7px; background: #ff6b5b; border: 2.5px solid #2b2350; }
+body[data-theme="toybox"] .bar { height: 14px; border: 2.5px solid #2b2350; border-radius: 9px; background: #fff; }
+body[data-theme="toybox"] .bar i { background: repeating-linear-gradient(-45deg, #ffd966 0 8px, #ffc233 8px 16px); }
+body[data-theme="toybox"] .gallery-link a, body[data-theme="toybox"] #measure { color: #d6453a; }

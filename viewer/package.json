@@ -11,6 +11,14 @@
     "gallery": "vite build --config vite.gallery.config.ts"
   },
   "dependencies": {
+    "@fontsource/archivo": "^5.3.1",
+    "@fontsource/archivo-black": "^5.3.1",
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "@fontsource/fraunces": "^5.3.2",
+    "@fontsource/fredoka": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/share-tech-mono": "^5.3.1",
+    "@fontsource/vt323": "^5.3.1",
     "three": "^0.187.0"
   },
   "devDependencies": {
