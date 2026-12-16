@@ -39,11 +39,12 @@ export function verdict(r: LotReport): string {
     case "nothing_fits":
       return "Empty. Nothing fits under today's rules: the lot is too small, or parking would take all of it.";
     case "too_thin": {
-      let s = `Empty. The most profitable project, ${describe(p!)}, earns too thin a margin (${sums(p!, need)}).`;
-      if (r.paying) s += ` A smaller ${describe(r.paying)} would pay (margin ${pct(r.paying.margin)}), but developers go for the bigger profit.`;
-      else if (r.rent_rise_needed > 0) s += ` Rents would have to be ${pct(r.rent_rise_needed)} higher for anything to pay here.`;
+      let s = `Empty. Nothing pays here yet: the best project, ${describe(p!)}, earns too thin a margin (${sums(p!, need)}).`;
+      if (r.rent_rise_needed > 0) s += ` Rents would have to be ${pct(r.rent_rise_needed)} higher for anything to pay here.`;
       return s;
     }
+    case "holds_out":
+      return `Empty. ${describe(p!)} would pay (${sums(p!, need)}), but the owner holds out: a building at least twice the size would pay if rents rose a few percent.`;
   }
 }
 

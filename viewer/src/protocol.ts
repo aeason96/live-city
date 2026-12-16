@@ -107,7 +107,7 @@ export type LotProposal = LotBuilding & { detached: boolean; value: number; cost
 /** What a developer sees on a lot today: `Sim.lot_report`. */
 export type LotReport = {
   lot: number;
-  verdict: "stays" | "would_replace" | "would_build" | "too_thin" | "nothing_fits";
+  verdict: "stays" | "would_replace" | "would_build" | "too_thin" | "holds_out" | "nothing_fits";
   area_m2: number;
   /** Yearly rent per m², after scarcity. */
   rent: PerUse;
@@ -117,7 +117,6 @@ export type LotReport = {
   pioneer: boolean;
   rent_rise_needed: number;
   proposal: LotProposal | null;
-  paying: LotProposal | null;
   standing: (LotBuilding & { built_day: number }) | null;
 };
 

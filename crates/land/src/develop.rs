@@ -46,8 +46,11 @@ pub struct Market {
     pub demand_m2: [f32; 5],
     /// How strongly rents respond to scarcity.
     pub scarcity_elasticity: f32,
-    /// Construction cost per m² for a one-storey building; rises with height.
+    /// Construction cost per m² of a walk-up building (see
+    /// [`Market::walkup_floors`]).
     pub build_cost_m2: f32,
+    /// What each storey above walk-up height adds to the cost of every m²
+    /// of the building: deeper foundations, heavier frame, more lifts.
     pub build_cost_per_floor_m2: f32,
     /// Cost of one structured parking space; a surface space is free but
     /// uses 25 m² of land.
@@ -74,6 +77,61 @@ pub struct Market {
     /// streets and alleys fill with shops, bars and eateries.
     #[serde(default = "default_rent_per_passer_doubling")]
     pub rent_per_passer_doubling: f32,
+    /// How much the margin developers require differs from lot to lot
+    /// (the standard deviation around [`Market::required_margin`]): owners
+    /// and builders differ, so a lot near the margin is built on some
+    /// lots and not others, and a small change in costs or rents tips a
+    /// few lots instead of all of them. Fixed per lot, so a lot does not
+    /// get a new chance every day.
+    #[serde(default = "default_margin_spread")]
+    pub margin_spread: f32,
+    /// The tallest building put up with stairs and a light frame: timber
+    /// or masonry walk-ups cost the same per m² at one storey or at this
+    /// many, so where flats pay a developer builds up to it.
+    #[serde(default = "default_walkup_floors")]
+    pub walkup_floors: u8,
+    /// Extra cost, as a share of the walk-up cost per m², of going any
+    /// higher: lifts, a concrete or steel frame, sprinklers and stair
+    /// pressurisation. Height comes in steps, so a city has three- and
+    /// four-storey streets and towers only where rents pay for the step.
+    #[serde(default = "default_high_rise_cost_share")]
+    pub high_rise_cost_share: f32,
+}
+
+fn default_walkup_floors() -> u8 {
+    4
+}
+
+fn default_high_rise_cost_share() -> f32 {
+    0.12
+}
+
+impl Market {
+    /// Construction cost per m² of a building `floors` storeys high,
+    /// before the use's own cost factor.
+    pub fn cost_m2(&self, floors: u8) -> f32 {
+        let above = floors.saturating_sub(self.walkup_floors);
+        if above == 0 {
+            self.build_cost_m2
+        } else {
+            self.build_cost_m2 * (1.0 + self.high_rise_cost_share)
+                + self.build_cost_per_floor_m2 * above as f32
+        }
+    }
+}
+
+fn default_margin_spread() -> f32 {
+    0.04
+}
+
+/// The margin the developers of parcel `p` require: the market's, shifted
+/// by the lot's own fixed draw (see [`Market::margin_spread`]).
+pub fn required_margin_at(market: &Market, p: usize) -> f32 {
+    let mut rng = Rng::new((p as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03) ^ 0x6D61_7267_696E);
+    let u = rng.unit_f64().max(1e-12);
+    let v = rng.unit_f64();
+    let z = ((-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()) as f32;
+    market.required_margin + market.margin_spread * z.clamp(-2.5, 2.5)
 }
 
 /// People walking past a door in a day that count as one doubling of
@@ -99,11 +157,14 @@ impl Default for Market {
             build_cost_per_floor_m2: 60.0,
             structured_parking_cost: 30_000.0,
             cap_rate: 0.05,
-            required_margin: 0.15,
+            required_margin: 0.17,
             building_tax_rate: 0.0,
             pioneer_cost_share: 0.05,
             slope_cost_per_grade: 1.0,
             rent_per_passer_doubling: default_rent_per_passer_doubling(),
+            margin_spread: default_margin_spread(),
+            walkup_floors: default_walkup_floors(),
+            high_rise_cost_share: default_high_rise_cost_share(),
         }
     }
 }
@@ -417,7 +478,7 @@ pub fn price(
         let cost_m2 = if t.detached {
             market.build_cost_m2 * DETACHED_COST_FACTOR
         } else {
-            market.build_cost_m2 + market.build_cost_per_floor_m2 * floors as f32
+            market.cost_m2(floors)
         };
         let parking_cost = if structured {
             spaces * market.structured_parking_cost
@@ -506,24 +567,75 @@ pub fn rules_at(rules: &BuildRules, loc: &Location, node: usize) -> BuildRules {
     }
 }
 
-/// The most profitable project the rules allow on a parcel of `area` m².
+/// The project a developer who needs the market's margin picks on a
+/// parcel of `area` m² (see [`best_for`]).
 pub fn best_proposal(
     area: f32,
     rent: &[f32; 5],
     rules: &BuildRules,
     market: &Market,
 ) -> Option<Proposal> {
+    best_for(area, rent, rules, market, market.required_margin, |p| p)
+}
+
+/// The project a developer who needs margin `need` picks, after `site`
+/// adds the lot's own costs: the most profitable one that earns that
+/// margin. Picking the most profitable project outright chose, on many
+/// lots, the tallest or largest one that made any profit at all, whose
+/// margin was too thin to finance, and left the lot empty where a smaller
+/// project would have paid. When nothing pays, the project that leaves
+/// the most for the land once the margin is paid, value − cost × (1 +
+/// need), the closest to paying.
+fn best_for(
+    area: f32,
+    rent: &[f32; 5],
+    rules: &BuildRules,
+    market: &Market,
+    need: f32,
+    site: impl Fn(Proposal) -> Proposal,
+) -> Option<Proposal> {
+    let residual = |p: &Proposal| p.value - p.cost * (1.0 + need);
+    let profit = |p: &Proposal| p.value - p.cost;
     let mut best: Option<Proposal> = None;
+    let mut paying: Option<Proposal> = None;
     for t in &TEMPLATES {
         for floors in 1..=rules.max_floors {
-            if let Some(prop) = price(t, floors, area, rent, rules, market) {
-                if best.is_none_or(|b| prop.value - prop.cost > b.value - b.cost) {
+            if let Some(prop) = price(t, floors, area, rent, rules, market).map(&site) {
+                if residual(&prop) >= 0.0 && paying.is_none_or(|b| profit(&prop) > profit(&b)) {
+                    paying = Some(prop);
+                }
+                if best.is_none_or(|b| residual(&prop) > residual(&b)) {
                     best = Some(prop);
                 }
             }
         }
     }
-    best
+    paying.or(best)
+}
+
+/// Rent rise within reach that landowners wait for: a lot is not sold for
+/// a small building if a far bigger one would pay were rents this much
+/// higher.
+pub const HOLD_OUT_RENT_RISE: f32 = 0.05;
+
+/// Whether the owner of a lot holds out instead of selling for `prop`:
+/// a project with at least twice its floor area would pay if rents rose by
+/// [`HOLD_OUT_RENT_RISE`]. Land close to paying for flats is worth more
+/// than a house pays for it, so owners near the centre wait for flats
+/// while lots far from that build houses now.
+fn holds_out(
+    prop: &Proposal,
+    area: f32,
+    rent: &[f32; 5],
+    rules: &BuildRules,
+    market: &Market,
+    need: f32,
+    site: impl Fn(Proposal) -> Proposal,
+) -> bool {
+    let higher = rent.map(|r| r * (1.0 + HOLD_OUT_RENT_RISE));
+    best_for(area, &higher, rules, market, need, site).is_some_and(|b| {
+        b.margin() >= need && b.building.total_floor_m2() >= 2.0 * prop.building.total_floor_m2()
+    })
 }
 
 /// Summary of one development round.
@@ -555,14 +667,13 @@ pub struct Appraisal {
     pub site_cost_share: f32,
     /// Neither neighbouring lot on the street is built.
     pub pioneer: bool,
-    /// Profit over cost a developer requires before building.
+    /// Profit over cost this lot's developers require before building
+    /// (see [`required_margin_at`]).
     pub required_margin: f32,
-    /// What a developer proposes here: the most profitable project the
-    /// rules allow, site costs included.
+    /// What a developer proposes here, site costs included: the most
+    /// profitable project that earns the required margin, or, when none
+    /// does, the one that comes closest (see [`best_proposal`]).
     pub proposal: Option<Proposal>,
-    /// The most profitable project that does earn the required margin,
-    /// when the proposal does not and one exists.
-    pub paying: Option<Proposal>,
     /// How much higher every rent would have to be, as a share, for some
     /// project to earn the required margin; 0 when one already does.
     pub rent_rise_needed: f32,
@@ -583,6 +694,10 @@ pub enum Verdict {
     WouldBuild,
     /// Empty: the proposal earns too thin a margin.
     TooThin,
+    /// Empty: the proposal pays, but its owner holds out because a far
+    /// bigger building would pay if rents rose a little (see
+    /// [`HOLD_OUT_RENT_RISE`]).
+    HoldsOut,
     /// Empty: no project fits the lot under the rules (too small, or
     /// parking takes the whole lot).
     NothingFits,
@@ -595,6 +710,7 @@ impl Verdict {
             Verdict::WouldReplace => "would_replace",
             Verdict::WouldBuild => "would_build",
             Verdict::TooThin => "too_thin",
+            Verdict::HoldsOut => "holds_out",
             Verdict::NothingFits => "nothing_fits",
         }
     }
@@ -619,38 +735,33 @@ pub fn appraise(
     let area = land.parcels[p].area_m2;
     let site_rules = rules_at(rules, loc, land.parcels[p].node as usize);
     let site = |b: Proposal| site_costs(b, land, p, market);
-    let proposal = best_proposal(area, &rent, &site_rules, market).map(site);
-    // Every project the rules allow, for the one that pays and for how
-    // far rents would have to rise.
-    let mut paying: Option<Proposal> = None;
-    let mut rise = f32::INFINITY;
-    for t in &TEMPLATES {
-        for floors in 1..=site_rules.max_floors {
-            let Some(prop) = price(t, floors, area, &rent, &site_rules, market).map(site) else {
-                continue;
-            };
-            if prop.margin() >= market.required_margin {
-                rise = 0.0;
-                if paying.is_none_or(|b| prop.value - prop.cost > b.value - b.cost) {
-                    paying = Some(prop);
+    let need = required_margin_at(market, p);
+    let proposal = best_for(area, &rent, &site_rules, market, need, site);
+    // How far rents would have to rise for anything to pay.
+    let pays = proposal.is_some_and(|b| b.margin() >= need);
+    let mut rise = if pays { 0.0 } else { f32::INFINITY };
+    if !pays {
+        for t in &TEMPLATES {
+            for floors in 1..=site_rules.max_floors {
+                if let Some(prop) = price(t, floors, area, &rent, &site_rules, market).map(site) {
+                    if prop.value > 0.0 {
+                        // Value is proportional to rent, cost is not.
+                        rise = rise.min(prop.cost * (1.0 + need) / prop.value - 1.0);
+                    }
                 }
-            } else if prop.value > 0.0 {
-                // Value is proportional to rent, cost is not.
-                rise = rise.min(prop.cost * (1.0 + market.required_margin) / prop.value - 1.0);
             }
         }
     }
-    let pays = proposal.is_some_and(|b| b.margin() >= market.required_margin);
-    if pays {
-        paying = None;
-    }
+    let held = proposal
+        .is_some_and(|b| pays && holds_out(&b, area, &rent, &site_rules, market, need, site));
     let standing = land.occupant[p].map(|b| land.buildings[b as usize]);
     let verdict = match (standing, proposal) {
-        (Some(old), Some(prop)) if pays && replacing_pays(&prop, &old, &rent, market) => {
+        (Some(old), Some(prop)) if pays && !held && replacing_pays(&prop, &old, &rent, market) => {
             Verdict::WouldReplace
         }
         (Some(_), _) => Verdict::Stays,
         (None, None) => Verdict::NothingFits,
+        (None, Some(_)) if held => Verdict::HoldsOut,
         (None, Some(_)) if pays => Verdict::WouldBuild,
         (None, Some(_)) => Verdict::TooThin,
     };
@@ -661,9 +772,8 @@ pub fn appraise(
         scarcity: scarce,
         site_cost_share: plain,
         pioneer: is_pioneer(land, p),
-        required_margin: market.required_margin,
+        required_margin: need,
         proposal,
-        paying,
         rent_rise_needed: if rise.is_finite() { rise } else { 0.0 },
         standing,
         verdict,
@@ -743,8 +853,8 @@ pub fn develop(
     }
     // The best sites go first: developers bid for the land that pays most,
     // so growth fills the most accessible streets lot by lot instead of
-    // scattering. Ranked by profit per m² of land at today's rents; ties
-    // keep the random order.
+    // scattering. Ranked by what the best project leaves for the land, per
+    // m² of it, at today's rents; ties keep the random order.
     let scarce = scarcity(market, &supply);
     let mut ranked: Vec<(f32, usize)> = order
         .iter()
@@ -752,9 +862,18 @@ pub fn develop(
             let rent = site_rent(loc, land, p, &scarce, market);
             let area = land.parcels[p].area_m2;
             let rules = &rules_at(rules, loc, land.parcels[p].node as usize);
-            let best =
-                best_proposal(area, &rent, rules, market).map(|b| site_costs(b, land, p, market));
-            let score = best.map_or(f32::MIN, |b| (b.value - b.cost) / area.max(1.0));
+            let best = best_for(
+                area,
+                &rent,
+                rules,
+                market,
+                required_margin_at(market, p),
+                |b| site_costs(b, land, p, market),
+            );
+            let need = required_margin_at(market, p);
+            let score = best.map_or(f32::MIN, |b| {
+                (b.value - b.cost * (1.0 + need)) / area.max(1.0)
+            });
             (score, p)
         })
         .collect();
@@ -767,12 +886,28 @@ pub fn develop(
         let rent = site_rent(loc, land, p, &scarce, market);
         let area = land.parcels[p].area_m2;
         let site_rules = rules_at(rules, loc, land.parcels[p].node as usize);
-        let Some(mut prop) =
-            best_proposal(area, &rent, &site_rules, market).map(|b| site_costs(b, land, p, market))
-        else {
+        let Some(mut prop) = best_for(
+            area,
+            &rent,
+            &site_rules,
+            market,
+            required_margin_at(market, p),
+            |b| site_costs(b, land, p, market),
+        ) else {
             continue;
         };
-        if prop.margin() < market.required_margin {
+        if prop.margin() < required_margin_at(market, p) {
+            continue;
+        }
+        if holds_out(
+            &prop,
+            area,
+            &rent,
+            &site_rules,
+            market,
+            required_margin_at(market, p),
+            |b| site_costs(b, land, p, market),
+        ) {
             continue;
         }
         // Redevelop only if the new building is worth far more than the old.
@@ -961,10 +1096,6 @@ mod tests {
                     let loc = flat_location(2, access);
                     let a = appraise(&land, &loc, &rules, &market, 0);
                     seen.insert(a.verdict.name());
-                    assert_eq!(
-                        a.paying.is_some(),
-                        a.verdict == Verdict::TooThin && a.rent_rise_needed == 0.0
-                    );
                     develop(&mut land, &loc, &rules, &market, 1.0, 0, round);
                     let built = land.occupant[0].map(|b| land.buildings[b as usize]);
                     match a.verdict {
@@ -974,7 +1105,7 @@ mod tests {
                             assert_eq!((b.floors, b.floor_m2), (p.floors, p.floor_m2));
                             assert_eq!(a.rent_rise_needed, 0.0);
                         }
-                        Verdict::TooThin | Verdict::NothingFits => {
+                        Verdict::TooThin | Verdict::HoldsOut | Verdict::NothingFits => {
                             assert!(built.is_none(), "{a:?}")
                         }
                         v => panic!("an empty lot appraised as {v:?}"),

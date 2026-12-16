@@ -968,7 +968,7 @@ impl Sim {
             Some(b) => format!("{{{},\"built_day\":{}}}", building(b), b.built_day),
         };
         format!(
-            "{{\"lot\":{p},\"verdict\":\"{}\",\"area_m2\":{:.1},\"rent\":{},\"scarcity\":{},\"required_margin\":{:.4},\"site_cost_share\":{:.4},\"pioneer\":{},\"rent_rise_needed\":{:.4},\"proposal\":{},\"paying\":{},\"standing\":{}}}",
+            "{{\"lot\":{p},\"verdict\":\"{}\",\"area_m2\":{:.1},\"rent\":{},\"scarcity\":{},\"required_margin\":{:.4},\"site_cost_share\":{:.4},\"pioneer\":{},\"rent_rise_needed\":{:.4},\"proposal\":{},\"standing\":{}}}",
             a.verdict.name(),
             a.area_m2,
             per_use(&a.rent),
@@ -978,7 +978,6 @@ impl Sim {
             a.pioneer,
             a.rent_rise_needed,
             proposal(&a.proposal),
-            proposal(&a.paying),
             standing
         )
     }
@@ -1383,7 +1382,7 @@ mod tests {
             let ok: &[&str] = if standing {
                 &["stays", "would_replace"]
             } else {
-                &["would_build", "too_thin", "nothing_fits"]
+                &["would_build", "too_thin", "holds_out", "nothing_fits"]
             };
             assert!(ok.contains(&verdict), "{r}");
         }
