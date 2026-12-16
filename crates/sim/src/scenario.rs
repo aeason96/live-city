@@ -116,6 +116,7 @@ pub fn all() -> Vec<Scenario> {
         developers_respond_gradually(),
         growth_follows_the_streets(),
         parks_lift_nearby_rents(),
+        public_buildings_serve_their_neighbourhoods(),
     ]
 }
 
@@ -3706,6 +3707,161 @@ fn parks_lift_nearby_rents() -> Scenario {
             }
             if g("park_upkeep_per_day") <= 0.0 {
                 return Err("the park costs nothing".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+fn public_buildings_serve_their_neighbourhoods() -> Scenario {
+    Scenario {
+        name: "public_buildings_serve_their_neighbourhoods",
+        description: "In a demo town grown for 12 days, the player builds two schools 500 m either side of the middle, and a library and a clinic by the eastern one. Pupils switch to the nearer school, so more of them live within 600 m of theirs. Homes within 200 m of the eastern group are worth at least 5% more rent from their location, homes over 1 km from either school change by under 2%. Six days later newcomers have taken at least a fifth of the new teaching, library and medical jobs (they are filled as people move in, like any other job), at least 20 more people run errands to the library's and clinic's streets than before, and the city pays to run them.",
+        seed: 7,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_land::Public;
+            let mut c = crate::demo::demo_town(city.seed, crate::Landform::Flat, 6_000.0, 1_000.0);
+            for _ in 0..12 {
+                c.live_day(0.1);
+            }
+            let mut m = Metrics::default();
+            let mid = |c: &City, p: usize| {
+                let [[x0, y0], [x1, y1]] = c.land.parcels[p].front;
+                [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
+            };
+            let n = c.land.buildings.len().max(1) as f32;
+            let centre = c.land.buildings.iter().fold([0.0f32; 2], |a, b| {
+                let p = mid(&c, b.parcel as usize);
+                [a[0] + p[0] / n, a[1] + p[1] / n]
+            });
+            let dist = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+            let nearest = |c: &City, at: [f32; 2], skip: &[usize]| -> Vec<usize> {
+                let mut lots: Vec<usize> = (0..c.land.parcels.len()).filter(|p| !skip.contains(p)).collect();
+                lots.sort_by(|&a, &b| dist(mid(c, a), at).total_cmp(&dist(mid(c, b), at)));
+                lots
+            };
+            let east = [centre[0] + 500.0, centre[1]];
+            let west = [centre[0] - 500.0, centre[1]];
+            let near_east = nearest(&c, east, &[]);
+            let (school_e, library, clinic) = (near_east[0], near_east[1], near_east[2]);
+            let school_w = nearest(&c, west, &[])[0];
+            let pos = c.network.positions().to_vec();
+            let pupils_near = |c: &City| {
+                let (mut near, mut all) = (0.0, 0.0);
+                for (p, s) in c.population.p_school.iter().enumerate() {
+                    let Some(s) = s else { continue };
+                    let home = c.population.hh_home[c.population.p_household[p] as usize];
+                    all += 1.0;
+                    if dist(pos[home as usize], pos[*s as usize]) < 600.0 {
+                        near += 1.0;
+                    }
+                }
+                near / f64::max(all, 1.0)
+            };
+            let group = [school_e, library, clinic];
+            let from_group = |at: [f32; 2]| group.iter().map(|&q| dist(at, mid(&c, q))).fold(f32::MAX, f32::min);
+            let homes = |near: bool| -> Vec<usize> {
+                (0..c.land.parcels.len())
+                    .filter(|p| !group.contains(p) && *p != school_w)
+                    .filter(|&p| {
+                        let d = from_group(mid(&c, p));
+                        if near { d < 200.0 } else { d > 1_000.0 && dist(mid(&c, p), west) > 1_000.0 }
+                    })
+                    .collect()
+            };
+            let (near, far) = (homes(true), homes(false));
+            let housing_rent = |c: &City, loc: &Location, lots: &[usize]| {
+                let sum: f32 = lots
+                    .iter()
+                    .map(|&p| lc_land::develop::location_rent(loc, c.land.parcels[p].node as usize)[Use::Housing.index()])
+                    .sum();
+                (sum / lots.len().max(1) as f32) as f64
+            };
+            let service_nodes = [c.land.parcels[library].node, c.land.parcels[clinic].node];
+            let errands_there = |c: &City| {
+                c.trips
+                    .iter()
+                    .filter(|t| t.purpose == ActivityKind::Errand && service_nodes.contains(&t.to))
+                    .count() as f64
+            };
+            let before = c.location();
+            m.set("near_lots", near.len() as f64);
+            m.set("far_lots", far.len() as f64);
+            m.set("near_rent_before", housing_rent(&c, &before, &near));
+            m.set("far_rent_before", housing_rent(&c, &before, &far));
+            m.set("pupils_within_600m_before", pupils_near(&c));
+            m.set("errands_there_before", errands_there(&c));
+            let spending = c.budget().spending();
+            for (lot, kind) in [(school_e, Public::School), (school_w, Public::School), (library, Public::Library), (clinic, Public::Clinic)] {
+                if !c.set_public(lot, Some(kind)) {
+                    m.set("placed_all", 0.0);
+                }
+            }
+            m.set("pupils_within_600m_after", pupils_near(&c));
+            let after = c.location();
+            m.set("near_rent_after", housing_rent(&c, &after, &near));
+            m.set("far_rent_after", housing_rent(&c, &after, &far));
+            m.set("running_cost_per_day", c.budget().spending() - spending);
+            for _ in 0..6 {
+                c.live_day(0.1);
+            }
+            let civic_nodes: Vec<u32> = [school_e, school_w, library, clinic].iter().map(|&p| c.land.parcels[p].node).collect();
+            let civic_jobs: f32 = c
+                .land
+                .buildings
+                .iter()
+                .filter(|b| b.public.is_some())
+                .map(|b| b.units(Use::Civic))
+                .sum();
+            // Workers at those corners, less those who already worked there.
+            let workers_there = c
+                .population
+                .p_work
+                .iter()
+                .filter(|w| w.is_some_and(|w| civic_nodes.contains(&w)))
+                .count();
+            m.set("civic_jobs", civic_jobs as f64);
+            m.set("workers_at_civic_corners", workers_there as f64);
+            m.set("errands_there_after", errands_there(&c));
+            m.set("public_buildings_kept", c.land.buildings.iter().filter(|b| b.public.is_some()).count() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if m.get("placed_all") == Some(0.0) {
+                return Err("could not place every building".into());
+            }
+            if g("near_lots") < 10.0 || g("far_lots") < 10.0 {
+                return Err(format!("too few lots to compare: {} near, {} far", g("near_lots"), g("far_lots")));
+            }
+            if g("pupils_within_600m_after") <= g("pupils_within_600m_before") {
+                return Err(format!(
+                    "pupils within 600 m of school: {:.0}% after, {:.0}% before",
+                    100.0 * g("pupils_within_600m_after"),
+                    100.0 * g("pupils_within_600m_before")
+                ));
+            }
+            let near = g("near_rent_after") / g("near_rent_before") - 1.0;
+            let far = g("far_rent_after") / g("far_rent_before") - 1.0;
+            if near < 0.05 {
+                return Err(format!("homes by the school gained only {:.1}% rent", 100.0 * near));
+            }
+            if far.abs() > 0.02 {
+                return Err(format!("homes far away changed {:.1}%", 100.0 * far));
+            }
+            if g("workers_at_civic_corners") < 0.2 * g("civic_jobs") {
+                return Err(format!("{} of {:.0} civic jobs filled", g("workers_at_civic_corners"), g("civic_jobs")));
+            }
+            if g("errands_there_after") < g("errands_there_before") + 20.0 {
+                return Err(format!("errands to the library and clinic: {} after, {} before", g("errands_there_after"), g("errands_there_before")));
+            }
+            if g("public_buildings_kept") < 4.0 {
+                return Err("developers took a public building".into());
+            }
+            if g("running_cost_per_day") <= 0.0 {
+                return Err("public buildings cost nothing to run".into());
             }
             Ok(())
         },

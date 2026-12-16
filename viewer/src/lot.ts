@@ -44,7 +44,16 @@ export function verdict(r: LotReport): string {
       return s;
     }
     case "public":
-      return "A park. The city keeps it for everyone, so no developer can buy it; homes a short walk away are worth more for it.";
+      switch (r.public) {
+        case "school":
+          return "A school the city runs. Children who live nearest it go there; families pay more to live within a walk of it.";
+        case "library":
+          return "A library the city runs. People come in their free time and on errands; homes within a walk are worth more for it.";
+        case "clinic":
+          return "A clinic the city runs. People come here on errands; homes within a walk are worth more for it.";
+        default:
+          return "A park. The city keeps it for everyone, so no developer can buy it; homes a short walk away are worth more for it.";
+      }
     case "holds_out":
       return `Empty. ${describe(p!)} would pay (${sums(p!, need)}), but the owner holds out: a building at least twice the size would pay if rents rose a few percent.`;
   }
@@ -84,6 +93,7 @@ export function showLot(el: HTMLElement, r: LotReport | null) {
   table.append(body);
   el.append(table);
   if (r.park_rent >= 1) para(`Parks within a short walk add $${Math.round(r.park_rent)} a year to each m² of home here.`, "hint");
+  if (r.service_rent >= 1) para(`Schools, libraries and clinics within a walk add $${Math.round(r.service_rent)} a year to each m² of home here.`, "hint");
   const site: string[] = [];
   if (r.site_cost_share > 0.001) site.push(`building here costs ${pct(r.site_cost_share)} extra`);
   if (r.pioneer) site.push("it would be the first building on this stretch of street");

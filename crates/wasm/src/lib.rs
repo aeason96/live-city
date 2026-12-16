@@ -5,7 +5,7 @@
 //! fixed-size record per item) so the viewer can feed them straight into
 //! GPU buffers without per-item objects.
 
-use lc_land::parcels::USES;
+use lc_land::parcels::{PUBLICS, USES};
 use lc_network::Profile;
 use lc_sim::foot::FootMode;
 use lc_sim::scenario::sandbox_town;
@@ -495,7 +495,7 @@ impl Sim {
         let land = &self.city.land;
         let mut out = Vec::with_capacity(land.buildings.len() * BUILDING_STRIDE);
         let wealth = self.city.area_wealth();
-        for b in land.buildings.iter().filter(|b| b.public.is_none()) {
+        for b in land.buildings.iter().filter(|b| !b.is_park()) {
             let p = &land.parcels[b.parcel as usize];
             let [[x0, y0], [x1, y1]] = p.front;
             out.extend_from_slice(&[x0, y0, x1, y1, p.depth_m, b.footprint_m2, b.floors as f32]);
@@ -527,6 +527,34 @@ impl Sim {
     pub fn set_park_at(&mut self, x: f32, y: f32, on: bool) -> bool {
         match self.city.land.parcel_at(x, y) {
             Some(p) => self.city.set_park(p as usize, on),
+            None => false,
+        }
+    }
+
+    /// What the city keeps on the lot under (x, y): 0 nothing (or no
+    /// lot), 1 a park, 2 a school, 3 a library, 4 a clinic.
+    pub fn public_at(&self, x: f32, y: f32) -> u32 {
+        let land = &self.city.land;
+        land.parcel_at(x, y)
+            .and_then(|p| land.public_use(p as usize))
+            .and_then(|k| PUBLICS.iter().position(|&q| q == k))
+            .map_or(0, |i| i as u32 + 1)
+    }
+
+    /// Puts the city's `kind` (numbered as in [`Sim::public_at`]) on the
+    /// lot under (x, y), taking down what stood there; 0 gives whatever
+    /// the city kept there back to developers. Returns false if there is
+    /// no lot there or nothing changed.
+    pub fn set_public_at(&mut self, x: f32, y: f32, kind: u32) -> bool {
+        let kind = match kind {
+            0 => None,
+            k => match PUBLICS.get(k as usize - 1) {
+                Some(&k) => Some(k),
+                None => return false,
+            },
+        };
+        match self.city.land.parcel_at(x, y) {
+            Some(p) => self.city.set_public(p as usize, kind),
             None => false,
         }
     }
@@ -983,8 +1011,15 @@ impl Sim {
         let node = self.city.land.parcels[p as usize].node as usize;
         let park_rent =
             lc_land::develop::PARK_RENT * self.city.walk_parks().get(node).copied().unwrap_or(0.0);
+        let service_rent = lc_land::develop::SERVICE_RENT
+            * self.city.walk_services().get(node).copied().unwrap_or(0.0);
+        let public = self
+            .city
+            .land
+            .public_use(p as usize)
+            .map_or("null".to_string(), |k| format!("\"{}\"", k.name()));
         format!(
-            "{{\"lot\":{p},\"verdict\":\"{}\",\"park_rent\":{park_rent:.1},\"area_m2\":{:.1},\"rent\":{},\"scarcity\":{},\"required_margin\":{:.4},\"site_cost_share\":{:.4},\"pioneer\":{},\"rent_rise_needed\":{:.4},\"proposal\":{},\"standing\":{}}}",
+            "{{\"lot\":{p},\"verdict\":\"{}\",\"park_rent\":{park_rent:.1},\"service_rent\":{service_rent:.1},\"public\":{public},\"area_m2\":{:.1},\"rent\":{},\"scarcity\":{},\"required_margin\":{:.4},\"site_cost_share\":{:.4},\"pioneer\":{},\"rent_rise_needed\":{:.4},\"proposal\":{},\"standing\":{}}}",
             a.verdict.name(),
             a.area_m2,
             per_use(&a.rent),

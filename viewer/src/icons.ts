@@ -15,6 +15,12 @@ const ICONS: Record<string, string> = {
   expressway: `<path d="M4 3L1.5 21M20 3l2.5 18"/><path d="M9 21V9M6 12l3-3 3 3"/><path d="M15 3v12M12 12l3 3 3-3"/>`,
   // A tree on a lawn, a bench beside it.
   park: `<circle cx="9" cy="8" r="5"/><path d="M9 13v8M3 21h18"/><path d="M15 17h6M16 17v4M20 17v4"/>`,
+  // A schoolhouse with a bell turret.
+  school: `<path d="M3 21h18M5 21V11l7-4 7 4v10"/><path d="M12 7V3l3 1.2-3 1.2"/><path d="M10 21v-4h4v4M7.5 13h2M14.5 13h2"/>`,
+  // Books on a shelf.
+  library: `<path d="M3 21h18"/><rect x="4" y="6" width="3.5" height="15"/><rect x="8.5" y="4" width="3.5" height="17"/><path d="M13.5 7.5l3.4-.9 3.6 13.6-3.4.9z"/>`,
+  // A medical cross in a rounded square.
+  clinic: `<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M12 7.5v9M7.5 12h9"/>`,
   remove: `<path d="M4 7h16M9 7V4.5h6V7"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/>`,
   tram: `<path d="M9 3h6M12 3v3"/><rect x="6" y="6" width="12" height="11" rx="2.5"/><path d="M6 12h12"/><path d="M8 20l2-3M16 20l-2-3"/><circle cx="9" cy="14.5" r=".6"/><circle cx="15" cy="14.5" r=".6"/>`,
   bus: `<rect x="4" y="3.5" width="16" height="14" rx="3"/><path d="M4 11h16M8 3.5v7.5"/><path d="M6.5 17.5V20M17.5 17.5V20"/><circle cx="8" cy="14.5" r=".6"/><circle cx="16" cy="14.5" r=".6"/>`,

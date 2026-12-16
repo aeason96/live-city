@@ -16,7 +16,7 @@ import { lineColor } from "./scene";
 import type { DrawnLine, Station, ToWorker } from "./protocol";
 import { bend, circle, dist, freeform, length, project, type Point } from "./curves";
 
-type Tool = "look" | "inspect" | "road" | "bulldoze" | "line" | "signal" | "park";
+type Tool = "look" | "inspect" | "road" | "bulldoze" | "line" | "signal" | "park" | "public";
 /** How a road is drawn: matches the simulation's SHAPE_* constants by index. */
 const SHAPES = ["straight", "curve", "freeform", "circle"] as const;
 type RoadShape = (typeof SHAPES)[number];
@@ -68,6 +68,8 @@ const MAX_RADIUS = 2000;
 const MIN_ROAD = 2;
 /** A drag paints a freeform road with a point this often, metres. */
 const PAINT_STEP_M = 45;
+/** What the public-building tool builds, by the numbers `Sim.public_at` uses. */
+const PUBLIC_NAMES = ["", "park", "school", "library", "clinic"];
 /** A drag with the park tool sends the lot under the cursor this often, metres: about a third of a lot's width. */
 const PARK_PAINT_STEP_M = 5;
 
@@ -140,6 +142,8 @@ export class Editor {
   private paint?: { on: boolean; last: Point };
   /** A park click is waiting for its answer, to say if there was no lot. */
   private parkClick = false;
+  /** What the public-building tool puts up: 2 school, 3 library, 4 clinic (as `Sim.public_at`). */
+  private publicKind = 2;
 
   constructor(
     private view: CityScene,
@@ -363,6 +367,7 @@ export class Editor {
   private choose(b: HTMLButtonElement) {
     this.cancel();
     this.tool = b.dataset.tool as Tool;
+    if (b.dataset.public) this.publicKind = Number(b.dataset.public);
     if (this.tool !== "inspect") this.lot = [];
     if (b.dataset.kind) this.kind = Number(b.dataset.kind);
     if (b.dataset.vehicle) this.vehicle = Number(b.dataset.vehicle);
@@ -412,6 +417,17 @@ export class Editor {
         case "bulldoze":
           h.textContent = "Click a street to remove it.";
           break;
+        case "public": {
+          const name = PUBLIC_NAMES[this.publicKind];
+          const what =
+            this.publicKind === 2
+              ? "Children who live nearest it go there, and families pay more to live within a walk."
+              : this.publicKind === 3
+                ? "People go there in their free time and on errands, and homes within a walk are worth more."
+                : "People go there on errands, and homes within a walk are worth more.";
+          h.textContent = `${touch ? "Tap" : "Click"} a lot to build a ${name}. ${what} It employs staff and the city pays to run it. ${touch ? "Tap" : "Click"} it again to take it down.`;
+          break;
+        }
         case "park":
           h.textContent = `${touch ? "Tap" : "Click"} a lot to make it a park, or drag across several. Homes a short walk away are worth more and people come to spend their free time, but nobody can build there and the city pays the upkeep. ${touch ? "Tap" : "Click"} a park to give it back to developers.`;
           break;
@@ -634,7 +650,7 @@ export class Editor {
   /** The city's parks changed: 8 floats per park, as in `Sim.parks`. */
   setParks(parks: Float32Array<ArrayBufferLike>, ok = true) {
     this.parks = parks;
-    if (!ok && this.parkClick) this.flash("No lot there: parks go on the lots along streets.", true);
+    if (!ok && this.parkClick) this.flash("No lot there: parks and public buildings go on the lots along streets.", true);
     this.parkClick = false;
   }
 
@@ -769,6 +785,12 @@ export class Editor {
       case "inspect":
         this.ask({ type: "inspectLot", x: p[0], y: p[1] });
         break;
+      case "public": {
+        this.send({ type: "public", x: p[0], y: p[1], kind: this.publicKind });
+        this.parkClick = true;
+        this.flash(`Building a ${PUBLIC_NAMES[this.publicKind]}… (click it again to take it down)`, false);
+        break;
+      }
       case "park": {
         const on = !this.inPark(p);
         this.parkAt(p, on);

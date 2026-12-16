@@ -31,6 +31,12 @@ export type ToWorker =
   | { type: "inspectLot"; x: number; y: number }
   /** Makes the lot under (x, y) a park (`on`), or gives a park back to developers. */
   | { type: "park"; x: number; y: number; on: boolean }
+  /**
+   * Puts the city's `kind` (2 school, 3 library, 4 clinic) on the lot
+   * under (x, y); if that lot already holds one, gives it back to
+   * developers instead.
+   */
+  | { type: "public"; x: number; y: number; kind: number }
   | { type: "grow"; days: number }
   | { type: "traffic" }
   /** Grow one day, then plan and drive its traffic. */
@@ -120,6 +126,10 @@ export type LotReport = {
   rent_rise_needed: number;
   /** What parks within a short walk add to the yearly rent of a m² of home, before scarcity. */
   park_rent: number;
+  /** What schools, libraries and clinics within a walk add, likewise. */
+  service_rent: number;
+  /** What the city keeps on the lot, if anything. */
+  public: "park" | "school" | "library" | "clinic" | null;
   proposal: LotProposal | null;
   standing: (LotBuilding & { built_day: number }) | null;
 };
