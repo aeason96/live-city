@@ -325,6 +325,11 @@ impl Land {
     /// front (to 0.25 m) and is deep enough for it; a building whose lot
     /// was cut up by the new streets is gone. Returns how many buildings
     /// were demolished.
+    ///
+    /// Public land is the city's, so a new street only takes the strip it
+    /// runs on: a park or public building whose lot was cut moves onto the
+    /// new lots standing on its old ground (a park onto all of them, a
+    /// public building onto the largest), sized to them.
     pub fn relayout(&mut self, lots: &[Lot]) -> usize {
         // Lots keyed by their front edge, rounded to a 0.25 m grid.
         let key = |front: &[[f32; 2]; 2]| {
@@ -342,17 +347,75 @@ impl Land {
         }
         let mut land = Land::from_lots(lots);
         let mut demolished = 0;
+        let mut moved = Vec::new();
         for b in &self.buildings {
             let old = &self.parcels[b.parcel as usize];
             let depth = self.built_depth(b);
-            match new_by_key.get(&key(&old.front)) {
-                Some(&i) if land.occupant[i].is_none() && depth <= lots[i].depth_m + 0.25 => {
+            match (b.public, new_by_key.get(&key(&old.front))) {
+                (Some(kind), Some(&i)) if land.occupant[i].is_none() => {
+                    // The same front: the city keeps it, however much of
+                    // the depth is left.
+                    let same = (lots[i].depth_m - old.depth_m).abs() <= 0.25;
+                    if !same && kind == Public::Park {
+                        // The rest of its ground may now face the new
+                        // street: that stays park too.
+                        moved.push((*old, kind, b.built_day, true));
+                    }
+                    land.build(if same {
+                        Building {
+                            parcel: i as ParcelId,
+                            ..*b
+                        }
+                    } else {
+                        Building::public(kind, i as ParcelId, lots[i].area_m2(), b.built_day)
+                    });
+                }
+                (None, Some(&i))
+                    if land.occupant[i].is_none() && depth <= lots[i].depth_m + 0.25 =>
+                {
                     land.build(Building {
                         parcel: i as ParcelId,
                         ..*b
                     });
                 }
-                _ => demolished += 1,
+                (Some(kind), _) => moved.push((*old, kind, b.built_day, false)),
+                (None, _) => demolished += 1,
+            }
+        }
+        // Public land whose lot was cut: onto the new lots on its ground,
+        // after every building that kept its lot.
+        for (old, kind, day, kept) in moved {
+            let on_old = (0..lots.len()).filter(|&i| {
+                let [a, b, c, d] = lots[i].corners();
+                let mid = [
+                    (a[0] + b[0] + c[0] + d[0]) / 4.0,
+                    (a[1] + b[1] + c[1] + d[1]) / 4.0,
+                ];
+                land.occupant[i].is_none() && old.contains(mid[0], mid[1])
+            });
+            let targets: Vec<usize> = if kind == Public::Park {
+                on_old.collect()
+            } else {
+                on_old
+                    .max_by(|&i, &j| {
+                        lots[i]
+                            .area_m2()
+                            .total_cmp(&lots[j].area_m2())
+                            .then(j.cmp(&i))
+                    })
+                    .into_iter()
+                    .collect()
+            };
+            if targets.is_empty() && !kept {
+                demolished += 1;
+            }
+            for i in targets {
+                land.build(Building::public(
+                    kind,
+                    i as ParcelId,
+                    lots[i].area_m2(),
+                    day,
+                ));
             }
         }
         *self = land;
@@ -663,5 +726,68 @@ mod tests {
         assert_eq!(land.public_use(1), Some(Public::Park));
         assert_eq!(land.clear(1).map(|b| b.is_park()), Some(true));
         assert_eq!(land.clear(1), None);
+    }
+
+    #[test]
+    fn public_land_survives_a_street_cut_through_it() {
+        let lot = |x: f32, depth: f32| Lot {
+            node: 0,
+            street: [0, 1],
+            front: [[x, 0.0], [x + 14.0, 0.0]],
+            depth_m: depth,
+        };
+        let mut land = Land::from_lots(&[lot(0.0, 28.0), lot(14.0, 28.0), lot(28.0, 28.0)]);
+        land.build(Building::park(1, land.parcels[1].area_m2, 3));
+        land.build(Building::public(
+            Public::Library,
+            2,
+            land.parcels[2].area_m2,
+            4,
+        ));
+        // A street along the back cuts every lot to 16 m deep: same fronts,
+        // so each keeps its use, sized to what is left.
+        let cut = [lot(0.0, 16.0), lot(14.0, 16.0), lot(28.0, 16.0)];
+        assert_eq!(land.relayout(&cut), 0);
+        assert_eq!(land.public_use(1), Some(Public::Park));
+        assert_eq!(
+            land.buildings[land.occupant[1].unwrap() as usize].footprint_m2,
+            14.0 * 16.0
+        );
+        assert_eq!(land.public_use(2), Some(Public::Library));
+        // The street is re-cut into lots of other widths: the park goes
+        // onto both new lots standing on its ground, the library onto the
+        // bigger of its two, and nothing is demolished.
+        let shifted = [
+            lot(0.0, 16.0),
+            Lot {
+                front: [[14.0, 0.0], [21.0, 0.0]],
+                ..lot(0.0, 16.0)
+            },
+            Lot {
+                front: [[21.0, 0.0], [28.0, 0.0]],
+                ..lot(0.0, 16.0)
+            },
+            Lot {
+                front: [[28.0, 0.0], [32.0, 0.0]],
+                ..lot(0.0, 16.0)
+            },
+            Lot {
+                front: [[32.0, 0.0], [42.0, 0.0]],
+                ..lot(0.0, 16.0)
+            },
+        ];
+        assert_eq!(land.relayout(&shifted), 0);
+        let uses: Vec<_> = (0..5).map(|p| land.public_use(p)).collect();
+        assert_eq!(
+            uses,
+            vec![
+                None,
+                Some(Public::Park),
+                Some(Public::Park),
+                None,
+                Some(Public::Library)
+            ]
+        );
+        assert_eq!(land.park_m2_by_node(1)[0], 14.0 * 16.0);
     }
 }
