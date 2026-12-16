@@ -9,7 +9,7 @@ function post(msg: FromWorker, transfer: Transferable[] = []) {
   (self as unknown as Worker).postMessage(msg, transfer);
 }
 
-function sendNetwork(edit: boolean) {
+function sendNetwork(edit: boolean, ok = true) {
   if (!sim) return;
   const positions = sim.node_positions();
   const streets = sim.streets();
@@ -33,6 +33,7 @@ function sendNetwork(edit: boolean) {
       editable: sim.editable(),
       worldSize: sim.world_size(),
       edit,
+      ok,
     },
     transfer,
   );
@@ -77,26 +78,20 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         sendState(start);
         break;
       case "drawShape":
-        sim?.draw_shape(m.shape, new Float32Array(m.points), m.kind);
-        sendNetwork(true);
+        sendNetwork(true, sim?.draw_shape(m.shape, new Float32Array(m.points), m.kind) ?? false);
         break;
       case "street":
-        sim?.set_street(m.a, m.b, m.kind);
-        sendNetwork(true);
+        sendNetwork(true, sim?.set_street(m.a, m.b, m.kind) ?? false);
         break;
       case "undo":
-        sim?.undo();
-        sendNetwork(true);
+        sendNetwork(true, sim?.undo() ?? false);
         break;
       case "addLine":
-        if (!sim?.add_line(m.vehicle, new Uint32Array(m.stops), m.headway)) {
-          throw new Error("a line needs at least two different stops");
-        }
-        sendNetwork(true);
+        // False when the line has fewer than two different stops.
+        sendNetwork(true, sim?.add_line(m.vehicle, new Uint32Array(m.stops), m.headway) ?? false);
         break;
       case "removeLine":
-        sim?.remove_line(m.index);
-        sendNetwork(true);
+        sendNetwork(true, sim?.remove_line(m.index) ?? false);
         break;
       case "grow":
         for (let d = 0; d < m.days; d++) sim?.grow_day();
