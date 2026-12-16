@@ -112,6 +112,16 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   walking past its door (`Market::rent_per_passer_doubling`), so the
   streets and alleys people actually walk fill with shops, bars and
   eateries.
+- **Parks.** The player turns lots into parks with the Park tool (click a
+  lot, or drag across several; click a park to give it back). A park is
+  land the city keeps (`lc_land::Public::Park`): developers never buy or
+  replace it, and whatever stood there comes down. Homes within a short
+  walk earn more rent (`develop::PARK_RENT` per m² for a park scoring 1 in
+  `Location::walk_parks`: a half-hectare park by the door, counting 37%
+  at 6 generalised minutes' walk and nothing past 20), parks draw leisure
+  trips (`PARK_VISITS_PER_M2`), and the city pays upkeep per m²
+  (`Costs::park_m2_year`). Scenario `parks_lift_nearby_rents`. Later:
+  freely drawn wooded parks of any shape with the same effects.
 - **Developer agents** pick the best-return project per parcel (e.g. shop with
   flats above, office tower, workshop) given land value, demand per use,
   construction cost and policy limits. Mixed use is a normal outcome.

@@ -4,6 +4,7 @@ import * as THREE from "three";
 import { MapControls } from "three/examples/jsm/controls/MapControls.js";
 import { BUILD_H, BUILT_DAY, START_H, STRIDE as BUILDING_STRIDE, Site, buildBuildings } from "./buildings";
 import { liftGeometry } from "./mesh";
+import { buildParks } from "./parks";
 import type { Line, Station } from "./protocol";
 import type { Box } from "./terrain";
 import { Roads, junctions, pairKey, recordsByPair } from "./roads";
@@ -105,6 +106,7 @@ export class CityScene {
   private drawnStreets = new Map<number, { sig: string; box: Box }>();
   private streetRecords?: Uint32Array;
   private buildings?: THREE.Group;
+  private parks?: THREE.Group;
   /** Buildings going up today, with when work starts and ends (s). */
   private sites: { site: Site; start: number; end: number }[] = [];
   private sun: THREE.DirectionalLight;
@@ -121,7 +123,8 @@ export class CityScene {
   private signalHeads = new SignalHeads();
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    // A stencil, so that see-through previews are not shaded twice where they overlap.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true });
     // Phones report up to 3 device pixels per CSS pixel; past 2 the extra
     // detail is hard to see but the pixels to shade more than double.
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
@@ -307,6 +310,44 @@ export class CityScene {
     this.invalidate();
   }
 
+  /** Where the camera is, for a bug report (see report.ts). */
+  cameraState() {
+    const p = this.camera.position;
+    const t = this.controls.target;
+    return {
+      position: [p.x, p.y, p.z] as [number, number, number],
+      target: [t.x, t.y, t.z] as [number, number, number],
+      fov: this.camera.fov,
+      lookingAt: [t.x + this.centre.x, this.centre.y - t.z] as [number, number],
+      distance: p.distanceTo(t),
+    };
+  }
+
+  /** Puts the camera back where a bug report says it was. */
+  setCamera(position: [number, number, number], target: [number, number, number]) {
+    this.controls.target.set(...target);
+    this.camera.position.set(...position);
+    this.controls.update();
+    this.fleet.setViewDistance(this.camera.position.distanceTo(this.controls.target));
+    this.invalidate();
+  }
+
+  /**
+   * The map as it looks now (without the HUD), as a JPEG data URL no wider
+   * than `maxWidth` pixels. Drawn afresh here: the canvas keeps no copy of
+   * its last frame.
+   */
+  snapshot(maxWidth = 1600): string {
+    this.renderer.render(this.scene, this.camera);
+    const src = this.renderer.domElement;
+    const k = Math.min(1, maxWidth / Math.max(1, src.width));
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(src.width * k));
+    out.height = Math.max(1, Math.round(src.height * k));
+    out.getContext("2d")!.drawImage(src, 0, 0, out.width, out.height);
+    return out.toDataURL("image/jpeg", 0.85);
+  }
+
   /** Shows or hides the faint 100 m ground grid, a guide while drawing roads. */
   showGrid(on: boolean) {
     this.invalidate();
@@ -485,34 +526,61 @@ export class CityScene {
     return (2 * d * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, window.innerHeight);
   }
 
-  /** Shows a drawing in progress as layers drawn in order, over everything else. */
+  /**
+   * Shows a drawing in progress as layers drawn in order, over everything
+   * else. Everything lies flat on the street surface (or the ground), so
+   * that a ring marks the very spot under it from any angle: drawn over
+   * everything, a marker raised even a few metres looks set off from its
+   * point once the camera tilts.
+   */
   setPreviewLayers(layers: PreviewLayer[]) {
     this.invalidate();
     clearGroup(this.preview);
+    // Dots and rings keep the size on screen they would have at the
+    // centre of the view, also nearer the horizon.
+    const eye = this.camera.position;
+    const centre = Math.max(1, eye.distanceTo(this.controls.target));
+    const at = new THREE.Vector3();
+    const place = (m: THREE.Mesh, x: number, y: number) => {
+      const [sx, sz] = toScene(x, y, this.centre);
+      m.position.set(sx, PREVIEW_LIFT_M + this.streetHeight(x, y), sz);
+      m.scale.setScalar(Math.max(0.25, Math.min(4, eye.distanceTo(at.copy(m.position)) / centre)));
+    };
     let order = 10;
     for (const l of layers) {
-      const mat = new THREE.MeshBasicMaterial({ color: l.color, transparent: true, opacity: l.opacity ?? 0.75, depthTest: false });
+      // Each layer marks the stencil with its own number and draws only
+      // where it has not drawn yet, so where its pieces overlap (at a
+      // joint, or two streets at a junction) it is not shaded twice.
+      const mat = new THREE.MeshBasicMaterial({
+        color: l.color,
+        transparent: true,
+        opacity: l.opacity ?? 0.75,
+        depthTest: false,
+        side: THREE.DoubleSide,
+        stencilWrite: true,
+        stencilRef: 1 + (order % 255),
+        stencilFunc: THREE.NotEqualStencilFunc,
+        stencilZPass: THREE.ReplaceStencilOp,
+      });
       const add = (m: THREE.Mesh) => {
         m.renderOrder = order;
         this.preview.add(m);
       };
-      if (l.line && l.line.length >= 2) {
-        const pts = l.line;
+      for (const pts of [l.line ?? [], ...(l.paths ?? [])]) {
+        if (pts.length < 2) continue;
         const geo = ribbons(pts.length - 1, (i) => {
           const [ax, az] = toScene(pts[i][0], pts[i][1], this.centre);
           const [bx, bz] = toScene(pts[i + 1][0], pts[i + 1][1], this.centre);
-          return { ax, az, bx, bz, width: l.width ?? 4, y: 1.5 };
+          return { ax, az, bx, bz, width: l.width ?? 4, y: PREVIEW_LIFT_M };
         }, this.drapeStep);
         liftGeometry(geo, this.sceneLift);
         add(new THREE.Mesh(geo, mat));
       }
       if (l.dots?.length) {
-        const r = l.dot ?? 8;
-        const geo = new THREE.CylinderGeometry(r, r, 3, 24);
+        const geo = new THREE.CircleGeometry(l.dot ?? 8, 24).rotateX(-Math.PI / 2);
         for (const [x, y] of l.dots) {
           const dot = new THREE.Mesh(geo, mat);
-          const [sx, sz] = toScene(x, y, this.centre);
-          dot.position.set(sx, 2 + this.streetHeight(x, y), sz);
+          place(dot, x, y);
           add(dot);
         }
       }
@@ -521,8 +589,7 @@ export class CityScene {
         const geo = new THREE.RingGeometry(r * 0.62, r, 40).rotateX(-Math.PI / 2);
         for (const [x, y] of l.rings) {
           const ring = new THREE.Mesh(geo, mat);
-          const [sx, sz] = toScene(x, y, this.centre);
-          ring.position.set(sx, 3 + this.streetHeight(x, y), sz);
+          place(ring, x, y);
           add(ring);
         }
       }
@@ -694,6 +761,22 @@ export class CityScene {
    * it until the hour it is done, which may be tomorrow. Without `today`,
    * all are finished.
    */
+  /** The city's parks: 8 floats per park, its lot's corners (see `Sim.parks`). */
+  setParks(records: Float32Array) {
+    this.invalidate();
+    if (this.parks) {
+      this.scene.remove(this.parks);
+      this.parks.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          (o.material as THREE.Material).dispose();
+        }
+      });
+    }
+    this.parks = buildParks(records, (x, y) => toScene(x, y, this.centre), (x, y) => this.groundHeight(x, y));
+    this.scene.add(this.parks);
+  }
+
   setBuildings(records: Float32Array, today = -1) {
     this.invalidate();
     if (this.buildings) {
@@ -794,8 +877,13 @@ const LINE_PALETTE: Record<string, number[]> = {
 
 /** A colour per line: by vehicle, varied by the number in its name. */
 /** One layer of a drawing preview: a ribbon, solid dots and flat rings, all in one colour. */
+/** How high previews sit, m: on the street surface, level with its markings. */
+const PREVIEW_LIFT_M = SURFACE_Y.mark;
+
 export interface PreviewLayer {
   line?: [number, number][];
+  /** More lines drawn as one with `line`: where they overlap they are shaded once. */
+  paths?: [number, number][][];
   /** Ribbon width, metres. */
   width?: number;
   dots?: [number, number][];

@@ -115,6 +115,7 @@ pub fn all() -> Vec<Scenario> {
         layout_files_build_towns(),
         developers_respond_gradually(),
         growth_follows_the_streets(),
+        parks_lift_nearby_rents(),
     ]
 }
 
@@ -3620,6 +3621,157 @@ fn growth_follows_the_streets() -> Scenario {
         },
     }
 }
+
+fn parks_lift_nearby_rents() -> Scenario {
+    Scenario {
+        name: "parks_lift_nearby_rents",
+        description: "In demo towns (three seeds) grown for 3 days, the player turns the 8 lots nearest the middle of town into a park. Homes within 150 m of it are worth at least 10% more rent from their location (a park by the door is worth paying for), while homes over 1 km away change by under 2%. The next day at least 20 more people than before go out to the park's streets in their free time, and the city pays its upkeep.",
+        seed: 7,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            // Averaged over three towns: how much a park lifts rents
+            // depends on which lots happen to be in the middle of town.
+            const TOWNS: u64 = 3;
+            let towns: Vec<Metrics> = (0..TOWNS).map(|k| park_town(city.seed + k)).collect();
+            let mut m = Metrics::default();
+            for key in PARK_TOWN_KEYS {
+                let mean = towns.iter().map(|t| t.get(key).unwrap()).sum::<f64>() / TOWNS as f64;
+                m.set(key, mean);
+            }
+            // Every town must keep its park.
+            m.set("parks_kept", towns.iter().map(|t| t.get("parks_kept").unwrap()).fold(f64::MAX, f64::min));
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("near_lots") < 10.0 || g("far_lots") < 10.0 {
+                return Err(format!("too few lots to compare: {} near, {} far", g("near_lots"), g("far_lots")));
+            }
+            let near = g("near_rent_after") / g("near_rent_before") - 1.0;
+            let far = g("far_rent_after") / g("far_rent_before") - 1.0;
+            if near < 0.10 {
+                return Err(format!("homes by the park gained only {:.1}% rent", 100.0 * near));
+            }
+            if far.abs() > 0.02 {
+                return Err(format!("homes far from the park changed {:.1}%", 100.0 * far));
+            }
+            let (was, now) = (g("leisure_trips_there_before"), g("leisure_trips_there_after"));
+            if now < was + 20.0 {
+                return Err(format!("only {now} went out to the park's streets, against {was} before it"));
+            }
+            if g("parks_kept") < 8.0 {
+                return Err(format!("developers took park land: {} of 8 left", g("parks_kept")));
+            }
+            if g("park_upkeep_per_day") <= 0.0 {
+                return Err("the park costs nothing".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+/// One town of [`parks_lift_nearby_rents`], from demo seed `seed`.
+fn park_town(seed: u64) -> Metrics {
+    let mut c = crate::demo::demo_town(seed, crate::Landform::Flat, 6_000.0, 1_000.0);
+    for _ in 0..3 {
+        c.live_day(0.1);
+    }
+    let mut m = Metrics::default();
+    // The middle of town: the mean position of its buildings.
+    let mid = |c: &City, p: usize| {
+        let [[x0, y0], [x1, y1]] = c.land.parcels[p].front;
+        [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
+    };
+    let n = c.land.buildings.len().max(1) as f32;
+    let centre = c.land.buildings.iter().fold([0.0f32; 2], |a, b| {
+        let p = mid(&c, b.parcel as usize);
+        [a[0] + p[0] / n, a[1] + p[1] / n]
+    });
+    let dist = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let mut lots: Vec<usize> = (0..c.land.parcels.len()).collect();
+    lots.sort_by(|&a, &b| dist(mid(&c, a), centre).total_cmp(&dist(mid(&c, b), centre)));
+    let park: Vec<usize> = lots[..8].to_vec();
+    let park_at: Vec<[f32; 2]> = park.iter().map(|&p| mid(&c, p)).collect();
+    let from_park = |at: [f32; 2]| {
+        park_at
+            .iter()
+            .map(|&q| dist(at, q))
+            .fold(f32::MAX, f32::min)
+    };
+    let homes = |c: &City, near: bool| -> Vec<usize> {
+        (0..c.land.parcels.len())
+            .filter(|p| !park.contains(p))
+            .filter(|&p| {
+                let d = from_park(mid(c, p));
+                if near {
+                    d < 150.0
+                } else {
+                    d > 1_000.0
+                }
+            })
+            .collect()
+    };
+    let (near, far) = (homes(&c, true), homes(&c, false));
+    let housing_rent = |c: &City, loc: &Location, lots: &[usize]| {
+        let sum: f32 = lots
+            .iter()
+            .map(|&p| {
+                lc_land::develop::location_rent(loc, c.land.parcels[p].node as usize)
+                    [Use::Housing.index()]
+            })
+            .sum();
+        (sum / lots.len().max(1) as f32) as f64
+    };
+    let before = c.location();
+    m.set("near_lots", near.len() as f64);
+    m.set("far_lots", far.len() as f64);
+    m.set("near_rent_before", housing_rent(&c, &before, &near));
+    m.set("far_rent_before", housing_rent(&c, &before, &far));
+    let spending_before = c.budget().spending();
+    let park_nodes: Vec<u32> = park.iter().map(|&p| c.land.parcels[p].node).collect();
+    let leisure_to = |c: &City| {
+        c.trips
+            .iter()
+            .filter(|t| t.purpose == ActivityKind::Leisure && park_nodes.contains(&t.to))
+            .count() as f64
+    };
+    m.set("leisure_trips_there_before", leisure_to(&c));
+    for &p in &park {
+        c.set_park(p, true);
+    }
+    let after = c.location();
+    m.set(
+        "park_m2",
+        park.iter().map(|&p| c.land.parcels[p].area_m2 as f64).sum(),
+    );
+    m.set("near_rent_after", housing_rent(&c, &after, &near));
+    m.set("far_rent_after", housing_rent(&c, &after, &far));
+    m.set(
+        "park_upkeep_per_day",
+        c.budget().spending() - spending_before,
+    );
+    c.live_day(0.1);
+    m.set("leisure_trips_there_after", leisure_to(&c));
+    m.set(
+        "parks_kept",
+        c.land.buildings.iter().filter(|b| b.is_park()).count() as f64,
+    );
+    m
+}
+
+const PARK_TOWN_KEYS: [&str; 10] = [
+    "near_lots",
+    "far_lots",
+    "near_rent_before",
+    "far_rent_before",
+    "leisure_trips_there_before",
+    "park_m2",
+    "near_rent_after",
+    "far_rent_after",
+    "park_upkeep_per_day",
+    "leisure_trips_there_after",
+];
 
 #[cfg(test)]
 mod tests {

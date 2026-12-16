@@ -49,7 +49,12 @@ pub fn demo(seed: u64, landform: usize, days: u32) -> City {
         .get(landform)
         .copied()
         .unwrap_or(Landform::Flat);
-    let mut city = lc_sim::demo::demo_town(seed, form, 6_000.0, 1_000.0);
+    let mut city = lc_sim::demo::demo_town(
+        seed,
+        form,
+        lc_sim::layout::MAP_SIDE_M,
+        lc_sim::layout::MAP_MARGIN_M,
+    );
     city.record_drives = true;
     for _ in 0..days {
         city.grow_day(0.1);

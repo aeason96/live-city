@@ -16,7 +16,7 @@ import { lineColor } from "./scene";
 import type { DrawnLine, Station, ToWorker } from "./protocol";
 import { bend, circle, dist, freeform, length, project, type Point } from "./curves";
 
-type Tool = "look" | "inspect" | "road" | "bulldoze" | "line" | "signal";
+type Tool = "look" | "inspect" | "road" | "bulldoze" | "line" | "signal" | "park";
 /** How a road is drawn: matches the simulation's SHAPE_* constants by index. */
 const SHAPES = ["straight", "curve", "freeform", "circle"] as const;
 type RoadShape = (typeof SHAPES)[number];
@@ -27,6 +27,8 @@ interface Snap {
   how: SnapKind;
   /** For an angle guide: the guide's start and direction. */
   guide?: [Point, Point];
+  /** For a street: the street joined, as its end nodes and kind. */
+  street?: [number, number, number];
 }
 
 /** Matches the simulation's snapping distance (streetmap::SNAP_M). */
@@ -68,6 +70,8 @@ const MAX_RADIUS = 2000;
 const MIN_ROAD = 2;
 /** A drag paints a freeform road with a point this often, metres. */
 const PAINT_STEP_M = 45;
+/** A drag with the park tool sends the lot under the cursor this often, metres: about a third of a lot's width. */
+const PARK_PAINT_STEP_M = 5;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -132,6 +136,12 @@ export class Editor {
   private dragStarted = false;
   /** Corners of the lot the inspector is showing, metres; empty for none. */
   private lot: Point[] = [];
+  /** The city's parks: 8 floats per park, its lot's corners (see `Sim.parks`). */
+  private parks: Float32Array<ArrayBufferLike> = new Float32Array();
+  /** While painting parks with a drag: whether lots become parks (or stop being parks), and where a lot was last sent. */
+  private paint?: { on: boolean; last: Point };
+  /** A park click is waiting for its answer, to say if there was no lot. */
+  private parkClick = false;
 
   constructor(
     private view: CityScene,
@@ -236,6 +246,10 @@ export class Editor {
       if (down && settled && this.downGround && !this.dragging && this.drawsByDrag() && Math.hypot(e.clientX - this.downAt![0], e.clientY - this.downAt![1]) > slop(e)) {
         this.startDrag();
       }
+      if (this.dragging && this.paint && this.cursor && dist(this.paint.last, this.cursor) >= PARK_PAINT_STEP_M) {
+        this.paint.last = this.cursor;
+        this.parkAt(this.cursor, this.paint.on);
+      }
       if (this.dragging && this.tool === "road" && this.editable && this.shape === "freeform" && this.pts.length && this.cursor) {
         const last = this.pts[this.pts.length - 1];
         if (!last || dist(last, this.cursor) >= PAINT_STEP_M) this.pts.push(this.cursor);
@@ -243,7 +257,7 @@ export class Editor {
       this.showPreview();
     });
     window.addEventListener("keydown", (e) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         this.undo();
@@ -263,6 +277,17 @@ export class Editor {
         if (i >= 0) this.chooseShape(SHAPES[i]);
       }
     });
+  }
+
+  /** The chosen tool, for a bug report (see report.ts). */
+  toolState() {
+    return {
+      tool: this.tool,
+      kind: this.tool === "road" ? this.kind : undefined,
+      shape: this.tool === "road" ? this.shape : undefined,
+      vehicle: this.tool === "line" ? this.vehicle : undefined,
+      placed: this.tool === "line" ? this.stops.length : this.pts.length,
+    };
   }
 
   /** A new city: back to looking around. */
@@ -400,6 +425,9 @@ export class Editor {
         case "bulldoze":
           h.textContent = "Click a street to remove it.";
           break;
+        case "park":
+          h.textContent = `${touch ? "Tap" : "Click"} a lot to make it a park, or drag across several. Homes a short walk away are worth more and people come to spend their free time, but nobody can build there and the city pays the upkeep. ${touch ? "Tap" : "Click"} a park to give it back to developers.`;
+          break;
         case "signal":
           h.textContent = `${touch ? "Tap" : "Click"} a junction to switch its traffic lights on or off. ${this.lit.size} junctions have lights; by default every junction on an avenue does.`;
           break;
@@ -487,7 +515,7 @@ export class Editor {
     const n = this.nearestNode(p, SNAP_M);
     if (n >= 0) return { p: this.node(n), how: "node" };
     const onStreet = this.nearestOnStreet(p, SNAP_M);
-    if (onStreet) return { p: onStreet, how: "street" };
+    if (onStreet) return { p: onStreet[0], how: "street", street: onStreet[1] };
     const grid = this.grid();
     if (from && ($("angles") as HTMLInputElement).checked && dist(p, from) > 1) {
       const base = this.baseAngle(from);
@@ -520,15 +548,28 @@ export class Editor {
     return 0;
   }
 
-  private nearestOnStreet(p: Point, radius: number): Point | undefined {
-    let best: Point | undefined;
+  /** The streets (end nodes and kind) that meet at node `n`. */
+  private streetsAt(n: number): [number, number, number][] {
+    const out: [number, number, number][] = [];
+    if (n < 0) return out;
+    for (let i = 0; i < this.streets.length; i += 4) {
+      const [a, b, kind] = [this.streets[i], this.streets[i + 1], this.streets[i + 2]];
+      if (kind !== 4 && (a === n || b === n)) out.push([a, b, kind]);
+    }
+    return out;
+  }
+
+  /** The nearest point on a street within `radius`, and that street's end nodes and kind. */
+  private nearestOnStreet(p: Point, radius: number): [Point, [number, number, number]] | undefined {
+    let best: [Point, [number, number, number]] | undefined;
     let bestD = radius;
     for (let i = 0; i < this.streets.length; i += 4) {
-      if (this.streets[i + 2] === 4) continue;
-      const [q, d] = project(p, this.node(this.streets[i]), this.node(this.streets[i + 1]));
+      const [a, b, kind] = [this.streets[i], this.streets[i + 1], this.streets[i + 2]];
+      if (kind === 4) continue;
+      const [q, d] = project(p, this.node(a), this.node(b));
       if (d <= bestD) {
         bestD = d;
-        best = q;
+        best = [q, [a, b, kind]];
       }
     }
     return best;
@@ -611,13 +652,52 @@ export class Editor {
     this.showPreview();
   }
 
-  /** Whether a drag draws with the current tool: every road shape but straight, which is click to click. */
+  /** Whether a drag draws with the current tool: every road shape but straight, which is click to click, and parks. */
   private drawsByDrag(): boolean {
-    return this.tool === "road" && this.editable && this.shape !== "straight";
+    return (this.tool === "road" && this.editable && this.shape !== "straight") || this.tool === "park";
+  }
+
+  /** The city's parks changed: 8 floats per park, as in `Sim.parks`. */
+  setParks(parks: Float32Array<ArrayBufferLike>, ok = true) {
+    this.parks = parks;
+    if (!ok && this.parkClick) this.flash("No lot there: parks go on the lots along streets.", true);
+    this.parkClick = false;
+  }
+
+  /** Whether `p` lies in one of the city's parks. */
+  private inPark([x, y]: Point): boolean {
+    const r = this.parks;
+    for (let i = 0; i + 8 <= r.length; i += 8) {
+      let inside = true;
+      let sign = 0;
+      for (let k = 0; k < 4 && inside; k++) {
+        const [ax, ay, bx, by] = [r[i + 2 * k], r[i + 2 * k + 1], r[i + ((2 * k + 2) % 8)], r[i + ((2 * k + 3) % 8)]];
+        const c = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+        if (c !== 0) {
+          if (sign && Math.sign(c) !== sign) inside = false;
+          sign = Math.sign(c);
+        }
+      }
+      if (inside) return true;
+    }
+    return false;
+  }
+
+  /** Sends a park edit for the lot at `p`. */
+  private parkAt(p: Point, on: boolean) {
+    this.send({ type: "park", x: p[0], y: p[1], on });
   }
 
   private startDrag() {
     this.dragging = true;
+    if (this.tool === "park" && this.downGround) {
+      // A drag paints parks, or clears them if it starts in one.
+      const on = !this.inPark(this.downGround);
+      this.paint = { on, last: this.downGround };
+      this.parkAt(this.downGround, on);
+      this.flash(on ? "Laying out parks: drag across the lots…" : "Clearing parks…", false);
+      return;
+    }
     this.dragBase = this.pts.length;
     if (this.tool !== "road" || !this.editable || this.pts.length) return;
     // A drag on empty ground starts a road at the press point.
@@ -631,6 +711,11 @@ export class Editor {
   private endDrag(commit: boolean) {
     const was = this.dragging;
     this.dragging = false;
+    if (this.paint) {
+      if (commit && this.cursor) this.parkAt(this.cursor, this.paint.on);
+      this.paint = undefined;
+      return;
+    }
     if (!was || this.tool !== "road" || !this.editable) return;
     if (!commit) {
       // Dropped (a second finger landed): take back what the drag placed.
@@ -710,6 +795,13 @@ export class Editor {
       case "inspect":
         this.ask({ type: "inspectLot", x: p[0], y: p[1] });
         break;
+      case "park": {
+        const on = !this.inPark(p);
+        this.parkAt(p, on);
+        this.parkClick = true;
+        this.flash(on ? "Laying out a park…" : "Giving this lot back to developers…", false);
+        break;
+      }
       case "road": {
         if (!this.editable) {
           const street = this.view.pickStreet(x, y);
@@ -897,8 +989,17 @@ export class Editor {
         layers.push({ dots: this.pts, dot: 6 * px, color: 0xffffff, opacity: 0.95 });
       }
       if (snap) {
-        const ring = why ? BAD_COLOR : snap.how === "node" || snap.how === "street" ? JOIN_COLOR : snap.how === "guide" ? GUIDE_COLOR : FREE_COLOR;
-        layers.push({ rings: [snap.p], ring: 11 * px, color: ring, opacity: 0.95 });
+        const joins = snap.how === "node" || snap.how === "street";
+        const ring = why ? BAD_COLOR : joins ? JOIN_COLOR : snap.how === "guide" ? GUIDE_COLOR : FREE_COLOR;
+        // Joining: light up the streets it joins, so it is plain which.
+        if (joins && !why) {
+          const streets = snap.street ? [snap.street] : this.streetsAt(this.nearestNode(snap.p, 0.5));
+          const width = Math.max(...streets.map(([, , kind]) => ROAD_WIDTH[kind] || 4)) + 2;
+          layers.push({ paths: streets.map(([a, b]) => [this.node(a), this.node(b)]), width, color: JOIN_COLOR, opacity: 0.45 });
+        }
+        // A ring round the spot and a dot on it: where the road will start or end.
+        layers.push({ rings: [snap.p], ring: (joins ? 14 : 11) * px, color: ring, opacity: 0.95 });
+        layers.push({ dots: [snap.p], dot: 3 * px, color: joins && !why ? 0xffffff : ring, opacity: 0.95 });
       }
     } else if ((this.tool === "road" || this.tool === "bulldoze") && this.screen) {
       // Rebuild or remove: light up the street under the cursor.

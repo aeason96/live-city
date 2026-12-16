@@ -56,7 +56,7 @@ impl Showcase {
             crate::layout::MAP_SIZE_M,
             crate::layout::MAP_CELL_M,
         );
-        let mut city = town_styled(self.seed, terrain, 6_000.0, &self.style);
+        let mut city = town_styled(self.seed, terrain, crate::layout::MAP_SIDE_M, &self.style);
         city.base_jobs = self.base_jobs;
         city.policies.max_floors = self.max_floors;
         if let Some(far) = self.max_far {

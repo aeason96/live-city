@@ -332,8 +332,12 @@ body.open-hud #hud, body.open-side #side { opacity: 1; visibility: visible; tran
 }
 /* Phones held upright: the clock takes the middle; speed stays reachable. */
 @media (max-width: 420px) {
+  #topbar { gap: 6px; }
   #mini .day { font-size: 10px; }
   #mini .time { font-size: 15px; }
+  /* Room for the four buttons round the clock on the narrowest phones. */
+  #mini { padding: 0 4px 0 4px; }
+  .speeds button { min-width: 28px; padding: 0 3px; }
 }
 /* Landscape phones: a slimmer dock leaves room for the map. */
 @media (max-height: 520px) and (orientation: landscape) {
@@ -448,6 +452,49 @@ body.loading-open #topbar, body.loading-open #tools, body.loading-open .panel, b
   .start-foot { margin-top: 10px; }
 }
 
+/* ---------- Report an issue ---------- */
+.overlay#report { z-index: 25; }
+body.report-open #tools, body.report-open .panel, body.report-open #status { visibility: hidden !important; }
+.report-card {
+  box-sizing: border-box; width: min(460px, 100%); padding: 20px 22px 16px; border-radius: 18px;
+  background: var(--glass-strong); border: 1px solid var(--edge-strong); box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
+  animation: card-in 320ms var(--ease);
+}
+.report-card h2 { margin: 4px 0 12px; font-size: 22px; line-height: 1.15; }
+#report-shot { display: block; width: 100%; max-height: 34vh; object-fit: cover; border-radius: 10px; background: rgba(20, 20, 20, 0.08); }
+#report-shot:not([src]) { aspect-ratio: 16 / 9; }
+.report-label { display: block; margin: 12px 0 5px; font-weight: 700; font-size: 13px; }
+.report-label span { color: var(--muted); font-weight: 500; }
+#report-note {
+  box-sizing: border-box; width: 100%; padding: 8px 10px; resize: vertical; min-height: 64px;
+  border-radius: var(--radius-sm); border: 2px solid var(--edge-strong); background: #fff; color: var(--text);
+  font: 500 15px/1.35 "Archivo", sans-serif; /* 15 px or more: phones do not zoom in on it */
+}
+.report-card .note { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+.report-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.report-buttons button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 42px; padding: 0 14px; flex: 1 1 auto;
+  border: 2px solid #161616; border-radius: var(--radius-sm); background: #fff; cursor: pointer; font-weight: 700; font-size: 14px;
+}
+.report-buttons button.go { background: #1f8a4c; color: #fff; }
+.report-buttons button[hidden] { display: none; }
+.report-buttons button:disabled { opacity: 0.5; cursor: default; }
+.report-buttons button .icon { width: 18px; height: 18px; }
+#report-state { min-height: 1.3em; }
+/* Landscape phones: the buttons stay on screen with the keyboard down. */
+@media (max-height: 520px) and (orientation: landscape) {
+  .report-card { padding: 12px 18px 10px; width: min(560px, 100%); }
+  .report-card .kicker, .report-card .note:not(#report-state) { display: none; }
+  .report-card h2 { font-size: 18px; margin: 0 0 8px; }
+  #report-shot { max-height: 24vh; }
+  .report-label { margin-top: 8px; }
+  #report-note { min-height: 44px; }
+  .report-buttons { margin-top: 8px; }
+}
+@media (max-width: 760px), (max-height: 520px) {
+  #open-report .lbl { display: none; }
+}
+
 /* =====================================================================
  * Art direction, ENAMEL SIGNAGE: the city's own street furniture. Cream enamel plates
  * with heavy black rims and hard drop shadows, bold grotesk lettering,
@@ -467,8 +514,8 @@ body {
   color-scheme: light;
   font-family: "Archivo", "Helvetica Neue", sans-serif;
 }
-body :is(#topbar .pill, #topbar .bar-btn, .panel, #tools, #status, .start-card, .loading-card) { border: 3px solid #161616; }
-body :is(.panel h2, .group-label, .kicker, .start-label, #replay legend, .start-card h1, .choice-text b, .bar-btn .lbl) { font-family: "Archivo Black", sans-serif; font-weight: 400; }
+body :is(#topbar .pill, #topbar .bar-btn, .panel, #tools, #status, .start-card, .loading-card, .report-card) { border: 3px solid #161616; }
+body :is(.panel h2, .group-label, .kicker, .start-label, #replay legend, .start-card h1, .report-card h2, .choice-text b, .bar-btn .lbl) { font-family: "Archivo Black", sans-serif; font-weight: 400; }
 body .panel h2, body #replay legend { color: #161616; letter-spacing: 0.06em; font-size: 12px; }
 body #chips li { background: #161616; border: 3px solid #161616; border-radius: 8px; box-shadow: 0 5px 0 rgba(0, 0, 0, 0.35); }
 body #chips span { color: #b9b2a5; }
@@ -479,6 +526,7 @@ body .group-label { display: inline-block; align-self: flex-start; padding: 1px 
 body .group[data-group="view"] .group-label { background: #1d6fd8; }
 body .group[data-group="roads"] .group-label { background: #f2a900; color: #161616; }
 body .group[data-group="transit"] .group-label { background: #e2402d; }
+body .group[data-group="public"] .group-label { background: #3f8f3a; }
 body .group[data-group="edit"] .group-label { background: #6b655d; }
 body .group[data-group="layers"] .group-label { background: #1f8a4c; }
 body .group + .group { border-left: 2px solid rgba(20, 20, 20, 0.2); }

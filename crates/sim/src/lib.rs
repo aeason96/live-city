@@ -17,7 +17,7 @@ pub use lc_network::terrain::{Landform, Terrain};
 
 use lc_agents::{ChoiceParams, Network, Opportunities, Population, StopAccess, Trip};
 use lc_economy::{BudgetInputs, Costs, DailyBudget, Policies};
-use lc_land::{BuildRules, Land, Location, Market, RoundReport, Use};
+use lc_land::{BuildRules, Building, Land, Location, Market, RoundReport, Use};
 use lc_movement::{CarJourney, Links, Signals};
 use lc_network::ChQuery;
 use lc_network::{ContractionHierarchy, EdgeSpec, Graph, Modes, NodeId, Profile};
@@ -209,6 +209,11 @@ pub const DEVELOP_HOURS: [u64; 4] = [0, 6, 12, 18];
 /// How much a city grows in a day, relative to the pace it was first
 /// tuned at: one tuned day per development round.
 pub const GROWTH_PACE: f32 = DEVELOP_HOURS.len() as f32;
+
+/// How much a m² of park draws people out in their free time, against
+/// 0.01 per m² of cafés and bars and 0.3 per home (visiting friends): a
+/// half-hectare park draws about as many as 330 homes.
+pub const PARK_VISITS_PER_M2: f32 = 0.02;
 
 /// Days of arrivals developers build ahead for: space that newcomers at
 /// today's pace could fill in this time. More would stand empty.
@@ -503,6 +508,13 @@ impl City {
             bridge_lane_km,
             transit_vehicle_hours,
             residents: self.population.person_count() as u64,
+            park_m2: self
+                .land
+                .buildings
+                .iter()
+                .filter(|b| b.is_park())
+                .map(|b| self.land.parcels[b.parcel as usize].area_m2 as f64)
+                .sum(),
         };
         lc_economy::daily_budget(&self.policies, &self.costs, &inputs)
     }
@@ -691,8 +703,45 @@ impl City {
             margin: [0.0; 5],
             cars_per_household: self.cars_per_household(),
             passers: self.passers(),
+            walk_parks: self.walk_parks(),
         }
         .with_margin(self.land.parcels.iter().map(|p| p.node as usize))
+    }
+
+    /// Parks within a short walk of every node, scored (see
+    /// [`access::parks_on_foot`]); empty when the city has no parks.
+    pub fn walk_parks(&self) -> Vec<f32> {
+        let parks = self.land.park_m2_by_node(self.network.node_count());
+        if parks.iter().all(|&a| a <= 0.0) {
+            return Vec::new();
+        }
+        access::parks_on_foot(&self.network, &self.trip_costs(), &parks)
+            .into_iter()
+            .map(|a| access::score(a, access::REF_PARK_M2))
+            .collect()
+    }
+
+    /// Lays out lot `parcel` as a park (`on`), taking down whatever stood
+    /// on it, or gives a park back to developers as an empty lot. Returns
+    /// whether anything changed: false for an unknown lot, or one that
+    /// already is (or is not) a park.
+    pub fn set_park(&mut self, parcel: usize, on: bool) -> bool {
+        if parcel >= self.land.parcels.len() {
+            return false;
+        }
+        let is_park = self.land.public_use(parcel) == Some(lc_land::Public::Park);
+        if is_park == on {
+            return false;
+        }
+        // As when a new street runs through a building, its residents and
+        // workers stay on at the street corner until they find space.
+        self.land.clear(parcel);
+        if on {
+            let area = self.land.parcels[parcel].area_m2;
+            let day = self.day().saturating_sub(1) as u32;
+            self.land.build(Building::park(parcel as u32, area, day));
+        }
+        true
     }
 
     /// Jobs the city's economy supports: the export base plus local
@@ -890,11 +939,14 @@ impl City {
         // libraries and halls (civic), and visiting friends at home.
         let homes = self.land.units_by_node_ready(Use::Housing, n, t_ms);
         let retail = self.land.floor_by_node_ready(Use::Retail, n, t_ms);
+        // Parks: a walk, a game of football, a bench in the sun.
+        let parks = self.land.park_m2_by_node(n);
         let leisure: Vec<f32> = retail
             .iter()
             .zip(&civic)
             .zip(&homes)
-            .map(|((r, c), h)| r * 0.01 + c * 0.01 + 0.3 * h)
+            .zip(&parks)
+            .map(|(((r, c), h), p)| r * 0.01 + c * 0.01 + 0.3 * h + PARK_VISITS_PER_M2 * p)
             .collect();
         if leisure.iter().any(|&a| a > 0.0) {
             self.opportunities.leisure = to_list(leisure);
@@ -1163,7 +1215,8 @@ impl City {
         let first = DEVELOP_HOURS[round as usize] * 60;
         for (i, b) in self.land.buildings.iter_mut().enumerate() {
             // New this round: built today and not yet given a schedule.
-            let fresh = b.built_day as u64 == day
+            let fresh = b.public.is_none()
+                && b.built_day as u64 == day
                 && b.build_ms == 0
                 && !before.get(i).copied().unwrap_or(false);
             if !fresh {
@@ -1761,6 +1814,9 @@ impl City {
     /// [`City::run_traffic_day`] separately, which each count a day.
     pub fn live_day(&mut self, develop_share: f64) -> DayStats {
         self.now = (self.day() + 1) * MS_PER_DAY;
+        // Trips go to what stands this morning, edits since yesterday's
+        // growth included (a new park, a cleared lot).
+        self.refresh_opportunities();
         let stats = self.rerun_today();
         self.grow_through_today(develop_share);
         stats
