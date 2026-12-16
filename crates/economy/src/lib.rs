@@ -34,12 +34,20 @@ pub struct Policies {
 
 impl Default for Policies {
     fn default() -> Self {
+        // A middle-of-the-road town, neither a car suburb nor a city
+        // centre, so the player can push it either way: mid-rise height
+        // and bulk (6 floors, floor area ratio 4, 70% of the lot) and an
+        // ordinary fare. No parking
+        // minimums: developers still build the parking their tenants who
+        // drive demand (see `lc_land::develop::rules_at`); a minimum on
+        // top is the player's choice, and it would make narrow lots
+        // unbuildable.
         Policies {
             transit_fare: 2.0,
             parking_price: 1.0,
             fuel_tax_per_hour: 0.0,
-            max_floors: 8,
-            max_far: 6.0,
+            max_floors: 6,
+            max_far: 4.0,
             max_lot_coverage: 0.7,
             parking_per_home: 0.0,
             parking_per_100m2_commercial: 0.0,
