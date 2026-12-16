@@ -226,6 +226,9 @@ pub struct Location {
     /// other measures (see `lc_sim::access`); empty where the city has
     /// none.
     pub walk_services: Vec<f32>,
+    /// Road traffic noise at each node, dB (see `lc_sim::noise`); empty
+    /// where it has not been measured.
+    pub noise_db: Vec<f32>,
 }
 
 impl Location {
@@ -273,6 +276,22 @@ pub const PARK_RENT: f32 = 40.0;
 /// [`Location::walk_services`] add to the yearly rent of a m² of home
 /// nearby: families pay for a good school within a walk.
 pub const SERVICE_RENT: f32 = 30.0;
+
+/// Traffic noise people notice in their homes from this level up, dB: a
+/// quiet residential street stays below it.
+pub const QUIET_DB: f32 = 60.0;
+
+/// What each dB of traffic noise above [`QUIET_DB`] takes off the yearly
+/// rent of a m² of home: about 1% of a typical rent, in line with the
+/// 0.5 to 1% per dB that hedonic studies of road noise find.
+pub const NOISE_RENT_PER_DB: f32 = 0.6;
+
+/// Noise at `node` above [`QUIET_DB`], dB; 0 where unmeasured.
+pub fn noise_above(loc: &Location, node: usize) -> f32 {
+    loc.noise_db
+        .get(node)
+        .map_or(0.0, |&db| (db - QUIET_DB).max(0.0))
+}
 
 /// Rent every location earns whatever its access: what the use is worth
 /// on the least accessible land the city would still build on.
@@ -333,6 +352,11 @@ pub fn location_rent(loc: &Location, node: usize) -> [f32; 5] {
     for u in 0..5 {
         rent[u] += (p[u] - loc.margin[u]).max(0.0);
     }
+    // Traffic noise takes off homes' rent wherever they are, after the
+    // margin: the loudest corner is still worth less than a quiet one
+    // with the same access.
+    let h = Use::Housing.index();
+    rent[h] = (rent[h] - NOISE_RENT_PER_DB * noise_above(loc, node)).max(0.5 * BASE_RENT[h]);
     rent
 }
 
@@ -1144,6 +1168,7 @@ mod tests {
             passers: Vec::new(),
             walk_parks: Vec::new(),
             walk_services: Vec::new(),
+            noise_db: Vec::new(),
         }
     }
 
