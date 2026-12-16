@@ -1834,11 +1834,13 @@ impl City {
                 .iter()
                 .any(|f| station_site::quads_overlap(&lot.corners(), f))
         });
-        // Nothing is built in the water or on slopes too steep to build,
-        // as the ground is graded to the streets.
+        // Nothing is built in the water (as far as the water reaches on
+        // the terrain grid, a few metres past the shore as drawn) or on
+        // slopes too steep to build, as the ground is graded to the
+        // streets.
         let mut grades = Vec::new();
         self.graded_ground();
-        if let Some((_, t)) = &self.graded {
+        if let (Some((_, g)), Some(t)) = (&self.graded, &self.terrain) {
             lots.retain(|lot| {
                 let c = lot.corners();
                 let mid = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
@@ -1851,11 +1853,11 @@ impl City {
                     mid(c[0], c[1]),
                     mid(c[2], c[3]),
                 ];
-                !probes.iter().any(|&p| t.is_water(p)) && t.grade_across(&c) <= MAX_BUILD_GRADE
+                !probes.iter().any(|&p| t.is_water(p)) && g.grade_across(&c) <= MAX_BUILD_GRADE
             });
             grades = lots
                 .iter()
-                .map(|lot| t.grade_across(&lot.corners()))
+                .map(|lot| g.grade_across(&lot.corners()))
                 .collect();
         }
         let demolished = self.land.relayout(&lots);

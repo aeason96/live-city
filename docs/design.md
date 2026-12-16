@@ -63,9 +63,10 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   (junctions level, streets easing into them) and blends back to the
   natural slope over 16 m, in cuttings and on embankments. After an edit
   only the ground near changed streets is graded again (oracle test
-  against grading everything). Lots are judged too steep or wet on this
-  ground, and the viewer draws exactly it, so what the player sees is
-  what the city builds on. Scenario `the_city_grades_its_own_ground`.
+  against grading everything). Lots are judged too steep on this ground
+  (and kept out of the water as far as it reaches on the terrain grid),
+  and the viewer draws exactly it, so what the player sees is what the
+  city builds on. Scenario `the_city_grades_its_own_ground`.
 - The viewer's demo town is generated on the chosen land (`lc_sim::demo`),
   laid out like a town that grew rather than one grid: around the flattest
   dry spot, an old town (a built-up market square, straight gate
