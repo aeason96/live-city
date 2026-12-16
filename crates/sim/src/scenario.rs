@@ -117,6 +117,7 @@ pub fn all() -> Vec<Scenario> {
         developers_respond_gradually(),
         growth_follows_the_streets(),
         parks_lift_nearby_rents(),
+        parks_survive_a_street_drawn_through_them(),
         public_buildings_serve_their_neighbourhoods(),
     ]
 }
@@ -3784,6 +3785,74 @@ fn parks_lift_nearby_rents() -> Scenario {
             }
             if g("park_upkeep_per_day") <= 0.0 {
                 return Err("the park costs nothing".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+fn parks_survive_a_street_drawn_through_them() -> Scenario {
+    Scenario {
+        name: "parks_survive_a_street_drawn_through_them",
+        description: "On a blank map with a small grid of streets, the player turns the lots along 120 m of one street into a park, then draws a new street 18 m behind it, through the park's back. The street takes only the strip it runs on: the lots left in front stay park (at least half the park's area remains, none of it built on), and after four days of growth developers have put up buildings elsewhere but nothing on the park's ground.",
+        seed: 7,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = City::blank(city.seed, 3_000);
+            for y in [0.0, 200.0, 400.0] {
+                c.draw_street([0.0, y], [600.0, y], crate::StreetKind::Local);
+            }
+            for x in [0.0, 200.0, 400.0, 600.0] {
+                c.draw_street([x, 0.0], [x, 400.0], crate::StreetKind::Local);
+            }
+            let mid = |c: &City, p: usize| {
+                let [a, b, cc, d] = c.land.parcels[p].corners();
+                [(a[0] + b[0] + cc[0] + d[0]) / 4.0, (a[1] + b[1] + cc[1] + d[1]) / 4.0]
+            };
+            // The lots north of the street at y = 200, from x = 240 to 360.
+            let on_ground = |at: [f32; 2]| (240.0..=360.0).contains(&at[0]) && (200.0..=228.0).contains(&at[1]);
+            let park: Vec<usize> = (0..c.land.parcels.len()).filter(|&p| on_ground(mid(&c, p))).collect();
+            for &p in &park {
+                c.set_park(p, true);
+            }
+            let park_m2 = |c: &City| c.land.park_m2_by_node(c.network.node_count()).iter().map(|&a| a as f64).sum::<f64>();
+            let mut m = Metrics::default();
+            m.set("park_lots", park.len() as f64);
+            m.set("park_m2_before", park_m2(&c));
+            c.draw_street([200.0, 232.0], [400.0, 232.0], crate::StreetKind::Local);
+            m.set("park_m2_after_street", park_m2(&c));
+            for _ in 0..4 {
+                c.live_day(0.1);
+            }
+            m.set("park_m2_after_days", park_m2(&c));
+            let built_on_park = c
+                .land
+                .buildings
+                .iter()
+                .filter(|b| b.public.is_none() && on_ground(mid(&c, b.parcel as usize)))
+                .count();
+            m.set("private_buildings_on_park", built_on_park as f64);
+            m.set("private_buildings", c.land.buildings.iter().filter(|b| b.public.is_none()).count() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("park_lots") < 6.0 {
+                return Err(format!("only {} lots in the park", g("park_lots")));
+            }
+            let kept = g("park_m2_after_street") / g("park_m2_before");
+            if kept < 0.5 {
+                return Err(format!("the new street left only {:.0}% of the park", 100.0 * kept));
+            }
+            if g("park_m2_after_days") < g("park_m2_after_street") - 1.0 {
+                return Err("the park shrank as the town grew".into());
+            }
+            if g("private_buildings") < 5.0 {
+                return Err("developers built too little to tell".into());
+            }
+            if g("private_buildings_on_park") > 0.0 {
+                return Err(format!("developers built {} buildings on the park", g("private_buildings_on_park")));
             }
             Ok(())
         },
