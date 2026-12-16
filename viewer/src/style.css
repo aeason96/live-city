@@ -274,6 +274,8 @@ body.open-hud #hud, body.open-side #side { opacity: 1; visibility: visible; tran
 #hint { color: var(--text); opacity: 0.85; }
 #measure { color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; }
 #measure:empty { display: none; }
+#hint.bad { color: var(--bad); opacity: 1; font-weight: 600; }
+#hint.good { color: var(--good); opacity: 1; }
 
 /* ---------- Mid-size screens: chips shrink, then go. ---------- */
 @media (max-width: 1180px) {

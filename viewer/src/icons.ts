@@ -13,6 +13,7 @@ const ICONS: Record<string, string> = {
   tram: `<path d="M9 3h6M12 3v3"/><rect x="6" y="6" width="12" height="11" rx="2.5"/><path d="M6 12h12"/><path d="M8 20l2-3M16 20l-2-3"/><circle cx="9" cy="14.5" r=".6"/><circle cx="15" cy="14.5" r=".6"/>`,
   bus: `<rect x="4" y="3.5" width="16" height="14" rx="3"/><path d="M4 11h16M8 3.5v7.5"/><path d="M6.5 17.5V20M17.5 17.5V20"/><circle cx="8" cy="14.5" r=".6"/><circle cx="16" cy="14.5" r=".6"/>`,
   metro: `<path d="M3 20h18"/><path d="M5 20V10a7 7 0 0 1 14 0v10"/><path d="M8.5 16V9.5l3.5 4 3.5-4V16"/>`,
+  signal: `<rect x="8.5" y="2.5" width="7" height="15" rx="2.5"/><circle cx="12" cy="6.3" r="1.3"/><circle cx="12" cy="10" r="1.3"/><circle cx="12" cy="13.7" r="1.3"/><path d="M12 17.5V21.5M9 21.5h6"/>`,
   undo: `<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>`,
   traffic: `<path d="M3.5 17a8.5 8.5 0 0 1 17 0"/><path d="M12 17l4.5-5"/><circle cx="12" cy="17" r="1.2"/><path d="M6 13l1 .6M12 8.5V10M18 13l-1 .6"/>`,
   lines: `<circle cx="5" cy="6" r="2"/><circle cx="19" cy="7" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 6.2l10 .7M6 8l5 8.3M18 9l-5 7.5"/>`,

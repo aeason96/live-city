@@ -6,6 +6,7 @@ import { BUILT_DAY, STRIDE as BUILDING_STRIDE, Site, buildBuildings } from "./bu
 import { hash01, liftGeometry } from "./mesh";
 import type { Line } from "./protocol";
 import { Roads } from "./roads";
+import { SignalHeads } from "./signals";
 import { Land, StreetLevels, type TerrainData } from "./terrain";
 import { Fleet } from "./vehicles";
 
@@ -93,6 +94,7 @@ export class CityScene {
   private lines = new THREE.Group();
   private preview = new THREE.Group();
   private fleet = new Fleet(20000, 400);
+  private signalHeads = new SignalHeads();
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -133,7 +135,7 @@ export class CityScene {
     s.far = 8000;
     this.scene.add(sun);
 
-    this.scene.add(this.fleet.cars, this.fleet.transit, this.fleet.walkers, this.fleet.cyclists, this.lines, this.preview);
+    this.scene.add(this.fleet.cars, this.fleet.transit, this.fleet.walkers, this.fleet.cyclists, this.lines, this.preview, this.signalHeads.group);
 
     window.addEventListener("resize", () => this.resize());
     this.resize();
@@ -290,7 +292,14 @@ export class CityScene {
   private sceneLift = (sx: number, sz: number) => this.streetHeight(sx + this.centre.x, -sz + this.centre.y);
 
   /** Redraws streets and transit lines, e.g. after an edit. */
-  setNetwork(positions: Float32Array, streets: Uint32Array, lines: Line[], heights: Float32Array = new Float32Array(), bridges?: Uint8Array) {
+  setNetwork(
+    positions: Float32Array,
+    streets: Uint32Array,
+    lines: Line[],
+    heights: Float32Array = new Float32Array(),
+    bridges?: Uint8Array,
+    signals: Uint32Array = new Uint32Array(),
+  ) {
     this.invalidate();
     this.positions = positions;
     this.bridges = bridges;
@@ -298,6 +307,7 @@ export class CityScene {
     this.land?.conform(streets, this.levels);
     this.setStreets(streets);
     const pos = (n: number) => toScene(positions[2 * n], positions[2 * n + 1], this.centre);
+    this.signalHeads.set(signals, streets, positions, pos, this.sceneLift);
     clearGroup(this.lines);
     // Each frequency line is one route per direction: draw each name once.
     const seen = new Set<string>();
@@ -355,26 +365,58 @@ export class CityScene {
    * a dot on each of `dots`.
    */
   setPreview(points: [number, number][], dots: [number, number][], color: number, width: number) {
+    this.setPreviewLayers([{ line: points, width, dots, dot: Math.max(8, width), color }]);
+  }
+
+  /** Ground metres one screen pixel covers at the centre of the view, for markers of a steady size on screen. */
+  metresPerPixel(): number {
+    const d = this.camera.position.distanceTo(this.controls.target);
+    return (2 * d * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, window.innerHeight);
+  }
+
+  /** Shows a drawing in progress as layers drawn in order, over everything else. */
+  setPreviewLayers(layers: PreviewLayer[]) {
     this.invalidate();
     clearGroup(this.preview);
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.75, depthTest: false });
-    if (points.length >= 2) {
-      const geo = ribbons(points.length - 1, (i) => {
-        const [ax, az] = toScene(points[i][0], points[i][1], this.centre);
-        const [bx, bz] = toScene(points[i + 1][0], points[i + 1][1], this.centre);
-        return { ax, az, bx, bz, width, y: 1.5 };
-      }, this.drapeStep);
-      liftGeometry(geo, this.sceneLift);
-      this.preview.add(new THREE.Mesh(geo, mat));
+    let order = 10;
+    for (const l of layers) {
+      const mat = new THREE.MeshBasicMaterial({ color: l.color, transparent: true, opacity: l.opacity ?? 0.75, depthTest: false });
+      const add = (m: THREE.Mesh) => {
+        m.renderOrder = order;
+        this.preview.add(m);
+      };
+      if (l.line && l.line.length >= 2) {
+        const pts = l.line;
+        const geo = ribbons(pts.length - 1, (i) => {
+          const [ax, az] = toScene(pts[i][0], pts[i][1], this.centre);
+          const [bx, bz] = toScene(pts[i + 1][0], pts[i + 1][1], this.centre);
+          return { ax, az, bx, bz, width: l.width ?? 4, y: 1.5 };
+        }, this.drapeStep);
+        liftGeometry(geo, this.sceneLift);
+        add(new THREE.Mesh(geo, mat));
+      }
+      if (l.dots?.length) {
+        const r = l.dot ?? 8;
+        const geo = new THREE.CylinderGeometry(r, r, 3, 24);
+        for (const [x, y] of l.dots) {
+          const dot = new THREE.Mesh(geo, mat);
+          const [sx, sz] = toScene(x, y, this.centre);
+          dot.position.set(sx, 2 + this.streetHeight(x, y), sz);
+          add(dot);
+        }
+      }
+      if (l.rings?.length) {
+        const r = l.ring ?? 10;
+        const geo = new THREE.RingGeometry(r * 0.62, r, 40).rotateX(-Math.PI / 2);
+        for (const [x, y] of l.rings) {
+          const ring = new THREE.Mesh(geo, mat);
+          const [sx, sz] = toScene(x, y, this.centre);
+          ring.position.set(sx, 3 + this.streetHeight(x, y), sz);
+          add(ring);
+        }
+      }
+      order++;
     }
-    const dotGeo = new THREE.CylinderGeometry(Math.max(8, width), Math.max(8, width), 3, 20);
-    for (const [x, y] of dots) {
-      const dot = new THREE.Mesh(dotGeo, mat);
-      const [sx, sz] = toScene(x, y, this.centre);
-      dot.position.set(sx, 2 + this.streetHeight(x, y), sz);
-      this.preview.add(dot);
-    }
-    for (const child of this.preview.children) child.renderOrder = 10;
   }
 
   /** Rebuilds the street surfaces, e.g. after a street was changed. */
@@ -434,8 +476,10 @@ export class CityScene {
    * Places cars (5 floats each), transit vehicles (5 floats each) and
    * people walking or cycling (7 floats each).
    */
-  setMovers(cars: Float32Array, transit: Float32Array, people: Float32Array = new Float32Array()) {
+  setMovers(cars: Float32Array, transit: Float32Array, people: Float32Array = new Float32Array(), lights?: Uint8Array) {
     this.invalidate();
+    // No traffic day to show: lights stay as they were (all green at first).
+    if (lights) this.signalHeads.show(lights);
     const toS = (x: number, y: number) => toScene(x, y, this.centre);
     const level = (x: number, y: number) => this.streetHeight(x, y);
     this.fleet.set(cars, transit, toS, level);
@@ -512,6 +556,21 @@ const LINE_PALETTE: Record<string, number[]> = {
 };
 
 /** A colour per line: by vehicle, varied by the number in its name. */
+/** One layer of a drawing preview: a ribbon, solid dots and flat rings, all in one colour. */
+export interface PreviewLayer {
+  line?: [number, number][];
+  /** Ribbon width, metres. */
+  width?: number;
+  dots?: [number, number][];
+  /** Dot radius, metres. */
+  dot?: number;
+  rings?: [number, number][];
+  /** Ring outer radius, metres. */
+  ring?: number;
+  color: number;
+  opacity?: number;
+}
+
 export function lineColor(name: string, vehicle: string): number {
   const palette = LINE_PALETTE[vehicle] ?? LINE_PALETTE.rail;
   const n = Number(name.match(/\d+/)?.[0] ?? 0);

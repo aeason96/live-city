@@ -112,11 +112,12 @@
         </span>
         <span id="snap-box" hidden><label>Snap <select id="snap">
           <option value="0">off</option>
-          <option value="10">10 m</option>
-          <option value="50" selected>50 m</option>
+          <option value="5">5 m</option>
+          <option value="10" selected>10 m</option>
+          <option value="50">50 m</option>
           <option value="100">100 m</option>
         </select></label>
-          <label class="check" title="Directions snap to 15 degree steps from the street you start on"><input type="checkbox" id="angles" checked /> 15° guides</label></span>
+          <label class="check" title="Directions close to a 15 degree step from the street you start on snap onto it, shown by a blue guide line"><input type="checkbox" id="angles" checked /> 15° guides</label></span>
         <label id="headway-box" hidden>Every <select id="headway">
           <option value="3">3 min</option>
           <option value="5">5 min</option>
@@ -144,6 +145,7 @@
             <button data-tool="road" data-kind="0" data-icon="carfree" title="Draw a car-free street for walking and cycling">Car-free</button>
             <button data-tool="road" data-kind="3" data-icon="expressway" title="Draw an expressway (100 km/h, cars only)">Expressway</button>
             <button data-tool="bulldoze" data-icon="remove" title="Click a street to remove it">Remove</button>
+            <button data-tool="signal" data-icon="signal" title="Click a junction to switch its traffic lights on or off">Lights</button>
           </div>
         </div>
         <div class="group" data-group="transit">

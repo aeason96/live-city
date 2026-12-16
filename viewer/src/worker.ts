@@ -9,15 +9,16 @@ function post(msg: FromWorker, transfer: Transferable[] = []) {
   (self as unknown as Worker).postMessage(msg, transfer);
 }
 
-function sendNetwork(edit: boolean) {
+function sendNetwork(edit: boolean, ok = true) {
   if (!sim) return;
   const positions = sim.node_positions();
   const streets = sim.streets();
   const heights = sim.node_heights();
   const bridges = sim.street_bridges();
+  const signals = sim.signals();
   const info = sim.terrain_info();
   const terrain = !edit && info.length ? { info, ground: sim.terrain_ground(), water: sim.terrain_water() } : undefined;
-  const transfer: Transferable[] = [positions.buffer, streets.buffer, heights.buffer, bridges.buffer];
+  const transfer: Transferable[] = [positions.buffer, streets.buffer, heights.buffer, bridges.buffer, signals.buffer];
   if (terrain) transfer.push(terrain.ground.buffer, terrain.water.buffer);
   post(
     {
@@ -26,6 +27,7 @@ function sendNetwork(edit: boolean) {
       streets,
       heights,
       bridges,
+      signals,
       terrain,
       lines: JSON.parse(sim.lines_json()),
       drawn: JSON.parse(sim.drawn_lines_json()),
@@ -33,6 +35,7 @@ function sendNetwork(edit: boolean) {
       editable: sim.editable(),
       worldSize: sim.world_size(),
       edit,
+      ok,
     },
     transfer,
   );
@@ -77,29 +80,29 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         sendState(start);
         break;
       case "drawShape":
-        sim?.draw_shape(m.shape, new Float32Array(m.points), m.kind);
-        sendNetwork(true);
+        sendNetwork(true, sim?.draw_shape(m.shape, new Float32Array(m.points), m.kind) ?? false);
         break;
       case "street":
-        sim?.set_street(m.a, m.b, m.kind);
-        sendNetwork(true);
+        sendNetwork(true, sim?.set_street(m.a, m.b, m.kind) ?? false);
+        break;
+      case "signal":
+        // A junction that cannot hold lights (fewer than three streets) is
+        // left as it was.
+        sendNetwork(true, (sim?.toggle_signal(m.node) ?? -1) >= 0);
         break;
       case "undo":
-        sim?.undo();
-        sendNetwork(true);
+        sendNetwork(true, sim?.undo() ?? false);
         break;
       case "addLine":
-        if (!sim?.add_line(m.vehicle, new Uint32Array(m.stops), m.headway)) {
-          throw new Error("a line needs two different stops its vehicles can reach along the streets");
-        }
-        sendNetwork(true);
+        // False when the line needs two different stops its vehicles can
+        // reach along the streets.
+        sendNetwork(true, sim?.add_line(m.vehicle, new Uint32Array(m.stops), m.headway) ?? false);
         break;
       case "linePath":
         post({ type: "linePath", key: m.key, path: Array.from(sim?.line_path(m.vehicle, new Uint32Array(m.stops)) ?? []) });
         break;
       case "removeLine":
-        sim?.remove_line(m.index);
-        sendNetwork(true);
+        sendNetwork(true, sim?.remove_line(m.index) ?? false);
         break;
       case "grow":
         for (let d = 0; d < m.days; d++) sim?.grow_day();
@@ -120,7 +123,13 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         const cars = sim.cars_at(m.t, m.day);
         const transit = sim.transit_at(m.t);
         const people = sim.people_at(m.t, m.day);
-        post({ type: "movers", t: m.t, cars, transit, people }, [cars.buffer, transit.buffer, people.buffer]);
+        const lights = sim.signal_lights(m.t, m.day);
+        post({ type: "movers", t: m.t, cars, transit, people, lights }, [
+          cars.buffer,
+          transit.buffer,
+          people.buffer,
+          lights.buffer,
+        ]);
         break;
       }
       case "policy":

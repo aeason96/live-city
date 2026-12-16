@@ -98,6 +98,7 @@ pub fn all() -> Vec<Scenario> {
         builders_prefer_flat_ground(),
         demo_towns_grow_on_any_land(),
         curved_streets_work_like_straight_ones(),
+        signals_hold_traffic_and_walkers(),
         bus_lines_follow_the_streets(),
         vehicles_lay_over_at_termini(),
     ]
@@ -1801,6 +1802,123 @@ fn bridge_closure() -> Scenario {
 }
 
 const GRID: u32 = 40;
+
+/// Grid town with 2,000 households after 3 traffic days, with the default
+/// signals or with every signal switched off.
+fn signal_town(seed: u64, signals: bool) -> City {
+    let mut city = grid_town(seed, 2_000);
+    city.record_drives = true;
+    if !signals {
+        for n in 0..city.network.node_count() as u32 {
+            city.set_signal(n, false);
+        }
+    }
+    let mut scratch = Metrics::default();
+    traffic_days(&mut city, 3, &mut scratch);
+    city
+}
+
+fn signals_hold_traffic_and_walkers() -> Scenario {
+    Scenario {
+        name: "signals_hold_traffic_and_walkers",
+        description: "Grid town, 2,000 households, 3 days: junctions where avenues meet get two-phase signals. In light traffic a red light costs drivers 5-30 s per signalised junction (about red^2 / 2 cycle), so driving takes longer than with every signal off; drivers learn the delay; walkers wait for the walk signal; switching one junction off removes its delay.",
+        seed: 61,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let seed = city.seed;
+            let mut m = Metrics::default();
+            let on = signal_town(seed, true);
+            let off = signal_town(seed, false);
+            let signals = on.signals();
+            m.set("signalised_junctions", signals.count() as f64);
+            m.set("signals_when_switched_off", off.signals().count() as f64);
+            let (a, b) = (on.last_day.clone().unwrap(), off.last_day.clone().unwrap());
+            m.set("car_minutes_signals", a.mean_car_minutes);
+            m.set("car_minutes_no_signals", b.mean_car_minutes);
+            // Learned delay per car on signalised approaches.
+            let (mut delay, mut cars) = (0f64, 0f64);
+            for (l, e) in on.network.edges().iter().enumerate() {
+                if signals.link_node[l] != lc_movement::signals::NO_SIGNAL && a.link_volume[l] > 0 {
+                    let v = a.link_volume[l] as f64;
+                    delay += (a.link_mean_ms[l] as f64 - e.car_ms as f64) * v;
+                    cars += v;
+                }
+            }
+            m.set("delay_s_per_signalised_approach", delay / cars.max(1.0) / 1000.0);
+            let learned: f64 = (0..on.network.edge_count())
+                .filter(|&l| signals.link_node[l] != lc_movement::signals::NO_SIGNAL)
+                .map(|l| on.car_weights[l] as f64 - on.network.edge(l).car_ms as f64)
+                .sum::<f64>();
+            m.set("learned_signal_delay_s_total", learned / 1000.0);
+            let foot = on.last_foot.as_ref().unwrap();
+            let walks: Vec<usize> = (0..foot.len()).filter(|&i| foot.mode[i] == crate::foot::FootMode::Walk).collect();
+            let waited = walks.iter().filter(|&&i| foot.signal_wait_ms(i) > 0).count();
+            m.set("walkers", walks.len() as f64);
+            m.set("walkers_who_waited_share", waited as f64 / walks.len().max(1) as f64);
+            let foot_off = off.last_foot.as_ref().unwrap();
+            m.set("walker_signal_wait_no_signals_s", (0..foot_off.len()).map(|i| foot_off.signal_wait_ms(i) as f64).sum::<f64>() / 1000.0);
+
+            // Switch off the busiest signalised junction: its approaches
+            // run at free flow again.
+            let busiest = (0..on.network.node_count() as u32)
+                .filter(|&n| signals.at(n).is_some())
+                .max_by_key(|&n| {
+                    (0..on.network.edge_count())
+                        .filter(|&l| signals.link_node[l] == n)
+                        .map(|l| a.link_volume[l])
+                        .sum::<u32>()
+                })
+                .unwrap();
+            let approaches: Vec<usize> = (0..on.network.edge_count()).filter(|&l| signals.link_node[l] == busiest).collect();
+            let mut one_off = grid_town(seed, 2_000);
+            one_off.set_signal(busiest, false);
+            let mut scratch = Metrics::default();
+            traffic_days(&mut one_off, 3, &mut scratch);
+            let c = one_off.last_day.clone().unwrap();
+            let mean_delay = |s: &crate::DayStats| {
+                let (mut d, mut v) = (0f64, 0f64);
+                for &l in &approaches {
+                    let vol = s.link_volume[l] as f64;
+                    d += (s.link_mean_ms[l] as f64 - on.network.edge(l).car_ms as f64) * vol;
+                    v += vol;
+                }
+                d / v.max(1.0) / 1000.0
+            };
+            m.set("busiest_junction_delay_s", mean_delay(&a));
+            m.set("busiest_junction_delay_switched_off_s", mean_delay(&c));
+            m.set("signalised_after_switch_off", one_off.signals().count() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("signalised_junctions") < 20.0 || g("signals_when_switched_off") != 0.0 {
+                return Err("avenue junctions should be signalised, and switching them off should leave none".into());
+            }
+            let d = g("delay_s_per_signalised_approach");
+            if !(5.0..=30.0).contains(&d) {
+                return Err(format!("{d:.1} s per car at a signal: light traffic should wait about red^2 / 2 cycle"));
+            }
+            if g("car_minutes_signals") <= g("car_minutes_no_signals") * 1.01 {
+                return Err("in light traffic signals should add driving time".into());
+            }
+            if g("learned_signal_delay_s_total") <= 0.0 {
+                return Err("drivers did not learn the signal delay".into());
+            }
+            let w = g("walkers_who_waited_share");
+            if !(0.1..=0.95).contains(&w) || g("walker_signal_wait_no_signals_s") != 0.0 {
+                return Err(format!("{:.0}% of walkers waited at a signal", 100.0 * w));
+            }
+            if g("busiest_junction_delay_switched_off_s") >= 0.5 * g("busiest_junction_delay_s") {
+                return Err("switching the busiest junction off should remove most of its delay".into());
+            }
+            if g("signalised_after_switch_off") != g("signalised_junctions") - 1.0 {
+                return Err("switching one junction off changed others".into());
+            }
+            Ok(())
+        },
+    }
+}
 
 /// A large synthetic city for benchmarks: a 100 x 100 grid (10 km square,
 /// 10,000 intersections) with a dense centre, a tram grid every 2 km and

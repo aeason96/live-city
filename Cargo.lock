@@ -113,6 +113,7 @@ name = "lc-wasm"
 version = "0.1.0"
 dependencies = [
  "lc-land",
+ "lc-movement",
  "lc-network",
  "lc-sim",
  "lc-transit",
