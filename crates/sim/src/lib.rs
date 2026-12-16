@@ -600,6 +600,19 @@ impl City {
         if errand.iter().any(|&a| a > 0.0) {
             self.opportunities.errand = to_list(errand);
         }
+        // Leisure: going out (cafes, bars, cinemas: retail floor), sport,
+        // libraries and halls (civic), and visiting friends at home.
+        let homes = self.land.units_by_node(Use::Housing, n);
+        let retail = self.land.floor_by_node(Use::Retail, n);
+        let leisure: Vec<f32> = retail
+            .iter()
+            .zip(&civic)
+            .zip(&homes)
+            .map(|((r, c), h)| r * 0.01 + c * 0.01 + 0.3 * h)
+            .collect();
+        if leisure.iter().any(|&a| a > 0.0) {
+            self.opportunities.leisure = to_list(leisure);
+        }
     }
 
     /// Vacant homes per node: housing units minus households living there.

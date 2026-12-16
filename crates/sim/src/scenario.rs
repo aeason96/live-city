@@ -12,7 +12,7 @@
 use crate::City;
 #[allow(unused_imports)]
 use crate::DayStats;
-use lc_agents::{ActivityKind, Opportunities, PopulationSpec, TravelMode};
+use lc_agents::{ActivityKind, Opportunities, PopulationSpec, TravelMode, Trip};
 use lc_land::{Location, Use};
 use lc_network::synthetic::grid_city;
 use lc_network::{EdgeSpec, Graph, Modes};
@@ -103,6 +103,7 @@ pub fn all() -> Vec<Scenario> {
         vehicles_lay_over_at_termini(),
         lines_start_at_stations(),
         alleys_fill_with_small_shops(),
+        leisure_trips_go_somewhere(),
     ]
 }
 
@@ -2596,6 +2597,56 @@ fn alleys_fill_with_small_shops() -> Scenario {
             let via = g("foot_trips_through_an_alley_share");
             if via < 0.5 {
                 return Err(format!("only {:.0}% of walks and rides use an alley", via * 100.0));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn leisure_trips_go_somewhere() -> Scenario {
+    Scenario {
+        name: "leisure_trips_go_somewhere",
+        description: "In a demo town grown for 12 days, people going out for leisure head to cafes, halls and friends' homes, not nowhere: under 25% of leisure trips end at the street corner they began at (every one did when the city listed no leisure places, which counted a fifth of the day's trips as walks of zero metres), and under 15% of all trips.",
+        seed: 7,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = crate::demo::demo_town(city.seed, crate::Landform::Flat, 6_000.0, 1_000.0);
+            for _ in 0..12 {
+                c.live_day(0.1);
+            }
+            let mut m = Metrics::default();
+            let leisure: Vec<_> = c
+                .trips
+                .iter()
+                .filter(|t| t.purpose == ActivityKind::Leisure)
+                .collect();
+            let nowhere = |ts: &mut dyn Iterator<Item = &Trip>| {
+                let (mut n, mut z) = (0.0, 0.0);
+                for t in ts {
+                    n += 1.0;
+                    if t.from == t.to {
+                        z += 1.0;
+                    }
+                }
+                z / f64::max(n, 1.0)
+            };
+            m.set("leisure_trips", leisure.len() as f64);
+            m.set("leisure_nowhere_share", nowhere(&mut leisure.into_iter()));
+            m.set("nowhere_share", nowhere(&mut c.trips.iter()));
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("leisure_trips") < 100.0 {
+                return Err(format!("too few leisure trips: {}", g("leisure_trips")));
+            }
+            if g("leisure_nowhere_share") >= 0.25 || g("nowhere_share") >= 0.15 {
+                return Err(format!(
+                    "trips that go nowhere: {:.0}% of leisure, {:.0}% of all",
+                    100.0 * g("leisure_nowhere_share"),
+                    100.0 * g("nowhere_share")
+                ));
             }
             Ok(())
         },
