@@ -1116,6 +1116,7 @@ mod tests {
     #[test]
     fn buses_run_and_show_along_the_streets_between_stops() {
         let mut sim = Sim::blank(9);
+        sim.set_slow_motion(1.0);
         for i in 0..=3 {
             let v = i as f32 * 100.0;
             assert!(sim.draw_street(0.0, v, 300.0, v, STREET_LOCAL));
@@ -1140,7 +1141,7 @@ mod tests {
         let mut seen = 0;
         for q in 0..600 {
             let t = 5.0 * 3.6e6 + q as f64 * 1_000.0;
-            for v in sim.transit_at(t, 1.0).chunks(5) {
+            for v in sim.transit_at(t).chunks(MOVER_STRIDE + 1) {
                 let on = |c: f32| (c / 100.0 - (c / 100.0).round()).abs() < 1e-3;
                 assert!(on(v[0]) || on(v[1]), "bus off the street at {v:?}");
                 seen += 1;
