@@ -2426,7 +2426,17 @@ impl LaidOut {
         let mut mark = |q| zone.add(q, Holder::Street(0), Claim::Street);
         for (mine, theirs) in [(&self.sides, &now.sides), (&now.sides, &self.sides)] {
             for s in mine.iter().filter(|s| !theirs.contains(s)) {
-                mark(band(s.from, s.to, s.setback_m + reach));
+                // Past its ends too: lots fan out round a dead end, and
+                // a street's corner lots reach round onto the next.
+                let w = s.setback_m + reach;
+                let (dx, dy) = (s.to[0] - s.from[0], s.to[1] - s.from[1]);
+                let l = dx.hypot(dy).max(1e-6);
+                let (ux, uy) = (dx / l * w, dy / l * w);
+                mark(band(
+                    [s.from[0] - ux, s.from[1] - uy],
+                    [s.to[0] + ux, s.to[1] + uy],
+                    w,
+                ));
             }
         }
         for (mine, theirs) in [

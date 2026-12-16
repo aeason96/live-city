@@ -407,6 +407,10 @@ pub fn build(layout: &Layout) -> Result<City, String> {
     }
     city.policies = layout.policies.clone();
     city.signal_overrides = layout.signals.clone();
+    // A layout is a finished plan, not a run of edits: its lots are cut
+    // once for all of it, whatever order its roads are listed in.
+    city.laid_out = None;
+    city.lay_out_lots();
     // A fresh city: nothing to undo.
     city.history.clear();
     Ok(city)
