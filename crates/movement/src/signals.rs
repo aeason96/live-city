@@ -48,7 +48,7 @@ pub enum Light {
 }
 
 /// The fixed-time plan of one signalised junction.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Plan {
     /// Unit direction of phase 0's street axis (either way along it).
     pub axis: [f32; 2],
@@ -122,7 +122,7 @@ impl Plan {
 }
 
 /// Every junction's signal plan and every link's approach.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Signals {
     /// Plan per node; `None` where there is no signal.
     pub plans: Vec<Option<Plan>>,

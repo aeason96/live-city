@@ -1,0 +1,24 @@
+{
+  "format": "live-city-layout",
+  "version": 1,
+  "name": "River valley with buses",
+  "seed": 11,
+  "land": { "landform": "RiverValley" },
+  "policies": { "transit_fare": 1.0, "parking_price": 3.0 },
+  "roads": [
+    { "kind": "Avenue", "shape": "straight", "from": [1500, 3000], "to": [4500, 3000] },
+    { "kind": "Avenue", "shape": "straight", "from": [3000, 1500], "to": [3000, 4500] },
+    { "kind": "Local", "shape": "circle", "centre": [3000, 3000], "radius": 600 },
+    { "kind": "Local", "shape": "bend", "from": [2400, 3000], "control": [2400, 2400], "to": [3000, 2400] },
+    { "kind": "Local", "shape": "freeform", "points": [[1500, 2500], [2000, 2700], [2500, 2600], [3000, 2700]] },
+    { "kind": "CarFree", "shape": "straight", "from": [2700, 3300], "to": [3300, 3300] }
+  ],
+  "stations": [
+    { "at": [1500, 3000], "vehicle": "Bus" },
+    { "at": [3000, 1500], "vehicle": "Bus" }
+  ],
+  "lines": [
+    { "name": "Bus 1", "vehicle": "Bus", "stops": [[1500, 3000], [3000, 3000], [4500, 3000]], "headway_min": 10 },
+    { "name": "Bus 2", "vehicle": "Bus", "stops": [[3000, 1500], [3000, 3000], [3000, 4500]], "headway_min": 10 }
+  ]
+}

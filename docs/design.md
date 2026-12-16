@@ -136,7 +136,17 @@ One Rust core, compiled natively for the headless runner/tests and to WASM
 for the browser viewer. The viewer only draws and sends commands; it reads a
 compact snapshot of positions from WASM memory each frame. Fixed 1 s movement
 tick; planning once per simulated day. City state serializes to a save file
-that doubles as a reproducible bug report.
+that doubles as a reproducible bug report (`lc_sim::save`): the whole
+`City` as MessagePack with named fields, deflated, behind a magic number,
+a format version and a short readable label. A loaded city carries on
+exactly as the saved one would have (scenario
+`saved_city_resumes_exactly`). Only rebuildable caches (the walking and
+cycling routers) and the undo history are left out. The viewer autosaves
+to the browser and can download and open save files. A layout file
+(`lc_sim::layout`, examples in `docs/layouts/`) is the readable JSON of
+what was laid out (land by landform and seed, streets, stations, lines,
+lights, policies): agents write one to make a test map and run it
+headless with `live-city layout`.
 
 ## Workflow
 

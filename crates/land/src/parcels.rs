@@ -8,7 +8,9 @@ pub type BuildingId = u32;
 
 /// What a piece of floor space is used for. A building can mix any of
 /// these, floor by floor; nothing restricts which uses go where.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Use {
     Housing,
     /// Shops, cafes, restaurants.
@@ -46,7 +48,7 @@ impl Use {
 }
 
 /// A piece of land that can hold one building.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Parcel {
     /// Network node its front door opens onto.
     pub node: NodeId,
@@ -68,7 +70,7 @@ pub struct Parcel {
 }
 
 /// A building: a footprint, a height and floor space per use.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Building {
     pub parcel: ParcelId,
     pub footprint_m2: f32,
@@ -99,7 +101,7 @@ impl Building {
 }
 
 /// All land in the city. At most one building per parcel.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Land {
     pub parcels: Vec<Parcel>,
     pub buildings: Vec<Building>,

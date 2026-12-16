@@ -31,7 +31,7 @@ pub const STUCK_MS: Time = 5 * 60_000;
 pub const CAR_SPACE_M: f32 = 7.5;
 
 /// Physical properties of every link, indexed by global edge index.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Links {
     pub free_ms: Vec<u32>,
     pub capacity_vph: Vec<f32>,
@@ -109,7 +109,7 @@ impl Links {
 }
 
 /// A car journey: departure time and the links it drives, in order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CarJourney {
     pub depart: Time,
     pub links: Vec<LinkId>,
@@ -132,7 +132,7 @@ pub struct DayResult {
 
 /// When every car left every link of its journey: enough to place any car
 /// at any moment of the day for display or analysis.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Trace {
     /// `exits[offsets[j] + step]` = time journey `j` left its `step`-th link.
     offsets: Vec<u32>,

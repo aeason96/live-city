@@ -9,7 +9,7 @@ pub type Time = u64;
 pub const MINUTE: Time = 60_000;
 pub const HOUR: Time = 60 * MINUTE;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ActivityKind {
     Home,
     Work,
@@ -34,7 +34,7 @@ impl ActivityKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Activity {
     pub kind: ActivityKind,
     /// Known for fixed activities; `None` until destination choice runs.
@@ -46,7 +46,7 @@ pub struct Activity {
 }
 
 /// One person's intended day. Always starts and ends at home.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DayPlan {
     pub activities: Vec<Activity>,
 }

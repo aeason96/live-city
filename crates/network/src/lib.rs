@@ -24,7 +24,9 @@ use std::collections::BinaryHeap;
 pub type NodeId = u32;
 
 /// Set of travel modes allowed on an edge, as bit flags.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct Modes(u8);
 
 impl Modes {
@@ -74,7 +76,7 @@ pub const BIKE_SPEED_MPS: f32 = 4.5;
 
 /// A way of moving over the street network. Each profile has its own
 /// speeds, so one network serves walkers, cyclists and drivers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Profile {
     Walk,
     Bike,
@@ -108,7 +110,7 @@ pub struct EdgeSpec {
 
 /// A stored edge. Travel times are precomputed in integer milliseconds per
 /// profile so routing is fully deterministic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Edge {
     pub to: NodeId,
     pub length_m: u32,
@@ -157,7 +159,7 @@ pub fn bike_grade_factor(grade: f32) -> f32 {
 }
 
 /// Directed graph in CSR form.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Graph {
     offsets: Vec<u32>,
     edges: Vec<Edge>,

@@ -334,6 +334,26 @@ body.open-hud #hud, body.open-side #side { opacity: 1; visibility: visible; tran
   .panel { max-height: calc(100dvh - var(--safe-t) - 2 * var(--gap) - 54px - var(--safe-b)); }
 }
 
+/* ---------- Saved cities (city panel and start menu) ---------- */
+.save-row { display: flex; gap: 6px; margin-bottom: 6px; }
+.save-row input { flex: 1; min-width: 0; min-height: 36px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--edge-strong); background: var(--glass-hi); font-weight: 600; }
+.save-row button { flex: none; }
+.save-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; max-height: 220px; overflow-y: auto; }
+.save-list li { display: flex; align-items: stretch; gap: 4px; }
+.save-list li.empty { color: var(--muted); font-size: 12px; }
+.save-list .save-open { flex: 1; min-width: 0; display: grid !important; gap: 1px !important; padding: 6px 9px !important; text-align: left; justify-items: start; justify-content: stretch !important; cursor: pointer; }
+.save-list .save-open b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.save-list .save-open span { font-size: 11.5px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+.save-list .save-icon { flex: none; width: 34px; display: grid; place-items: center; padding: 0 !important; cursor: pointer; }
+.save-list .save-icon .icon { width: 16px; height: 16px; }
+.save-list .save-icon.armed { background: var(--bad) !important; color: #fff; }
+.start-saves { display: grid; gap: 8px; margin-bottom: 12px; }
+.start-saves .save-list { margin: 0; max-height: none; overflow: visible; padding-bottom: 3px; grid-template-columns: 1fr 1fr; }
+.start-saves .save-open { min-height: 44px; border-radius: 12px; border: 1px solid var(--edge-strong); background: var(--glass-hi); }
+.choice.continue { flex-direction: row; align-items: center; }
+.linkish { padding: 0; border: none; background: none; color: var(--muted); cursor: pointer; font-size: inherit; }
+.linkish:hover { color: var(--accent); }
+
 /* ---------- Start menu and loading card ---------- */
 .overlay {
   position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; overflow-y: auto;
@@ -397,6 +417,7 @@ body.loading-open #topbar, body.loading-open #tools, body.loading-open .panel, b
 .loading-note { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); min-height: 1.4em; }
 
 @media (max-width: 560px) {
+  .start-saves .save-list { grid-template-columns: 1fr; }
   .start-card { padding: 22px 18px 16px; border-radius: 18px; }
   .start-card h1 { font-size: 34px; }
   .tagline { font-size: 13.5px; margin-bottom: 16px; }
@@ -480,6 +501,15 @@ body select option { background: #fff; color: #161616; }
 body input[type="range"]::-webkit-slider-runnable-track { height: 6px; background: linear-gradient(90deg, #161616 var(--p), rgba(20, 20, 20, 0.15) var(--p)); }
 body input[type="range"]::-webkit-slider-thumb { border-color: #161616; background: #ffc42e; }
 body .gallery-link a, body #measure { color: #1d6fd8; }
+
+body .save-row input { border: 2px solid #161616; background: #fff; border-radius: 8px; }
+body .start-saves .save-open { border: 2px solid #161616; background: #fff; box-shadow: 0 3px 0 #161616; }
+body .start-saves .save-open:hover { transform: translateY(-1px); box-shadow: 0 5px 0 #161616; }
+body .save-list .save-open span { color: #57514a; }
+body .save-list .save-icon.danger:hover { background: #e2402d !important; color: #fff; }
+body #autosave-note { color: #1f8a4c; font-weight: 600; }
+body .linkish { color: #1d6fd8; font-weight: 600; }
+body .linkish:hover { text-decoration: underline; color: #1d6fd8; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; animation: none !important; }

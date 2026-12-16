@@ -7,6 +7,8 @@ import "@fontsource/archivo/500.css";
 import "@fontsource/archivo/700.css";
 import "@fontsource/archivo-black/400.css";
 import type { FromWorker, ToWorker } from "./protocol";
+import { ago, deleteSave, fileName, isAutosave, listSaves, newSaveId, putSave, readSave } from "./saves";
+import type { SaveEntry, SaveSummary } from "./saves";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const view = new CityScene($<HTMLCanvasElement>("view"));
@@ -91,7 +93,27 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
 };
 
 function handle(m: FromWorker) {
+  if (m.type === "saved") {
+    void stored(m.key, m.summary, m.bytes);
+    return;
+  }
+  if (m.type === "layout") {
+    const safe = m.name.replace(/[\\/:*?"<>|]+/g, " ").trim() || "City";
+    downloadBlob(new Blob([m.json], { type: "application/json" }), `${safe} layout.json`);
+    status.textContent = `Downloaded the layout of “${m.name}”: streets, stations, lines and policies as readable JSON.`;
+    return;
+  }
+  if (m.type === "loaded") {
+    cityLoaded(m.summary);
+    return;
+  }
   if (m.type === "error") {
+    if (loadingFile) {
+      loadingFile = false;
+      status.textContent = `Could not open the city: ${m.message}.`;
+      setBusy(false);
+      return;
+    }
     status.textContent = `Error: ${m.message}`;
     playing = false;
     waitingDay = false;
@@ -143,6 +165,8 @@ function handle(m: FromWorker) {
     view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
     editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals, m.stations);
     setBusy(false);
+    streetCount = m.streets.length;
+    if (m.edit && m.ok !== false) autosaveSoon(AUTOSAVE_AFTER_EDIT_MS);
     // Running when the streets changed: re-plan the rest of today on them,
     // once the player pauses drawing.
     if (m.edit && playing && !fast()) replanSoon();
@@ -191,7 +215,7 @@ function applyState(m: State) {
     setStat("congestion", `${s.congestion_index.toFixed(2)}×`, s.congestion_index > 1.5 ? "down" : undefined);
     // The day's numbers go in the city panel only, not up on the map;
     // any "overnight…" toast goes away.
-    status.textContent = "";
+    status.textContent = openedNote;
     $("status-copy").textContent = `${fmt.format(s.trips)} trips today, ${fmt.format(s.car_trips)} by car, ${s.mean_car_minutes.toFixed(1)} min average drive (worked out in ${(m.ms / 1000).toFixed(1)} s)`;
     view.colorStreets(layers.traffic ? volume : undefined);
     haveDay = true;
@@ -204,11 +228,14 @@ function applyState(m: State) {
     view.setTimeOfDay(86400);
     if (m.day > 0) status.textContent = `Day ${m.day} grown in ${(m.ms / 1000).toFixed(1)} s`;
   }
+  if (openedNote) status.textContent = openedNote;
+  openedNote = "";
   setBusy(false);
   if (headStart) {
     continueHeadStart(m.day, m.households);
     return;
   }
+  autosaveSoon(AUTOSAVE_EVERY_MS);
   if (playing && fast()) growOnly();
   else if (playing && !haveDay) nextDay();
 }
@@ -241,6 +268,7 @@ function continueHeadStart(day: number, households: number) {
   }
   headStart = 0;
   showOverlay("loading", false);
+  autosaveSoon(0);
   status.textContent = `Day ${day}: ${fmt.format(households)} households live here, and their day is under way. Pause any time, or keep building.`;
   // A grown city starts running, so there is something to watch at once.
   setPlaying(true);
@@ -602,7 +630,10 @@ for (const [key, label, min, max, stepSize, format] of LEVERS) {
     out.textContent = format(Number(input.value));
     fill(input);
   };
-  input.onchange = () => send({ type: "policy", name: key, value: Number(input.value) });
+  input.onchange = () => {
+    send({ type: "policy", name: key, value: Number(input.value) });
+    autosaveSoon(AUTOSAVE_AFTER_EDIT_MS);
+  };
   outputs.set(key, [input, out]);
   // A lever not in any group still shows, at the end.
   (groupOf.get(key) ?? policyList).appendChild(div);
@@ -633,8 +664,8 @@ const LAND_HINTS = [
 type CityKind = "blank" | "demo" | "classic";
 let kind: CityKind = "blank";
 const LAND_NAMES = ["flat land", "rolling hills", "a river valley", "lakes", "highlands", "a coast"];
-function newCity(k: CityKind, grown = k === "demo") {
-  kind = k;
+/** Puts the viewer back to a city that has not started: paused at midnight, nothing on the streets. */
+function resetView() {
   playing = false;
   waitingDay = false;
   replanDue = false;
@@ -651,6 +682,16 @@ function newCity(k: CityKind, grown = k === "demo") {
   setBusy(true);
   edits.length = 0;
   editor.reset();
+  // A new city autosaves in a slot of its own.
+  autosaveId = undefined;
+  lastAutosave = 0;
+}
+
+function newCity(k: CityKind, grown = k === "demo") {
+  kind = k;
+  resetView();
+  cityName = k === "blank" ? "New town" : townName(seed);
+  showCityName();
   const landform = Number(landSelect.value);
   status.textContent =
     k === "blank"
@@ -697,9 +738,11 @@ function showLandChips() {
 for (const el of document.querySelectorAll<HTMLElement>(".choice-art")) el.innerHTML = icon(el.dataset.art ?? "");
 function openStart() {
   setPlaying(false);
+  // Keep the city as it is now, so Continue picks up right here.
+  autosave();
   showLandChips();
   showOverlay("start", true);
-  $("start-demo").focus();
+  void showSaves().then(() => ($("start-saves").hidden ? $("start-demo") : $("start-continue")).focus());
 }
 $("start-blank").onclick = () => {
   showOverlay("start", false);
@@ -725,6 +768,303 @@ $("reroll").onclick = () => {
   reroll();
   newCity(kind === "classic" ? "demo" : kind);
 };
+// ---------- Saved cities ----------
+// The whole simulation saves to a file (crates/sim/src/save.rs). Saves are
+// kept in this browser, can be downloaded to move a city to another
+// device, and the running city autosaves: each city in a slot of its own,
+// the newest few kept.
+
+/** Autosave at most this often while the days go by. */
+const AUTOSAVE_EVERY_MS = 60_000;
+/** After an edit or a policy change, autosave this soon. */
+const AUTOSAVE_AFTER_EDIT_MS = 4_000;
+const TOWN_NAMES = [
+  "Ashford", "Brookmere", "Calder", "Dunmore", "Elmstead", "Fairhaven", "Glenrock", "Harrowgate",
+  "Ivybridge", "Kestrel Bay", "Longford", "Millbrook", "Northam", "Oakhurst", "Pennick", "Queensferry",
+  "Redwater", "Saltmarsh", "Thornbury", "Upton Vale", "Westcliff", "Yarrow",
+];
+const townName = (s: number) => TOWN_NAMES[Math.abs(s) % TOWN_NAMES.length];
+
+let cityName = "New town";
+/** The slot this city autosaves to, made at its first autosave. */
+let autosaveId: string | undefined;
+let lastAutosave = 0;
+let autosaveTimer = 0;
+let autosaveInFlight = false;
+/** Street records in the current network, so an empty map is not autosaved. */
+let streetCount = 0;
+/** A save file is being opened. */
+let loadingFile = false;
+const saveName = $<HTMLInputElement>("save-name");
+const saveList = $<HTMLUListElement>("save-list");
+const startSaveList = $<HTMLUListElement>("start-save-list");
+const fileInput = $<HTMLInputElement>("save-file");
+
+function showCityName() {
+  saveName.value = cityName;
+}
+saveName.onchange = () => {
+  cityName = saveName.value.trim() || cityName;
+  showCityName();
+};
+
+/** Whether the city has anything worth keeping, and nothing covers it. */
+function canAutosave() {
+  return $("start").hidden && $("loading").hidden && !headStart && !loadingFile && (streetCount > 0 || today.day > 0);
+}
+
+/** When the autosave timer goes off, ms since 1970. */
+let autosaveDue = 0;
+
+/**
+ * Autosave `ms` from now. With `ms` of [AUTOSAVE_EVERY_MS] (a day went by)
+ * that is a minute after the last autosave instead, so a fast clock does
+ * not save every day. An autosave already due sooner stands.
+ */
+function autosaveSoon(ms: number) {
+  if (!canAutosave()) return;
+  const at = ms >= AUTOSAVE_EVERY_MS ? lastAutosave + ms : Date.now() + ms;
+  if (autosaveTimer && autosaveDue <= at) return;
+  clearTimeout(autosaveTimer);
+  autosaveDue = at;
+  autosaveTimer = window.setTimeout(autosave, Math.max(0, at - Date.now()));
+}
+
+function autosave() {
+  clearTimeout(autosaveTimer);
+  autosaveTimer = 0;
+  if (!canAutosave() || autosaveInFlight) return;
+  autosaveInFlight = true;
+  lastAutosave = Date.now();
+  autosaveId ??= newSaveId(true);
+  requestSave(autosaveId);
+}
+
+/** What the viewer knows about the city, for a save's summary. */
+function viewSummary(): Omit<SaveSummary, "day" | "people" | "households" | "buildings"> {
+  // Tomorrow already worked out (or on its way) is what the worker saves:
+  // that city resumes at its midnight.
+  const tomorrow = ahead || pending !== undefined;
+  return {
+    name: cityName,
+    savedAt: Date.now(),
+    clock: tomorrow ? 0 : Math.floor(clock),
+    traffic: haveDay || waitingDay || tomorrow,
+    landform: Number(landSelect.value),
+    kind,
+    seed,
+  };
+}
+
+function requestSave(key: string) {
+  send({ type: "save", key, summary: viewSummary() });
+}
+
+/** A save came back from the worker: keep it or hand it over. */
+async function stored(key: string, summary: SaveSummary, bytes: Uint8Array) {
+  if (key === "download") {
+    download(bytes, summary);
+    status.textContent = `Downloaded “${summary.name}”. Open it here or on another device with Open file.`;
+    return;
+  }
+  const auto = isAutosave(key);
+  try {
+    await putSave(key, summary, bytes);
+    if (auto) {
+      autosaveInFlight = false;
+      $("autosave-note").textContent = `Autosaved at day ${summary.day}, ${clockText(summary.clock)}.`;
+    } else {
+      status.textContent = `Saved “${summary.name}” (day ${summary.day}, ${fmt.format(summary.people)} people).`;
+    }
+  } catch (err) {
+    autosaveInFlight = false;
+    status.textContent = `Could not save in this browser (${String(err)}). Download the city to keep it.`;
+  }
+  void showSaves();
+}
+
+function download(bytes: Uint8Array, summary: SaveSummary) {
+  downloadBlob(new Blob([bytes as BlobPart], { type: "application/octet-stream" }), fileName(summary));
+}
+
+function downloadBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+const clockText = (t: number) => `${String(Math.floor(t / 3600)).padStart(2, "0")}:${String(Math.floor((t % 3600) / 60)).padStart(2, "0")}`;
+
+function describe(s: SaveSummary) {
+  return `Day ${s.day} · ${fmt.format(s.people)} people · ${ago(s.savedAt)}`;
+}
+
+/** Opens a save file's bytes as the city. */
+function openBytes(bytes: Uint8Array, from?: SaveEntry) {
+  // The open city stops; anything it still has under way finishes first.
+  setPlaying(false);
+  clearTimeout(autosaveTimer);
+  autosaveTimer = 0;
+  loadingFile = true;
+  loadedFrom = from;
+  status.textContent = "Opening the city…";
+  setBusy(true);
+  send({ type: "load", bytes });
+}
+/** The stored save being opened, if it came from this browser. */
+let loadedFrom: SaveEntry | undefined;
+/** Shown once the opened city's first state arrives (which clears the status). */
+let openedNote = "";
+
+/** The worker read a save: the viewer starts over on the loaded city. */
+function cityLoaded(summary: SaveSummary) {
+  resetView();
+  loadingFile = false;
+  headStart = 0;
+  kind = summary.kind ?? "blank";
+  seed = summary.seed ?? seed;
+  if (summary.landform !== undefined) landSelect.value = String(summary.landform);
+  cityName = summary.name || "Saved town";
+  showCityName();
+  // An autosave carries on in its own slot; a named save stays as saved
+  // until saved again.
+  autosaveId = loadedFrom && isAutosave(loadedFrom.id) ? loadedFrom.id : undefined;
+  lastAutosave = Date.now();
+  clock = summary.traffic ? summary.clock ?? 0 : 0;
+  showClock();
+  showOverlay("start", false);
+  showOverlay("loading", false);
+  openedNote =
+    summary.day === 0 && !summary.people
+      ? `Opened “${cityName}”. Press Run to watch people move in.`
+      : `Opened “${cityName}”, day ${summary.day}. Press Run to carry on.`;
+  status.textContent = openedNote;
+}
+
+async function openStored(entry: SaveEntry) {
+  const bytes = await readSave(entry.id);
+  if (!bytes) {
+    status.textContent = `“${entry.name}” is no longer saved in this browser.`;
+    void showSaves();
+    return;
+  }
+  openBytes(bytes, entry);
+}
+
+/** One row of a list of saves: open it, download it, or (twice) delete it. */
+function saveRow(entry: SaveEntry, compact = false): HTMLLIElement {
+  const li = document.createElement("li");
+  const open = document.createElement("button");
+  open.className = "save-open";
+  open.innerHTML = `<b></b><span></span>`;
+  open.querySelector("b")!.textContent = isAutosave(entry.id) ? `${entry.name} (autosave)` : entry.name;
+  open.querySelector("span")!.textContent = describe(entry);
+  open.title = `Open “${entry.name}”`;
+  open.onclick = () => void openStored(entry);
+  li.appendChild(open);
+  if (compact) return li;
+  const down = document.createElement("button");
+  down.className = "save-icon";
+  down.innerHTML = icon("download");
+  down.setAttribute("aria-label", `Download “${entry.name}”`);
+  down.title = "Download as a file";
+  down.onclick = async () => {
+    const bytes = await readSave(entry.id);
+    if (bytes) download(bytes, entry);
+  };
+  const del = document.createElement("button");
+  del.className = "save-icon danger";
+  del.innerHTML = icon("close");
+  del.setAttribute("aria-label", `Delete “${entry.name}”`);
+  del.title = "Delete (press twice)";
+  let armed = 0;
+  del.onclick = async () => {
+    if (!armed) {
+      del.classList.add("armed");
+      del.title = "Press again to delete";
+      armed = window.setTimeout(() => {
+        armed = 0;
+        del.classList.remove("armed");
+        del.title = "Delete (press twice)";
+      }, 3000);
+      return;
+    }
+    clearTimeout(armed);
+    if (entry.id === autosaveId) autosaveId = undefined;
+    await deleteSave(entry.id);
+    void showSaves();
+  };
+  li.append(down, del);
+  return li;
+}
+
+/** Refreshes the lists of saves in the city panel and the start menu. */
+async function showSaves() {
+  let saves: SaveEntry[] = [];
+  try {
+    saves = await listSaves();
+  } catch {
+    // No IndexedDB (private browsing in some browsers): files still work.
+    $("autosave-note").textContent = "This browser cannot keep saves here; download the city to keep it.";
+  }
+  saveList.replaceChildren(...saves.map((e) => saveRow(e)));
+  if (!saves.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "No saved cities yet. The city autosaves as it runs.";
+    saveList.appendChild(li);
+  }
+  const [newest, ...rest] = saves;
+  $("start-saves").hidden = !newest;
+  $("start-demo").classList.toggle("featured", !newest);
+  if (newest) {
+    $("start-continue-note").textContent = `${newest.name}: ${describe(newest)}`;
+    $("start-continue").onclick = () => void openStored(newest);
+  }
+  startSaveList.replaceChildren(...rest.slice(0, 4).map((e) => saveRow(e, true)));
+}
+
+$("save-now").onclick = () => {
+  cityName = saveName.value.trim() || cityName;
+  showCityName();
+  // The same name saves over the earlier save of that name.
+  void listSaves()
+    .catch(() => [] as SaveEntry[])
+    .then((saves) => {
+      const same = saves.find((e) => !isAutosave(e.id) && e.name === cityName);
+      status.textContent = `Saving “${cityName}”…`;
+      requestSave(same?.id ?? newSaveId());
+    });
+};
+$("save-download").onclick = () => {
+  cityName = saveName.value.trim() || cityName;
+  requestSave("download");
+};
+$("save-layout").onclick = () => {
+  cityName = saveName.value.trim() || cityName;
+  send({ type: "layout", name: cityName });
+};
+const pickFile = () => fileInput.click();
+$("save-open").onclick = pickFile;
+$("start-open").onclick = pickFile;
+fileInput.onchange = async () => {
+  const file = fileInput.files?.[0];
+  fileInput.value = "";
+  if (file) openBytes(new Uint8Array(await file.arrayBuffer()));
+};
+// Leaving the page (or hiding it on a phone): save what is there now.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") autosave();
+});
+void showSaves();
+// The "ago" times in the lists stay current.
+setInterval(() => void showSaves(), 60_000);
+
 // ?demo opens a generated town on day 0 (?demo=classic the old flat grid)
 // and ?blank a blank map, both without the start menu (for tests).
 const demoParam = params.get("demo");

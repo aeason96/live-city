@@ -43,6 +43,22 @@ it is pressed. `?demo` opens a generated town on day 0, `?demo=classic`
 the old flat grid town, `?blank` a blank map (all three skip the menu),
 and `?land=N` picks the land (0 flat to 5 coast).
 
+**Saving.** The city autosaves as it runs (a minute after the last
+autosave when a new day starts, a few seconds after an edit or a policy
+change, and when the tab is hidden), each city in a slot of its own,
+the newest three kept. **Saved cities** in the city panel saves under a
+name (the same name saves over the earlier save), **Download** saves a
+`.livecity` file and **Open file** opens one, to move a city between
+devices. The start menu offers **Continue** with the newest save and
+lists a few others. Saves live in the browser's IndexedDB
+(`src/saves.ts`); the bytes are the simulation's own save format
+(`crates/sim/src/save.rs`), with a JSON summary (name, day, people,
+clock) stored readable inside each file. A loaded city resumes at the
+saved time of day with that day's traffic replaying. **Download layout**
+saves just what was laid out (land, streets, stations, lines, lights,
+policies) as readable JSON (`docs/layouts/README.md`); **Open file**
+builds a layout file into a town on day 0.
+
 **Drawing roads** on a blank map: pick a street kind, then a shape
 (keys 1 to 4): **Straight** streets one after another; **Curve** (start,
 bend point, end; the next curve carries on smoothly from the last);
