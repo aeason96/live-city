@@ -170,11 +170,11 @@ pub const REGIONAL_SHARE: f64 = 0.5;
 const GATEWAY_SECTORS: usize = 8;
 
 /// Hours of the day in which developers decide what to build: four
-/// rounds, each what a whole day's round was when days were four times
+/// rounds, evenly spread (crews work shifts round the clock), each what a whole day's round was when days were four times
 /// shorter to play. A day stands in for months of development, and a
 /// played day lasts minutes: at this pace a town grows about as fast per
 /// minute of play as it did then.
-pub const DEVELOP_HOURS: [u64; 4] = [7, 10, 13, 16];
+pub const DEVELOP_HOURS: [u64; 4] = [0, 6, 12, 18];
 
 /// How much a city grows in a day, relative to the pace it was first
 /// tuned at: one tuned day per development round.
@@ -718,7 +718,8 @@ impl City {
     /// retail floor space, errands at offices and civic buildings.
     /// Leisure (parks and plazas) is left as configured.
     pub fn refresh_opportunities(&mut self) {
-        self.refresh_opportunities_at(SimTime::MAX);
+        // Nobody shops or works in a building still going up.
+        self.refresh_opportunities_at(self.now);
     }
 
     /// As [`City::refresh_opportunities`], counting only buildings
@@ -762,9 +763,11 @@ impl City {
         }
     }
 
-    /// Vacant homes per node: housing units minus households living there.
+    /// Vacant homes per node: housing units in finished buildings minus
+    /// households living there. Homes still under construction take
+    /// nobody (see [`lc_land::Building::ready_by`]).
     pub fn vacant_homes(&self) -> Vec<f32> {
-        self.vacant_homes_at(SimTime::MAX)
+        self.vacant_homes_at(self.now)
     }
 
     /// Vacant homes per node in buildings finished by time `t_ms`: nobody
@@ -778,9 +781,10 @@ impl City {
         v
     }
 
-    /// Vacant jobs per node: workplace units minus workers employed there.
+    /// Vacant jobs per node: workplace units in finished buildings minus
+    /// workers employed there.
     pub fn vacant_jobs(&self) -> Vec<f32> {
-        self.vacant_jobs_at(SimTime::MAX)
+        self.vacant_jobs_at(self.now)
     }
 
     /// Vacant jobs per node in buildings finished by time `t_ms`.
@@ -1029,7 +1033,8 @@ impl City {
     /// Up to `max` households move in, into homes in buildings finished
     /// by `t_ms`, where there are jobs for them in finished buildings.
     fn move_in(&mut self, loc: &Location, t_ms: SimTime, max: u32, hour: u64) -> Arrival {
-        let at_ms = (t_ms % MS_PER_DAY) as u32;
+        // Midnight at the end of the day stays in this day: 24:00.
+        let at_ms = (t_ms - self.day() * MS_PER_DAY) as u32;
         let none = Arrival {
             at_ms,
             households: 0,

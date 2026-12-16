@@ -432,6 +432,39 @@ mod tests {
     }
 
     #[test]
+    fn homes_open_only_once_built() {
+        let mut land = Land::one_parcel_per_node(2, 100.0);
+        let mut floor = [0.0; 5];
+        floor[Use::Housing.index()] = 750.0;
+        land.build(Building {
+            parcel: 1,
+            footprint_m2: 250.0,
+            floors: 3,
+            floor_m2: floor,
+            parking: 0,
+            built_day: 5,
+            start_ms: 8 * 3_600_000,
+            build_ms: 4 * 3_600_000,
+        });
+        // Started at 08:00 on day 5, four hours' work: lived in from noon.
+        let at = |d: u64, h: u64| d * MS_PER_DAY + h * 3_600_000;
+        for (t, homes) in [
+            (at(4, 23), 0.0),
+            (at(5, 9), 0.0),
+            (at(5, 11), 0.0),
+            (at(5, 12), 10.0),
+            (at(30, 0), 10.0),
+        ] {
+            assert_eq!(
+                land.units_by_node_ready(Use::Housing, 2, t)[1],
+                homes,
+                "at {t}"
+            );
+        }
+        assert_eq!(land.units_by_node(Use::Housing, 2)[1], 10.0);
+    }
+
+    #[test]
     fn relayout_keeps_buildings_on_unchanged_lots() {
         let lot = |x: f32| Lot {
             node: 0,
