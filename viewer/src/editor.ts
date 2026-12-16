@@ -18,6 +18,7 @@ import type { CityScene, PreviewLayer } from "./scene";
 import { lineColor } from "./scene";
 import type { DrawnLine, Station, ToWorker } from "./protocol";
 import { bend, circle, dist, freeform, length, project, type Point } from "./curves";
+import { PARK_STRIDE } from "./parks";
 import { lotAt, stationFits } from "./placement";
 import type { TransitKind } from "./stations";
 
@@ -449,7 +450,7 @@ export class Editor {
           break;
         }
         case "park":
-          h.textContent = `${touch ? "Tap" : "Click"} a lot to make it a park, or drag across several. Homes a short walk away are worth more and people come to spend their free time, but nobody can build there and the city pays the upkeep. ${touch ? "Tap" : "Click"} a park to give it back to developers.`;
+          h.textContent = `${touch ? "Tap" : "Click"} a lot to make it a park, or drag across several; drag on from a park to spread it over the open ground beside it. Homes a short walk away are worth more and people come to spend their free time, but nobody can build there and the city pays the upkeep. ${touch ? "Tap" : "Click"} a park to give it back to developers.`;
           break;
         case "signal":
           h.textContent = `${touch ? "Tap" : "Click"} a junction to switch its traffic lights on or off. ${this.lit.size} junctions have lights; by default every junction on an avenue does.`;
@@ -683,7 +684,14 @@ export class Editor {
   /** The city's parks changed: 8 floats per park, as in `Sim.parks`. */
   setParks(parks: Float32Array<ArrayBufferLike>, ok = true) {
     this.parks = parks;
-    if (!ok && this.parkClick) this.flash("No lot there: parks and public buildings go on the lots along streets.", true);
+    if (!ok && this.parkClick) {
+      this.flash(
+        this.tool === "park"
+          ? "No room there: parks go on the lots along streets, or onto open ground right beside a park."
+          : "No lot there: public buildings go on the lots along streets.",
+        true,
+      );
+    }
     this.parkClick = false;
   }
 
@@ -697,7 +705,7 @@ export class Editor {
   /** Whether `p` lies in one of the city's parks. */
   private inPark([x, y]: Point): boolean {
     const r = this.parks;
-    for (let i = 0; i + 8 <= r.length; i += 8) {
+    for (let i = 0; i + PARK_STRIDE <= r.length; i += PARK_STRIDE) {
       let inside = true;
       let sign = 0;
       for (let k = 0; k < 4 && inside; k++) {
@@ -1081,9 +1089,10 @@ export class Editor {
     if (this.tool === "park" || this.tool === "public") {
       const lot = lotAt(this.lots, p);
       if (!lot) {
-        // No lot: nothing would be built. A red mark says so.
+        // Off the lots a park spreads over open ground beside a park;
+        // nothing else can go there, and a red mark says so.
         this.view.setGhost("");
-        layers.push({ rings: [p], ring: 11 * px, color: BAD_COLOR, opacity: 0.9 });
+        if (this.tool === "public") layers.push({ rings: [p], ring: 11 * px, color: BAD_COLOR, opacity: 0.9 });
         return;
       }
       const kind = this.tool === "park" ? 1 : this.publicKind;

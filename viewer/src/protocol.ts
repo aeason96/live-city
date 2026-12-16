@@ -148,6 +148,8 @@ export type FromWorker =
       bridges: Uint8Array;
       /** [node, from, phase] per signalised approach: see `Sim.signals`. */
       signals: Uint32Array;
+      /** The parks as the streets left them (see `Sim.parks`): a new street can cut a park's lot. */
+      parks: Float32Array<ArrayBufferLike>;
       /** The land, sent with a new city (not after edits); absent when flat. */
       terrain?: TerrainData;
       lines: Line[];

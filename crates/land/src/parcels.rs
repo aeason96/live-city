@@ -115,6 +115,43 @@ impl Public {
 /// forecourt.
 pub const PUBLIC_COVERAGE: f32 = 0.6;
 
+/// Side of a square of park on open ground (see [`ParkCell`]), metres.
+pub const PARK_CELL_M: f32 = 5.0;
+
+/// A square of park on open ground, off the lots: where a park reaches
+/// past the lots along its street, across gaps between them or back
+/// from any street. Cell (x, y) covers [x, x + 1) × [y, y + 1) times
+/// [`PARK_CELL_M`]. It counts as park at `node`, the street corner
+/// nearest it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ParkCell {
+    pub x: i32,
+    pub y: i32,
+    pub node: NodeId,
+}
+
+impl ParkCell {
+    /// The cell holding point (x, y), as (x, y) indices.
+    pub fn index_of(x: f32, y: f32) -> (i32, i32) {
+        (
+            (x / PARK_CELL_M).floor() as i32,
+            (y / PARK_CELL_M).floor() as i32,
+        )
+    }
+
+    pub fn centre(&self) -> [f32; 2] {
+        cell_centre((self.x, self.y))
+    }
+}
+
+/// Middle of cell `c` (see [`ParkCell`]).
+pub fn cell_centre(c: (i32, i32)) -> [f32; 2] {
+    [
+        (c.0 as f32 + 0.5) * PARK_CELL_M,
+        (c.1 as f32 + 0.5) * PARK_CELL_M,
+    ]
+}
+
 /// A building: a footprint, a height and floor space per use.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Building {
@@ -207,6 +244,9 @@ pub struct Land {
     /// The lots on either side of each lot along its street (sharing its
     /// front start and front end), if any: who would share a party wall.
     pub neighbours: Vec<[Option<ParcelId>; 2]>,
+    /// Park on open ground, off the lots, sorted by (x, y).
+    #[serde(default)]
+    pub park_cells: Vec<ParkCell>,
 }
 
 impl Parcel {
@@ -236,7 +276,87 @@ impl Parcel {
     }
 }
 
+impl Parcel {
+    /// How far the point lies from this laid-out lot: 0 on it.
+    pub fn distance_to(&self, x: f32, y: f32) -> f32 {
+        if self.contains(x, y) {
+            return 0.0;
+        }
+        let c = self.corners();
+        (0..4)
+            .map(|k| segment_distance([x, y], c[k], c[(k + 1) % 4]))
+            .fold(f32::MAX, f32::min)
+    }
+}
+
+/// Distance from `p` to the segment a-b.
+pub fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len2 = (dx * dx + dy * dy).max(1e-9);
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
+    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
+}
+
 impl Land {
+    /// The park cell at index `c`, if the city keeps one there.
+    pub fn park_cell(&self, c: (i32, i32)) -> Option<usize> {
+        self.park_cells
+            .binary_search_by_key(&c, |k| (k.x, k.y))
+            .ok()
+    }
+
+    /// Adds a park cell; false if there already was one.
+    pub fn add_park_cell(&mut self, cell: ParkCell) -> bool {
+        match self
+            .park_cells
+            .binary_search_by_key(&(cell.x, cell.y), |k| (k.x, k.y))
+        {
+            Ok(_) => false,
+            Err(i) => {
+                self.park_cells.insert(i, cell);
+                true
+            }
+        }
+    }
+
+    /// Removes the park cell at `c`; false if there was none.
+    pub fn remove_park_cell(&mut self, c: (i32, i32)) -> bool {
+        match self.park_cell(c) {
+            Some(i) => {
+                self.park_cells.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether cell `c` touches a park: a park cell beside it (corners
+    /// too), or a park lot within three quarters of a cell of its middle
+    /// (so the cell meets the lot, give or take a metre).
+    pub fn touches_park(&self, c: (i32, i32)) -> bool {
+        let beside = (-1..=1).any(|dx| {
+            (-1..=1).any(|dy| (dx, dy) != (0, 0) && self.park_cell((c.0 + dx, c.1 + dy)).is_some())
+        });
+        let [x, y] = cell_centre(c);
+        beside
+            || self
+                .buildings
+                .iter()
+                .filter(|b| b.is_park())
+                .any(|b| self.parcels[b.parcel as usize].distance_to(x, y) <= PARK_CELL_M * 0.75)
+    }
+
+    /// Total park area, lots and open ground, m².
+    pub fn park_m2(&self) -> f32 {
+        let lots: f32 = self
+            .buildings
+            .iter()
+            .filter(|b| b.is_park())
+            .map(|b| self.parcels[b.parcel as usize].area_m2)
+            .sum();
+        lots + self.park_cells.len() as f32 * PARK_CELL_M * PARK_CELL_M
+    }
+
     /// The laid-out lot under a point, if any.
     pub fn parcel_at(&self, x: f32, y: f32) -> Option<ParcelId> {
         self.parcels
@@ -325,6 +445,11 @@ impl Land {
     /// front (to 0.25 m) and is deep enough for it; a building whose lot
     /// was cut up by the new streets is gone. Returns how many buildings
     /// were demolished.
+    ///
+    /// Public land is the city's, so a new street only takes the strip it
+    /// runs on: a park or public building whose lot was cut moves onto the
+    /// new lots standing on its old ground (a park onto all of them, a
+    /// public building onto the largest), sized to them.
     pub fn relayout(&mut self, lots: &[Lot]) -> usize {
         // Lots keyed by their front edge, rounded to a 0.25 m grid.
         let key = |front: &[[f32; 2]; 2]| {
@@ -342,17 +467,98 @@ impl Land {
         }
         let mut land = Land::from_lots(lots);
         let mut demolished = 0;
+        let mut moved = Vec::new();
         for b in &self.buildings {
             let old = &self.parcels[b.parcel as usize];
             let depth = self.built_depth(b);
-            match new_by_key.get(&key(&old.front)) {
-                Some(&i) if land.occupant[i].is_none() && depth <= lots[i].depth_m + 0.25 => {
+            match (b.public, new_by_key.get(&key(&old.front))) {
+                (Some(kind), Some(&i)) if land.occupant[i].is_none() => {
+                    // The same front: the city keeps it, however much of
+                    // the depth is left.
+                    let same = (lots[i].depth_m - old.depth_m).abs() <= 0.25;
+                    if !same && kind == Public::Park {
+                        // The rest of its ground may now face the new
+                        // street: that stays park too.
+                        moved.push((*old, kind, b.built_day, true));
+                    }
+                    land.build(if same {
+                        Building {
+                            parcel: i as ParcelId,
+                            ..*b
+                        }
+                    } else {
+                        Building::public(kind, i as ParcelId, lots[i].area_m2(), b.built_day)
+                    });
+                }
+                (None, Some(&i))
+                    if land.occupant[i].is_none() && depth <= lots[i].depth_m + 0.25 =>
+                {
                     land.build(Building {
                         parcel: i as ParcelId,
                         ..*b
                     });
                 }
-                _ => demolished += 1,
+                (Some(kind), _) => moved.push((*old, kind, b.built_day, false)),
+                (None, _) => demolished += 1,
+            }
+        }
+        // Public land whose lot was cut: onto the new lots on its ground,
+        // after every building that kept its lot.
+        for (old, kind, day, kept) in moved {
+            let on_old = (0..lots.len()).filter(|&i| {
+                let [a, b, c, d] = lots[i].corners();
+                let mid = [
+                    (a[0] + b[0] + c[0] + d[0]) / 4.0,
+                    (a[1] + b[1] + c[1] + d[1]) / 4.0,
+                ];
+                land.occupant[i].is_none() && old.contains(mid[0], mid[1])
+            });
+            let targets: Vec<usize> = if kind == Public::Park {
+                on_old.collect()
+            } else {
+                on_old
+                    .max_by(|&i, &j| {
+                        lots[i]
+                            .area_m2()
+                            .total_cmp(&lots[j].area_m2())
+                            .then(j.cmp(&i))
+                    })
+                    .into_iter()
+                    .collect()
+            };
+            if targets.is_empty() && !kept {
+                demolished += 1;
+            }
+            for i in targets {
+                land.build(Building::public(
+                    kind,
+                    i as ParcelId,
+                    lots[i].area_m2(),
+                    day,
+                ));
+            }
+        }
+        // Park on open ground stays off the new lots. A new lot standing
+        // mostly on it is park too; the rest of the lots take theirs back.
+        let cells = std::mem::take(&mut self.park_cells);
+        let mut covered = vec![0.0f32; lots.len()];
+        let mut under = Vec::with_capacity(cells.len());
+        for c in &cells {
+            let [x, y] = c.centre();
+            let p = land.parcel_at(x, y);
+            if let Some(p) = p {
+                covered[p as usize] += PARK_CELL_M * PARK_CELL_M;
+            }
+            under.push(p);
+        }
+        for (p, &m2) in covered.iter().enumerate() {
+            if m2 >= 0.5 * lots[p].area_m2() && land.occupant[p].is_none() {
+                land.build(Building::park(p as ParcelId, lots[p].area_m2(), 0));
+            }
+        }
+        for (c, p) in cells.iter().zip(under) {
+            if p.is_none() {
+                land.park_cells.push(*c);
             }
         }
         *self = land;
@@ -423,6 +629,11 @@ impl Land {
         for b in self.buildings.iter().filter(|b| b.is_park()) {
             let p = &self.parcels[b.parcel as usize];
             out[p.node as usize] += p.area_m2;
+        }
+        for c in &self.park_cells {
+            if let Some(a) = out.get_mut(c.node as usize) {
+                *a += PARK_CELL_M * PARK_CELL_M;
+            }
         }
         out
     }
@@ -663,5 +874,115 @@ mod tests {
         assert_eq!(land.public_use(1), Some(Public::Park));
         assert_eq!(land.clear(1).map(|b| b.is_park()), Some(true));
         assert_eq!(land.clear(1), None);
+    }
+
+    #[test]
+    fn public_land_survives_a_street_cut_through_it() {
+        let lot = |x: f32, depth: f32| Lot {
+            node: 0,
+            street: [0, 1],
+            front: [[x, 0.0], [x + 14.0, 0.0]],
+            depth_m: depth,
+        };
+        let mut land = Land::from_lots(&[lot(0.0, 28.0), lot(14.0, 28.0), lot(28.0, 28.0)]);
+        land.build(Building::park(1, land.parcels[1].area_m2, 3));
+        land.build(Building::public(
+            Public::Library,
+            2,
+            land.parcels[2].area_m2,
+            4,
+        ));
+        // A street along the back cuts every lot to 16 m deep: same fronts,
+        // so each keeps its use, sized to what is left.
+        let cut = [lot(0.0, 16.0), lot(14.0, 16.0), lot(28.0, 16.0)];
+        assert_eq!(land.relayout(&cut), 0);
+        assert_eq!(land.public_use(1), Some(Public::Park));
+        assert_eq!(
+            land.buildings[land.occupant[1].unwrap() as usize].footprint_m2,
+            14.0 * 16.0
+        );
+        assert_eq!(land.public_use(2), Some(Public::Library));
+        // The street is re-cut into lots of other widths: the park goes
+        // onto both new lots standing on its ground, the library onto the
+        // bigger of its two, and nothing is demolished.
+        let shifted = [
+            lot(0.0, 16.0),
+            Lot {
+                front: [[14.0, 0.0], [21.0, 0.0]],
+                ..lot(0.0, 16.0)
+            },
+            Lot {
+                front: [[21.0, 0.0], [28.0, 0.0]],
+                ..lot(0.0, 16.0)
+            },
+            Lot {
+                front: [[28.0, 0.0], [32.0, 0.0]],
+                ..lot(0.0, 16.0)
+            },
+            Lot {
+                front: [[32.0, 0.0], [42.0, 0.0]],
+                ..lot(0.0, 16.0)
+            },
+        ];
+        assert_eq!(land.relayout(&shifted), 0);
+        let uses: Vec<_> = (0..5).map(|p| land.public_use(p)).collect();
+        assert_eq!(
+            uses,
+            vec![
+                None,
+                Some(Public::Park),
+                Some(Public::Park),
+                None,
+                Some(Public::Library)
+            ]
+        );
+        assert_eq!(land.park_m2_by_node(1)[0], 14.0 * 16.0);
+    }
+
+    #[test]
+    fn park_cells_grow_from_a_park_and_keep_off_new_lots() {
+        let lot = |x: f32| Lot {
+            node: 0,
+            street: [0, 1],
+            front: [[x, 0.0], [x + 10.0, 0.0]],
+            depth_m: 20.0,
+        };
+        let mut land = Land::from_lots(&[lot(0.0), lot(10.0)]);
+        land.build(Building::park(0, land.parcels[0].area_m2, 1));
+        let cell = |x, y| ParkCell { x, y, node: 0 };
+        // Behind the park lot (it reaches y = 20): touches. Far off: does not.
+        assert!(land.touches_park((1, 4)));
+        assert!(!land.touches_park((1, 8)));
+        assert!(land.add_park_cell(cell(1, 4)));
+        assert!(!land.add_park_cell(cell(1, 4)));
+        // Now the next one out touches the cell.
+        assert!(land.touches_park((1, 5)));
+        land.add_park_cell(cell(0, 4));
+        land.add_park_cell(cell(1, 5));
+        assert_eq!(
+            land.park_cells
+                .iter()
+                .map(|c| (c.x, c.y))
+                .collect::<Vec<_>>(),
+            vec![(0, 4), (1, 4), (1, 5)]
+        );
+        assert_eq!(land.park_m2(), 200.0 + 75.0);
+        assert_eq!(land.park_m2_by_node(1)[0], 275.0);
+        // The park's lot, laid out deeper over two of the cells, stays
+        // park; the cells under it go.
+        let deep = Lot {
+            depth_m: 25.0,
+            ..lot(0.0)
+        };
+        land.relayout(&[deep, lot(10.0)]);
+        assert_eq!(
+            land.park_cells
+                .iter()
+                .map(|c| (c.x, c.y))
+                .collect::<Vec<_>>(),
+            vec![(1, 5)]
+        );
+        assert!(land.remove_park_cell((1, 5)));
+        assert!(!land.remove_park_cell((1, 5)));
     }
 }
