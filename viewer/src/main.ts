@@ -183,7 +183,10 @@ function applyState(m: State) {
     volume = m.traffic.volume;
     const s = m.traffic.stats;
     setStat("congestion", `${s.congestion_index.toFixed(2)}×`, s.congestion_index > 1.5 ? "down" : undefined);
-    status.textContent = `${fmt.format(s.trips)} trips today, ${fmt.format(s.car_trips)} by car, ${s.mean_car_minutes.toFixed(1)} min average drive (worked out in ${(m.ms / 1000).toFixed(1)} s)`;
+    // The day's numbers go in the city panel only, not up on the map;
+    // any "overnight…" toast goes away.
+    status.textContent = "";
+    $("status-copy").textContent = `${fmt.format(s.trips)} trips today, ${fmt.format(s.car_trips)} by car, ${s.mean_car_minutes.toFixed(1)} min average drive (worked out in ${(m.ms / 1000).toFixed(1)} s)`;
     view.colorStreets(layers.traffic ? volume : undefined);
     haveDay = true;
     waitingDay = false;
@@ -359,6 +362,7 @@ new ResizeObserver(() =>
 let statusTimer = 0;
 new MutationObserver(() => {
   const text = status.textContent ?? "";
+  if (!text) return;
   $("status-copy").textContent = text;
   status.classList.remove("quiet");
   clearTimeout(statusTimer);
