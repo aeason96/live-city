@@ -2,7 +2,7 @@
 // it is given; contains no simulation rules.
 import * as THREE from "three";
 import { MapControls } from "three/examples/jsm/controls/MapControls.js";
-import { BUILT_DAY, STRIDE as BUILDING_STRIDE, Site, buildBuildings } from "./buildings";
+import { BUILT_DAY, LANE, STRIDE as BUILDING_STRIDE, Site, WEALTH, buildBuildings } from "./buildings";
 import { hash01, liftGeometry } from "./mesh";
 import { buildParks } from "./parks";
 import type { Line, Station } from "./protocol";
@@ -120,6 +120,11 @@ export class CityScene {
   private transit = new THREE.Group();
   private transitMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   private preview = new THREE.Group();
+  /** See-through model of what a click would build, and what it shows (see `setGhost`). */
+  private ghost = new THREE.Group();
+  private ghostKey = "";
+  /** Streets at each node: the node at the other end and the street's kind. */
+  private around = new Map<number, [number, number][]>();
   private fleet = new Fleet(20000, 400);
   private signalHeads = new SignalHeads();
 
@@ -162,7 +167,7 @@ export class CityScene {
     this.scene.add(sun, this.sky.dome);
     this.setSkyTime(12 * 3600);
 
-    this.scene.add(this.fleet.cars, this.fleet.beams, this.fleet.transit, this.fleet.walkers, this.fleet.cyclists, this.lines, this.transit, this.preview, this.signalHeads.group);
+    this.scene.add(this.fleet.cars, this.fleet.beams, this.fleet.transit, this.fleet.walkers, this.fleet.cyclists, this.lines, this.transit, this.preview, this.ghost, this.signalHeads.group);
 
     window.addEventListener("resize", () => this.resize());
     this.resize();
@@ -412,7 +417,7 @@ export class CityScene {
     for (const child of this.transit.children) (child as THREE.Mesh).geometry?.dispose();
     this.transit.clear();
     // Streets at each node, for which way a station faces and how wide the street is.
-    const around = new Map<number, [number, number][]>();
+    const around = (this.around = new Map<number, [number, number][]>());
     for (let i = 0; i < streets.length; i += 4) {
       if (streets[i + 2] === 4) continue; // removed
       for (const [a, b] of [[streets[i], streets[i + 1]], [streets[i + 1], streets[i]]]) {
@@ -421,24 +426,9 @@ export class CityScene {
         around.set(a, list);
       }
     }
-    const kerb = (a: number, b: number) => (CARRIAGEWAY_M[around.get(a)?.find(([n]) => n === b)?.[1] ?? 1] ?? 8) / 2;
+    const kerb = (a: number, b: number) => this.kerb(a, b);
     const isStation = new Set(stations.map((st) => `${st.vehicle}:${st.node}`));
-    /** A model in its local frame (x along `a` to `b`, z out from the right kerb) placed at node `a`. */
-    const place = (geo: THREE.BufferGeometry, a: number, b: number, back = false) => {
-      const [ax, az] = pos(a);
-      const [bx, bz] = pos(b);
-      const len = Math.hypot(bx - ax, bz - az) || 1;
-      let [dx, dz] = [(bx - ax) / len, (bz - az) / len];
-      if (back) [dx, dz] = [-dx, -dz];
-      const off = kerb(a, b);
-      const m = new THREE.Mesh(geo, this.transitMat);
-      const [x, z] = [ax - dz * off, az + dx * off];
-      m.position.set(x, this.sceneLift(ax, az), z);
-      m.rotation.y = Math.atan2(-dz, dx);
-      m.castShadow = true;
-      m.receiveShadow = true;
-      this.transit.add(m);
-    };
+    const place = (geo: THREE.BufferGeometry, a: number, b: number, back = false) => this.transit.add(this.placeTransit(geo, a, b, back));
     // Each frequency line is one route per direction: draw each name once.
     const seen = new Set<string>();
     const startColor = new Map<string, number>();
@@ -503,6 +493,126 @@ export class CityScene {
       const color = startColor.get(key) ?? STATION_COLOR[kind];
       place(stationGeometry(kind, new THREE.Color(color), kerb(st.node, next)), st.node, next);
     }
+  }
+
+  /** Half the carriageway of the street from node `a` to `b`: how far out its kerb is, metres. */
+  private kerb(a: number, b: number): number {
+    return (CARRIAGEWAY_M[this.around.get(a)?.find(([n]) => n === b)?.[1] ?? 1] ?? 8) / 2;
+  }
+
+  /**
+   * A transit model in its local frame (x along node `a` to `b`, or back
+   * the other way, z out from the right kerb) placed at node `a`.
+   */
+  private placeTransit(geo: THREE.BufferGeometry, a: number, b: number, back = false): THREE.Mesh {
+    const positions = this.positions!;
+    const pos = (n: number) => toScene(positions[2 * n], positions[2 * n + 1], this.centre);
+    const [ax, az] = pos(a);
+    const [bx, bz] = pos(b);
+    const len = Math.hypot(bx - ax, bz - az) || 1;
+    let [dx, dz] = [(bx - ax) / len, (bz - az) / len];
+    if (back) [dx, dz] = [-dx, -dz];
+    const off = this.kerb(a, b);
+    const m = new THREE.Mesh(geo, this.transitMat);
+    const [x, z] = [ax - dz * off, az + dx * off];
+    m.position.set(x, this.sceneLift(ax, az), z);
+    m.rotation.y = Math.atan2(-dz, dx);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    return m;
+  }
+
+  /**
+   * Shows what a click would build, see-through, where it would stand:
+   * `make` builds it (in scene coordinates, e.g. with `stationModel`),
+   * called again only when `key` changes. `ok` false tints it red: the
+   * click would not build it there (or would take it down). No `make`
+   * clears it.
+   */
+  setGhost(key: string, ok = true, make?: () => THREE.Object3D | undefined) {
+    const full = make ? `${key}|${ok}` : "";
+    if (full === this.ghostKey) return;
+    this.ghostKey = full;
+    this.invalidate();
+    // The ghost's geometry and materials are its own (stations' shared one aside).
+    this.ghost.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      o.geometry.dispose();
+      if (o.material !== this.transitMat) (o.material as THREE.Material).dispose();
+    });
+    this.ghost.clear();
+    const model = make?.();
+    if (!model) return;
+    // A tint of its own colours, or red. Drawn after the city, over
+    // whatever stands there now (the building it would replace, the
+    // street it stands by), so it is always in plain view.
+    const mat = ok
+      ? new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: GHOST_OPACITY, emissive: new THREE.Color(GHOST_TINT), emissiveIntensity: 0.18 })
+      : new THREE.MeshLambertMaterial({ color: GHOST_BAD, transparent: true, opacity: GHOST_OPACITY, emissive: new THREE.Color(GHOST_BAD), emissiveIntensity: 0.4 });
+    // Just before it draws, forget the city's depths: the model hides
+    // its own far side but nothing of the city hides it.
+    const clear = new THREE.Mesh(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0, 0, 0, 0], 3)), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0 }));
+    clear.frustumCulled = false;
+    clear.renderOrder = GHOST_ORDER - 1;
+    clear.onBeforeRender = (renderer) => renderer.clearDepth();
+    this.ghost.add(clear);
+    model.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      const old = o.material as THREE.Material | THREE.Material[];
+      // Shared materials (stations') stay; ones made for the model go.
+      for (const m of Array.isArray(old) ? old : [old]) if (m !== this.transitMat) m.dispose();
+      o.material = mat;
+      o.castShadow = false;
+      o.receiveShadow = false;
+      o.renderOrder = GHOST_ORDER;
+    });
+    this.ghost.add(model);
+  }
+
+  /**
+   * A station (`stop` false) or a stop of `kind` at node `node`, facing
+   * along the street to `toward` (or back from it), as the scene draws
+   * one built there. Without `toward`, along the first street there, as a
+   * new station stands. Undefined if no street meets the node.
+   */
+  stationModel(kind: TransitKind, node: number, stop: boolean, toward?: number, back = false): THREE.Object3D | undefined {
+    const next = toward ?? this.around.get(node)?.[0]?.[0];
+    if (next === undefined || !this.positions) return undefined;
+    const accent = new THREE.Color(STATION_COLOR[kind]);
+    const geo = stop ? stopGeometry(kind, accent) : stationGeometry(kind, accent, this.kerb(node, next));
+    return this.placeTransit(geo, node, next, back);
+  }
+
+  /** Traffic lights on every street into junction `node`, as switching them on puts them up. */
+  signalsModel(node: number): THREE.Object3D | undefined {
+    const ends = this.around.get(node);
+    if (!ends?.length || !this.positions || !this.streetRecords) return undefined;
+    const approaches = new Uint32Array(ends.flatMap(([from]) => [node, from, 0]));
+    const heads = new SignalHeads();
+    const positions = this.positions;
+    heads.set(approaches, this.streetRecords, positions, (n) => toScene(positions[2 * n], positions[2 * n + 1], this.centre), this.sceneLift);
+    return heads.group;
+  }
+
+  /**
+   * What the city puts up on a lot: a park (`floors` 0) on its corners
+   * (front start, front end, back end, back start), else a public
+   * building of `floors` storeys covering `footprint` m², as in
+   * `Sim.buildings`. `lane` for a lot no van can reach.
+   */
+  lotModel(corners: [number, number][], footprint: number, floors: number, lane = false): THREE.Object3D {
+    const toS = (x: number, y: number) => toScene(x, y, this.centre);
+    const ground = (x: number, y: number) => this.groundHeight(x, y);
+    if (floors <= 0) return buildParks(new Float32Array([...corners.flat(), 0]), toS, ground);
+    const [[x0, y0], [x1, y1], , [x3, y3]] = corners;
+    const record = new Float32Array(BUILDING_STRIDE);
+    record.set([x0, y0, x1, y1, Math.hypot(x3 - x0, y3 - y0), footprint, floors]);
+    // Civic floor space only; the neighbourhood's wealth halfway.
+    record[11] = footprint * floors;
+    record[BUILT_DAY] = -1;
+    record[WEALTH] = 0.5;
+    record[LANE] = lane ? 1 : 0;
+    return buildBuildings(record, toS, ground);
   }
 
   /** Where a screen point hits the ground, in simulation metres. */
@@ -869,6 +979,13 @@ export class CityScene {
   }
 
 }
+/** How see-through a ghost of what a click would build is, and its tints: a placement that works, and one that does not. */
+const GHOST_OPACITY = 0.8;
+/** Ghosts draw after the city (transparent things go last, in this order) and before the flat previews (10 on). */
+const GHOST_ORDER = 5;
+const GHOST_TINT = 0x2ecc71;
+const GHOST_BAD = 0xe74c3c;
+
 /** Removes and frees everything in a group. */
 function clearGroup(g: THREE.Group) {
   for (const c of [...g.children]) {
