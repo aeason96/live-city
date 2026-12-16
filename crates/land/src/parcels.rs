@@ -3,6 +3,9 @@
 use crate::lots::Lot;
 use lc_network::NodeId;
 
+/// Milliseconds in a simulated day.
+pub const MS_PER_DAY: u64 = 24 * 60 * 60 * 1000;
+
 pub type ParcelId = u32;
 pub type BuildingId = u32;
 
@@ -79,11 +82,29 @@ pub struct Building {
     pub floor_m2: [f32; 5],
     /// Parking spaces provided on site.
     pub parking: u32,
-    /// Simulated day it was completed.
+    /// Simulated day construction started on.
     pub built_day: u32,
+    /// When construction started, ms after midnight of `built_day`.
+    #[serde(default)]
+    pub start_ms: u32,
+    /// How long construction takes, ms. Zero (as in older saves): it
+    /// stands finished from the start of `built_day`.
+    #[serde(default)]
+    pub build_ms: u32,
 }
 
 impl Building {
+    /// Simulation time (ms) at which it is finished and can be lived and
+    /// worked in.
+    pub fn ready_ms(&self) -> u64 {
+        self.built_day as u64 * MS_PER_DAY + self.start_ms as u64 + self.build_ms as u64
+    }
+
+    /// Is it finished at simulation time `t_ms`?
+    pub fn ready_by(&self, t_ms: u64) -> bool {
+        self.ready_ms() <= t_ms
+    }
+
     pub fn total_floor_m2(&self) -> f32 {
         self.floor_m2.iter().sum()
     }
@@ -292,8 +313,14 @@ impl Land {
 
     /// Total floor area of one use at each network node.
     pub fn floor_by_node(&self, u: Use, node_count: usize) -> Vec<f32> {
+        self.floor_by_node_ready(u, node_count, u64::MAX)
+    }
+
+    /// Floor area of one use at each node in buildings finished by
+    /// simulation time `t_ms` (see [`Building::ready_by`]).
+    pub fn floor_by_node_ready(&self, u: Use, node_count: usize, t_ms: u64) -> Vec<f32> {
         let mut out = vec![0.0; node_count];
-        for b in &self.buildings {
+        for b in self.buildings.iter().filter(|b| b.ready_by(t_ms)) {
             let node = self.parcels[b.parcel as usize].node as usize;
             out[node] += b.floor_m2[u.index()];
         }
@@ -303,6 +330,15 @@ impl Land {
     /// Homes or jobs of one use at each network node.
     pub fn units_by_node(&self, u: Use, node_count: usize) -> Vec<f32> {
         self.floor_by_node(u, node_count)
+            .into_iter()
+            .map(|a| a / u.m2_per_unit())
+            .collect()
+    }
+
+    /// Homes or jobs of one use at each node in buildings finished by
+    /// simulation time `t_ms`.
+    pub fn units_by_node_ready(&self, u: Use, node_count: usize, t_ms: u64) -> Vec<f32> {
+        self.floor_by_node_ready(u, node_count, t_ms)
             .into_iter()
             .map(|a| a / u.m2_per_unit())
             .collect()
@@ -378,6 +414,8 @@ mod tests {
             floor_m2: floor,
             parking: 0,
             built_day: 0,
+            start_ms: 0,
+            build_ms: 0,
         };
         let id = land.build(b);
         assert_eq!(land.units_by_node(Use::Housing, 4)[2], 10.0);
@@ -414,6 +452,8 @@ mod tests {
             floor_m2: [600.0, 0.0, 0.0, 0.0, 0.0],
             parking: 0,
             built_day: 4,
+            start_ms: 0,
+            build_ms: 0,
         };
         land.build(Building { parcel: 2, ..b });
         land.build(Building { parcel: 1, ..b });

@@ -433,6 +433,8 @@ pub fn price(
                 floor_m2: floor,
                 parking: spaces as u32,
                 built_day: 0,
+                start_ms: 0,
+                build_ms: 0,
             },
             value,
             cost,
@@ -685,6 +687,8 @@ fn price_free_site(land: &Land, p: usize, market: &Market) -> f32 {
             floor_m2: [0.0; 5],
             parking: 0,
             built_day: 0,
+            start_ms: 0,
+            build_ms: 0,
         },
         value: 0.0,
         cost: 1.0,
@@ -951,6 +955,8 @@ mod tests {
                         floor_m2: demand.map(|d| d * supplied),
                         parking: 0,
                         built_day: 0,
+                        start_ms: 0,
+                        build_ms: 0,
                     });
                     let loc = flat_location(2, access);
                     let a = appraise(&land, &loc, &rules, &market, 0);

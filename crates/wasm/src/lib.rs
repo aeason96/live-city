@@ -20,7 +20,7 @@ pub const SHAPE_FREEFORM: u32 = 2;
 pub const SHAPE_CIRCLE: u32 = 3;
 
 /// Floats per building record in [`Sim::buildings`].
-pub const BUILDING_STRIDE: usize = 15;
+pub const BUILDING_STRIDE: usize = 17;
 /// Floats per mover position: `[x, y, dir_x, dir_y]`.
 pub const MOVER_STRIDE: usize = 4;
 /// Floats per car record in [`Sim::cars_at`]: a mover plus the car's id.
@@ -484,8 +484,11 @@ impl Sim {
     /// One record per building, [`BUILDING_STRIDE`] floats each:
     /// `[x0, y0, x1, y1, lot_depth_m, footprint_m2, floors, housing_m2,
     /// retail_m2, office_m2, workshop_m2, civic_m2, built_day, wealth,
-    /// lane]`, where `built_day` is the day whose night it went up in:
-    /// buildings put up overnight before [`Sim::day`] `d` carry `d - 1`;
+    /// lane, start_h, build_h]`, where `built_day` is the day construction
+    /// started on, `start_h` the hour of that day it started (fractional)
+    /// and `build_h` how many hours it takes; it is finished from
+    /// `built_day * 24 + start_h + build_h` hours (0, 0 for buildings that
+    /// stood finished from the start of `built_day`);
     /// `wealth` is how well off its neighbourhood is, 0..1 (see
     /// `City::area_wealth`); `lane` is 1 on a lot no van can reach (an
     /// alley), else 0. The lot's front edge
@@ -505,6 +508,8 @@ impl Sim {
             out.push(b.built_day as f32);
             out.push(wealth[b.parcel as usize]);
             out.push(if p.vehicle_access { 0.0 } else { 1.0 });
+            out.push(b.start_ms as f32 / 3_600_000.0);
+            out.push(b.build_ms as f32 / 3_600_000.0);
         }
         out
     }
@@ -533,6 +538,17 @@ impl Sim {
             })
             .collect();
         format!("[{}]", items.join(","))
+    }
+
+    /// Households that moved in today: `[seconds after midnight,
+    /// households, people]` per arrival, in time order (see
+    /// `City::grow_day`).
+    pub fn arrivals_today(&self) -> Vec<u32> {
+        self.city
+            .arrivals_today
+            .iter()
+            .flat_map(|a| [a.at_ms / 1000, a.households, a.people])
+            .collect()
     }
 
     /// Advances one day of growth: developers build, people move in.

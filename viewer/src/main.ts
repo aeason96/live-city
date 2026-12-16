@@ -213,16 +213,14 @@ function handle(m: FromWorker) {
 
 function applyState(m: State) {
   setStat("day", String(m.day));
-  setStat("households", fmt.format(m.households));
-  today = { day: m.day, households: m.households };
+  today = { day: m.day, households: m.households, people: m.people, arrivals: m.arrivals };
+  shownArrivals = -1;
   showClock();
-  setStat("people", fmt.format(m.people));
   setStat("buildings", fmt.format(m.buildings.length / BUILDING_STRIDE));
   const bal = m.budget.balance;
   setStat("budget", `${bal < 0 ? "−" : "+"}${fmt.format(Math.abs(bal))}`, bal < 0 ? "down" : bal > 0 ? "up" : undefined);
   // On a running day, today's new buildings go up as the clock runs.
-  // Those put up overnight carry yesterday's day number.
-  view.setBuildings(m.buildings, m.traffic ? m.day - 1 : -1);
+  view.setBuildings(m.buildings, m.traffic ? m.day : -1);
   if (m.traffic) {
     volume = m.traffic.volume;
     const s = m.traffic.stats;
@@ -260,16 +258,16 @@ function applyState(m: State) {
  * The days are grown in small steps on the worker (growth only, no
  * traffic) while a progress card shows how far it has got.
  */
-const DEMO_START_DAY = 50;
-const HEAD_START_STEP = 2;
+const DEMO_START_DAY = 12;
+const HEAD_START_STEP = 1;
 /** Day the city is being grown to; 0 when not growing ahead. */
 let headStart = 0;
 const LOADING_NOTES = [
   [0, "Laying out streets…"],
-  [5, "The first families move in…"],
-  [15, "Shops open where people walk past…"],
-  [25, "Offices and workshops follow the workers…"],
-  [38, "Land values rise near the busy corners…"],
+  [1, "The first families move in…"],
+  [4, "Shops open where people walk past…"],
+  [6, "Offices and workshops follow the workers…"],
+  [9, "Land values rise near the busy corners…"],
 ] as const;
 
 function continueHeadStart(day: number, households: number) {
@@ -452,7 +450,29 @@ const slider = $<HTMLInputElement>("time");
 const speed = $<HTMLSelectElement>("speed");
 let clock = 0;
 let moversPending = false;
-let today = { day: 0, households: 0 };
+/** Today's day number and who lives here by its end; `arrivals` (see the worker's state) says when they moved in. */
+let today = { day: 0, households: 0, people: 0, arrivals: [] as number[] };
+/** Move-ins already counted in the shown population; -1 to count again. */
+let shownArrivals = -1;
+
+/** Households and people moved in by the clock: today's later arrivals are not here yet. */
+function showPopulation() {
+  const a = today.arrivals;
+  // With no day running, the city is shown as it stands at day's end.
+  const t = haveDay || waitingDay ? clock : Infinity;
+  let k = 0;
+  while (k < a.length && a[k] <= t) k += 3;
+  if (k === shownArrivals) return;
+  shownArrivals = k;
+  let households = today.households;
+  let people = today.people;
+  for (let i = k; i < a.length; i += 3) {
+    households -= a[i + 1];
+    people -= a[i + 2];
+  }
+  setStat("households", fmt.format(households));
+  setStat("people", fmt.format(people));
+}
 let lastFrame = performance.now();
 
 function showClock() {
@@ -466,6 +486,7 @@ function showClock() {
   slider.value = String(Math.floor(clock));
   fill(slider);
   if (haveDay) view.setTimeOfDay(clock);
+  showPopulation();
   // Day and night follow the clock while a day runs; with no day to show
   // (drawing a new town, growth only) the town stands in daylight.
   view.setSkyTime(haveDay || waitingDay ? clock : NO_DAY_LIGHT);
@@ -488,10 +509,14 @@ function slowMotion() {
   return Math.min(MAX_SLOW, Math.max(1, Number(speed.value) / MOTION_SPEED));
 }
 
-/** Late night, when the streets are nearly empty, the clock runs faster. */
+/**
+ * Late night, when the streets are nearly empty, the clock runs twice as
+ * fast: at 2× a day lasts about three and a half minutes, about half a
+ * minute of it dark.
+ */
 function nightFactor(t: number) {
   const night = t < 5.5 * 3600 || t >= 22.5 * 3600;
-  return night ? Math.max(1, 3600 / Number(speed.value)) * 2 : 1;
+  return night ? 2 : 1;
 }
 
 function requestMovers() {
@@ -516,7 +541,7 @@ showMotionNote();
 
 // Speed buttons (1×, 2×, 3×) drive the hidden select the clock reads.
 const speedBox = $("speeds");
-const SPEED_TIPS: Record<string, string> = { "300": "5 game minutes a second", "1200": "20 game minutes a second", "6000": "100 game minutes a second" };
+const SPEED_TIPS: Record<string, string> = { "120": "2 game minutes a second", "360": "6 game minutes a second", "1200": "20 game minutes a second" };
 for (const o of speed.options) {
   const b = document.createElement("button");
   b.textContent = o.textContent;

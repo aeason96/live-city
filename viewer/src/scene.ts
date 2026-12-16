@@ -2,8 +2,8 @@
 // it is given; contains no simulation rules.
 import * as THREE from "three";
 import { MapControls } from "three/examples/jsm/controls/MapControls.js";
-import { BUILT_DAY, STRIDE as BUILDING_STRIDE, Site, buildBuildings } from "./buildings";
-import { hash01, liftGeometry } from "./mesh";
+import { BUILD_H, BUILT_DAY, START_H, STRIDE as BUILDING_STRIDE, Site, buildBuildings } from "./buildings";
+import { liftGeometry } from "./mesh";
 import type { Line, Station } from "./protocol";
 import type { Box } from "./terrain";
 import { Roads, junctions, pairKey, recordsByPair } from "./roads";
@@ -688,9 +688,11 @@ export class CityScene {
   }
 
   /**
-   * Replaces all buildings with the given records. Buildings that went up
-   * on `today` are drawn as construction sites; [`setTimeOfDay`] then
-   * raises them through the working day. Without `today`, all are finished.
+   * Replaces all buildings with the given records. Buildings not yet
+   * finished at the start of day `today` are drawn as construction sites:
+   * [`setTimeOfDay`] shows each from the hour its crew starts and raises
+   * it until the hour it is done, which may be tomorrow. Without `today`,
+   * all are finished.
    */
   setBuildings(records: Float32Array, today = -1) {
     this.invalidate();
@@ -711,17 +713,15 @@ export class CityScene {
     const finished: number[] = [];
     for (let i = 0; i < n; i++) {
       const rec = records.subarray(i * BUILDING_STRIDE, (i + 1) * BUILDING_STRIDE);
-      if (rec[BUILT_DAY] !== today) {
+      // Seconds after today's midnight; the simulation sets the times.
+      const start = ((rec[BUILT_DAY] - today) * 24 + rec[START_H]) * 3600;
+      const end = start + rec[BUILD_H] * 3600;
+      if (today < 0 || end <= 0) {
         finished.push(i);
         continue;
       }
       const site = new Site(rec, toS, ground);
-      // Crews start between 06:30 and 09:30; a storey takes most of an
-      // hour, and every site is done by evening. (Real building takes
-      // months: the day stands in for that time.)
-      const start = (6.5 + 3 * hash01(rec[0], rec[1], 7)) * 3600;
-      const hours = Math.min(20.5 * 3600 - start, (2 + 0.8 * rec[6]) * 3600);
-      this.sites.push({ site, start, end: start + hours });
+      this.sites.push({ site, start, end: Math.max(end, start + 1) });
       this.scene.add(site.group);
     }
     const kept = new Float32Array(finished.length * BUILDING_STRIDE);
@@ -769,7 +769,11 @@ export class CityScene {
   setTimeOfDay(seconds: number) {
     if (seconds !== this.clock && this.sites.length) this.invalidate();
     this.clock = seconds;
-    for (const { site, start, end } of this.sites) site.set((seconds - start) / (end - start));
+    for (const { site, start, end } of this.sites) {
+      // The lot stays empty until the crew arrives.
+      site.group.visible = seconds >= start;
+      site.set((seconds - start) / (end - start));
+    }
   }
 
 }

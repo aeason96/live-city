@@ -153,8 +153,13 @@ export type FromWorker =
       day: number;
       households: number;
       people: number;
-      /** 13 floats per building, see crates/wasm. */
+      /** 17 floats per building, see crates/wasm. */
       buildings: Float32Array;
+      /**
+       * Today's move-ins, 3 numbers each: seconds after midnight,
+       * households, people. `households` and `people` already count them.
+       */
+      arrivals: number[];
       budget: Budget;
       /** Present after a traffic day. */
       traffic?: { stats: TrafficStats; volume: Uint32Array };

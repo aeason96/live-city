@@ -196,13 +196,13 @@ fn towns_build_what_they_can_fill() -> Scenario {
 fn houses_fill_the_edge() -> Scenario {
     Scenario {
         name: "detached_houses_fill_the_edge",
-        description: "The sandbox town grown for 80 days: detached houses (one or two homes in a yard) make up most buildings more than 900 m from the centre, where rents are too low for flats to pay, and almost none within 300 m of it, where flats earn far more from the same lot.",
+        description: "The sandbox town grown for 20 days: detached houses (one or two homes in a yard) make up most buildings more than 900 m from the centre, where rents are too low for flats to pay, and almost none within 300 m of it, where flats earn far more from the same lot.",
         seed: 81,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
             let mut c = sandbox_town(city.seed);
-            for _ in 0..80 {
+            for _ in 0..20 {
                 c.grow_day(0.1);
             }
             let centre = 20.0 * 100.0;
@@ -256,7 +256,7 @@ fn sprawl_costs_more() -> Scenario {
         measure: |city| {
             let mut m = Metrics::default();
             for (label, floors) in [("compact", 8u8), ("sprawl", 3u8)] {
-                let c = grown_town(city.seed, floors, 80);
+                let c = grown_town(city.seed, floors, 20);
                 let b = c.budget();
                 let residents = c.population.person_count().max(1) as f64;
                 m.set(&format!("{label}_residents"), residents);
@@ -317,7 +317,7 @@ fn land_value_tax() -> Scenario {
 fn city_grows() -> Scenario {
     Scenario {
         name: "city_grows_from_its_economy",
-        description: "Empty land and 3,000 export jobs: over 120 days developers build, people move in, and the town settles where jobs, homes and workers balance.",
+        description: "Empty land and 3,000 export jobs: over 30 days developers build, people move in, and the town settles where jobs, homes and workers balance.",
         seed: 71,
         days: 0,
         build: |seed| grid_town(seed, 0),
@@ -326,9 +326,9 @@ fn city_grows() -> Scenario {
             city.lay_out_lots();
             city.base_jobs = 3_000;
             let mut m = Metrics::default();
-            for day in 1..=120 {
+            for day in 1..=30 {
                 city.grow_day(0.1);
-                if day % 40 == 0 {
+                if day % 10 == 0 {
                     m.set(&format!("households_day{day}"), city.population.household_count() as f64);
                 }
             }
@@ -349,11 +349,11 @@ fn city_grows() -> Scenario {
             m
         },
         check: |m| {
-            let h40 = m.get("households_day40").unwrap();
-            let h80 = m.get("households_day80").unwrap();
-            let h120 = m.get("households_day120").unwrap();
+            let h40 = m.get("households_day10").unwrap();
+            let h80 = m.get("households_day20").unwrap();
+            let h120 = m.get("households_day30").unwrap();
             if h40 < 500.0 || h120 <= h40 {
-                return Err(format!("town did not grow: {h40} households on day 40, {h120} on day 120"));
+                return Err(format!("town did not grow: {h40} households on day 10, {h120} on day 30"));
             }
             // Growth should slow as the economy's jobs fill up.
             if h120 - h80 >= h80 - h40 {
@@ -632,7 +632,7 @@ fn curved_streets_work_like_straight_ones() -> Scenario {
             m.set("arc_m", (r * a) as f64);
             m.set("chord_m", (2.0 * r * (a / 2.0).sin()) as f64);
 
-            for _ in 0..35 {
+            for _ in 0..9 {
                 city.grow_day(0.2);
             }
             let on_ring = |n: u32| outer.contains(&n);
@@ -2886,7 +2886,7 @@ fn alleys_cut_only_what_they_cross() -> Scenario {
                 city.draw_street([0.0, v], [1200.0, v], kind);
                 city.draw_street([v, 0.0], [v, 1200.0], kind);
             }
-            for _ in 0..30 {
+            for _ in 0..8 {
                 city.grow_day(0.1);
             }
             let before = city.land.buildings.len();
@@ -2943,7 +2943,7 @@ fn alleys_cut_only_what_they_cross() -> Scenario {
                     probes.iter().any(|&q| alleys.iter().any(|&s| near(q, s) < 1.7))
                 })
                 .count();
-            for _ in 0..15 {
+            for _ in 0..4 {
                 city.grow_day(0.1);
             }
             let on_alley = city

@@ -23,12 +23,17 @@ import * as Lanes from "./lanes";
 /**
  * Floats per building record: lot front edge x0, y0, x1, y1 (metres), lot
  * depth, footprint m², floors, floor m² per use (5), the day it went up,
- * how well off its neighbourhood is (0..1) and 1 if it stands on a lane
- * no van can reach (an alley).
+ * how well off its neighbourhood is (0..1), 1 if it stands on a lane
+ * no van can reach (an alley), the hour of that day construction started
+ * and how many hours it takes.
  */
-export const STRIDE = 15;
-/** Index of the day a building went up, within its record. */
+export const STRIDE = 17;
+/** Index of the day construction started, within its record. */
 export const BUILT_DAY = 12;
+/** Index of the hour of `BUILT_DAY` construction started (0, 0: finished from the start of that day). */
+export const START_H = 15;
+/** Index of how many hours construction takes. */
+export const BUILD_H = 16;
 /** Index of the neighbourhood's wealth, 0..1, within a record. */
 export const WEALTH = 13;
 /** Index of the lane flag within a record. */

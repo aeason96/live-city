@@ -5,7 +5,7 @@ import type { TerrainData } from "./terrain";
 import type { SaveSummary } from "./saves";
 
 /** Floats per building record in `Sim.buildings`. */
-const BUILDING_STRIDE = 15;
+const BUILDING_STRIDE = 17;
 
 let sim: Sim | undefined;
 const ready = init();
@@ -69,6 +69,7 @@ function sendState(start: number, run?: (sim: Sim) => string) {
     households: sim.households(),
     people: sim.people(),
     buildings,
+    arrivals: Array.from(sim.arrivals_today()),
     budget: JSON.parse(sim.budget_json()),
     traffic,
     ms: performance.now() - start,
