@@ -66,7 +66,9 @@ pub struct City {
     pub incommuters: Vec<(NodeId, NodeId)>,
     pub opportunities: Opportunities,
     pub choice: ChoiceParams,
-    /// Trips planned for the current day.
+    /// Trips planned for the current day. Not saved: worked out again by
+    /// [`City::replay_today`] (or the next day) after loading.
+    #[serde(skip)]
     pub trips: Vec<Trip>,
     /// Driving time per edge (ms) that people expect, learned from
     /// previous days. Starts at free flow.
@@ -80,9 +82,12 @@ pub struct City {
     /// When true, traffic days keep every car's link exit times in
     /// [`City::last_drive`] so a viewer can replay the day.
     pub record_drives: bool,
+    /// Not saved, like [`City::trips`].
+    #[serde(skip)]
     pub last_drive: Option<RecordedDrive>,
     /// With [`City::record_drives`], everyone who walked or cycled on the
-    /// last traffic day, with their routes.
+    /// last traffic day, with their routes. Not saved, like [`City::trips`].
+    #[serde(skip)]
     pub last_foot: Option<foot::RecordedFoot>,
     /// Walking and cycling routers do not depend on congestion, so they are
     /// reused across days until the network or timetable changes.
@@ -99,7 +104,9 @@ pub struct City {
     #[serde(skip)]
     history: Vec<(StreetMap, Vec<LineSpec>, Vec<Station>)>,
     /// The land under the city: hills, lakes and rivers. `None` is flat,
-    /// dry land everywhere.
+    /// dry land everywhere. Generated land is saved as how it was
+    /// generated and made again on load (see [`save`]).
+    #[serde(with = "save::compact_terrain")]
     pub terrain: Option<Terrain>,
     /// Height of every node, metres: the ground, or a bridge deck over
     /// water. Empty on flat land. Walking and cycling times include the
@@ -1263,6 +1270,35 @@ impl City {
         });
         self.static_routers = Some(statics);
         journeys
+    }
+
+    /// Works today's trips and traffic out again to show them, without
+    /// learning from them: what households plan next, what drivers expect
+    /// and the day's numbers stay as they were, so the days after go
+    /// exactly as they would have. For a city just loaded from a save,
+    /// which keeps none of that. Does nothing (and returns false) unless
+    /// today's traffic day has run.
+    pub fn replay_today(&mut self) -> bool {
+        if self.last_day.as_ref().is_none_or(|s| s.day != self.day()) {
+            return false;
+        }
+        let plans = self.population.p_plan.clone();
+        let (choice, rules) = (self.choice.clone(), self.build_rules.clone());
+        let journeys = self.plan_and_route();
+        self.population.p_plan = plans;
+        self.choice = choice;
+        self.build_rules = rules;
+        if self.record_drives {
+            let links = Links::from_graph(&self.network).with_signals(self.signals());
+            let list: Vec<CarJourney> = journeys.into_iter().map(|j| j.1).collect();
+            let mut result = lc_movement::simulate_day_traced(&links, &list, true);
+            self.last_drive = result.trace.take().map(|trace| RecordedDrive {
+                journeys: list,
+                trace,
+                links,
+            });
+        }
+        true
     }
 
     /// One calendar day of a running city: it grows overnight (developers

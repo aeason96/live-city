@@ -138,8 +138,8 @@ impl Sim {
     }
 
     /// A city from a save file made by [`Sim::save`]. It carries on
-    /// exactly where the saved one was: same day, same people, the same
-    /// traffic replaying. Fails with a message the viewer can show when
+    /// exactly where the saved one was: same day, same people. Today's
+    /// trips are not saved: call [`Sim::replay_today`] to show them. Fails with a message the viewer can show when
     /// the file is not a save, is damaged, or comes from another version
     /// of the save format.
     pub fn load(bytes: &[u8]) -> Result<Sim, String> {
@@ -545,8 +545,7 @@ impl Sim {
     }
 
     /// The summary of today's traffic, as [`Sim::live_day`] returned it,
-    /// if today's traffic has been worked out (as in a city just loaded
-    /// from a save); empty otherwise.
+    /// if today's traffic has been worked out; empty otherwise.
     pub fn today_json(&self) -> String {
         match &self.city.last_day {
             Some(s) if s.day == self.city.day() && self.city.last_drive.is_some() => {
@@ -554,6 +553,18 @@ impl Sim {
             }
             _ => String::new(),
         }
+    }
+
+    /// Plans and drives today's trips again to show them, as after
+    /// loading a save (which keeps no trips), without learning from them:
+    /// the days after go exactly as they would have. Returns today's
+    /// summary as [`Sim::today_json`] does, or empty if today has had no
+    /// traffic day.
+    pub fn replay_today(&mut self) -> String {
+        if !self.city.replay_today() {
+            return String::new();
+        }
+        self.today_json()
     }
 
     /// Today's traffic again (after an edit), without moving the clock.
@@ -1662,13 +1673,19 @@ mod tests {
         assert_eq!(loaded.policies_json(), sim.policies_json());
         assert_eq!(loaded.signals(), sim.signals());
         assert!(loaded.editable());
-        // Today's traffic replays at once, without working the day out again.
+        // Today's traffic is not saved: it is planned again to be shown.
         let t = 8.0 * 3.6e6;
-        assert_eq!(cars(&mut loaded, t, 1.0), cars(&mut sim, t, 1.0));
-        assert_eq!(people(&mut loaded, t, 1.0), people(&mut sim, t, 1.0));
+        assert!(loaded.today_json().is_empty());
+        assert!(cars(&mut loaded, t, 1.0).is_empty());
+        // The day's numbers as they were; the trips planned again from
+        // what drivers have learned since, so a few differ.
+        let replayed: String = loaded.replay_today();
+        assert!(
+            replayed.starts_with(&sim.today_json()[..sim.today_json().find("\"trips\"").unwrap()])
+        );
+        assert!(!cars(&mut loaded, t, 1.0).is_empty());
+        assert!(!people(&mut loaded, t, 1.0).is_empty());
         assert_eq!(loaded.transit_at(t), sim.transit_at(t));
-        assert!(!loaded.today_json().is_empty());
-        assert_eq!(loaded.today_json(), sim.today_json());
         // And tomorrow is the same day in both.
         assert_eq!(loaded.live_day(), sim.live_day());
         assert_eq!(loaded.buildings(), sim.buildings());

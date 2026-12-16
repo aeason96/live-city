@@ -943,7 +943,8 @@ function cityLoaded(summary: SaveSummary) {
     summary.day === 0 && !summary.people
       ? `Opened “${cityName}”. Press Run to watch people move in.`
       : `Opened “${cityName}”, day ${summary.day}. Press Run to carry on.`;
-  status.textContent = openedNote;
+  // Today's trips are planned again before the day shows.
+  status.textContent = summary.traffic ? `Opened “${cityName}”. Planning the day’s trips…` : openedNote;
 }
 
 async function openStored(entry: SaveEntry) {
