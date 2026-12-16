@@ -324,6 +324,7 @@ impl City {
         self.lay_out_lots();
         // Edge order changed: per-edge state no longer lines up.
         self.car_weights.clear();
+        self.foot_volume.clear();
         self.last_day = None;
         self.last_drive = None;
         self.rebuild_timetable();
