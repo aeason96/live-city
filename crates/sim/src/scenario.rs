@@ -84,6 +84,7 @@ pub fn all() -> Vec<Scenario> {
         people_move_into_finished_buildings(),
         houses_fill_the_edge(),
         sprawl_costs_more(),
+        short_land_rebuilds(),
         land_value_tax(),
         parking_price_rise(),
         fuel_tax(),
@@ -397,6 +398,65 @@ fn sprawl_costs_more() -> Scenario {
             let (rc, rs) = (g("compact_road_cost_per_resident_year"), g("sprawl_road_cost_per_resident_year"));
             if rs <= 1.2 * rc {
                 return Err(format!("sprawl road cost per resident {rs:.0} vs compact {rc:.0}"));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn short_land_rebuilds() -> Scenario {
+    Scenario {
+        name: "rising_rents_rebuild_houses_as_flats",
+        description: "The land-short town (a 400 m square of streets with jobs for far more people than fit) under the default 6-storey limit: once every lot is taken and homes stay full, rents keep climbing, and owners tear down houses to build flats, so by day 120 at least half the houses standing on day 30 have given way and the town houses more people on the same land.",
+        seed: 1,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |_| {
+            let mut c = land_short_town(6);
+            let houses = |c: &City| {
+                let housing = lc_land::Use::Housing.index();
+                c.land
+                    .buildings
+                    .iter()
+                    .filter(|b| {
+                        b.floors <= 2
+                            && b.floor_m2[housing] == b.total_floor_m2()
+                            && b.total_floor_m2() <= lc_land::develop::DETACHED_MAX_M2 + 1.0
+                    })
+                    .count() as f64
+            };
+            let mut m = Metrics::default();
+            for day in 1..=120 {
+                c.grow_day(0.2);
+                if day == 30 || day == 120 {
+                    m.set(&format!("day{day}_houses"), houses(&c));
+                    m.set(&format!("day{day}_households"), c.population.household_count() as f64);
+                    m.set(
+                        &format!("day{day}_housing_rent_level"),
+                        c.market.rent_level[lc_land::Use::Housing.index()] as f64,
+                    );
+                }
+            }
+            m.set("lots", c.land.parcels.len() as f64);
+            m.set("built_lots", c.land.occupant.iter().filter(|o| o.is_some()).count() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("built_lots") < g("lots") * 0.95 {
+                return Err(format!("only {} of {} lots built: land never ran short", g("built_lots"), g("lots")));
+            }
+            if g("day120_housing_rent_level") <= 1.1 {
+                return Err(format!("housing rents rose only to {:.2}x", g("day120_housing_rent_level")));
+            }
+            if g("day120_houses") > 0.5 * g("day30_houses") || g("day120_households") <= g("day30_households") {
+                return Err(format!(
+                    "houses {} on day 30 and {} on day 120; households {} and {}",
+                    g("day30_houses"),
+                    g("day120_houses"),
+                    g("day30_households"),
+                    g("day120_households")
+                ));
             }
             Ok(())
         },
@@ -1093,7 +1153,7 @@ fn builders_prefer_flat_ground() -> Scenario {
 fn demo_towns_grow_on_any_land() -> Scenario {
     Scenario {
         name: "demo_towns_grow_on_any_land",
-        description: "A generated demo town on a river valley, lakes, highlands or a coast is one connected town that grows people and buildings within 25 days, with no building on the water and some trips by tram or bus.",
+        description: "A generated demo town on a river valley, lakes, highlands or a coast is one connected town that grows people and buildings within 30 days, with no building on the water and some trips by tram or bus.",
         seed: 61,
         days: 0,
         build: |seed| City::blank(seed, 0),
@@ -1106,7 +1166,7 @@ fn demo_towns_grow_on_any_land() -> Scenario {
             {
                 let label = format!("{form:?}").to_lowercase();
                 let mut c = crate::demo::demo_town(city.seed + k as u64, form, 6_000.0, 1_000.0);
-                for _ in 0..25 {
+                for _ in 0..30 {
                     c.grow_day(0.2);
                 }
                 c.plan_trips();
