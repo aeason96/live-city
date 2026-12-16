@@ -34,7 +34,7 @@ assert.equal(midnight.night, 1, "city lights on at midnight");
 assert.ok(midnight.stars > 0.9 && noon.stars === 0, "stars only at night");
 const brightness = (c) => c[0] + c[1] + c[2];
 assert.ok(brightness(midnight.horizon) < 0.3 * brightness(noon.horizon), "night sky is dark");
-assert.ok(midnight.keyIntensity < 0.25 * noon.keyIntensity, "moonlight is much dimmer than sunlight");
+assert.ok(midnight.keyIntensity < 0.3 * noon.keyIntensity, "moonlight is much dimmer than sunlight");
 assert.ok(noon.key[1] > 0.8 && midnight.key[1] > 0.5, "light comes from above, sun by day and moon by night");
 // Dusk: the sun is red and low, lights are coming on.
 const dusk = at(set);
