@@ -743,11 +743,24 @@ impl City {
     /// unchanged stay; buildings on lots that changed are demolished.
     /// Returns how many were demolished.
     pub fn lay_out_lots(&mut self) -> usize {
-        let mut lots = lc_land::frontage_lots(
-            self.network.positions(),
-            &street_sides(&self.network),
-            lc_land::LotParams::default(),
-        );
+        let sides = street_sides(&self.network);
+        let pos = self.network.positions();
+        let fresh = lc_land::frontage_lots(pos, &sides, lc_land::LotParams::default());
+        // Built lots stay where they are unless a street now runs through
+        // the building; only the land around them is cut afresh, so a new
+        // alley through a block takes just the strip it needs.
+        let kept: Vec<lc_land::Lot> =
+            lc_land::lots::standing_lots(pos, &sides, &self.land.built_lots())
+                .into_iter()
+                .flatten()
+                .collect();
+        let mut lots = kept.clone();
+        lots.extend(fresh.into_iter().filter(|l| {
+            let r = l.corners();
+            !kept
+                .iter()
+                .any(|k| lc_land::lots::rects_overlap(&r, &k.corners()))
+        }));
         // Nothing is built in the water or on slopes too steep to build.
         let mut grades = Vec::new();
         if let Some(t) = &self.terrain {

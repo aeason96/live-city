@@ -85,6 +85,10 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   paving. Lots along an alley are about 7 m wide instead of 14 m, so it
   fills with many small buildings and small shops and bars. No van can
   enter, so no workshop or depot is built facing one.
+- Built lots stay put when the streets change. Only buildings that a new
+  street physically runs through are demolished (for an alley through a
+  block, the one or two at each end where it meets a street); the free
+  land around them is cut into lots afresh.
 - **Accessibility** per parcel: jobs, people, shops, services reachable in
   10/20/30 minutes by each mode, computed by the routing engine.
 - **Land value** from accessibility, amenities, noise/pollution, neighbours.
