@@ -123,7 +123,8 @@ export class CityScene {
   private signalHeads = new SignalHeads();
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    // A stencil, so that see-through previews are not shaded twice where they overlap.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true });
     // Phones report up to 3 device pixels per CSS pixel; past 2 the extra
     // detail is hard to see but the pixels to shade more than double.
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO));
@@ -487,34 +488,61 @@ export class CityScene {
     return (2 * d * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, window.innerHeight);
   }
 
-  /** Shows a drawing in progress as layers drawn in order, over everything else. */
+  /**
+   * Shows a drawing in progress as layers drawn in order, over everything
+   * else. Everything lies flat on the street surface (or the ground), so
+   * that a ring marks the very spot under it from any angle: drawn over
+   * everything, a marker raised even a few metres looks set off from its
+   * point once the camera tilts.
+   */
   setPreviewLayers(layers: PreviewLayer[]) {
     this.invalidate();
     clearGroup(this.preview);
+    // Dots and rings keep the size on screen they would have at the
+    // centre of the view, also nearer the horizon.
+    const eye = this.camera.position;
+    const centre = Math.max(1, eye.distanceTo(this.controls.target));
+    const at = new THREE.Vector3();
+    const place = (m: THREE.Mesh, x: number, y: number) => {
+      const [sx, sz] = toScene(x, y, this.centre);
+      m.position.set(sx, PREVIEW_LIFT_M + this.streetHeight(x, y), sz);
+      m.scale.setScalar(Math.max(0.25, Math.min(4, eye.distanceTo(at.copy(m.position)) / centre)));
+    };
     let order = 10;
     for (const l of layers) {
-      const mat = new THREE.MeshBasicMaterial({ color: l.color, transparent: true, opacity: l.opacity ?? 0.75, depthTest: false });
+      // Each layer marks the stencil with its own number and draws only
+      // where it has not drawn yet, so where its pieces overlap (at a
+      // joint, or two streets at a junction) it is not shaded twice.
+      const mat = new THREE.MeshBasicMaterial({
+        color: l.color,
+        transparent: true,
+        opacity: l.opacity ?? 0.75,
+        depthTest: false,
+        side: THREE.DoubleSide,
+        stencilWrite: true,
+        stencilRef: 1 + (order % 255),
+        stencilFunc: THREE.NotEqualStencilFunc,
+        stencilZPass: THREE.ReplaceStencilOp,
+      });
       const add = (m: THREE.Mesh) => {
         m.renderOrder = order;
         this.preview.add(m);
       };
-      if (l.line && l.line.length >= 2) {
-        const pts = l.line;
+      for (const pts of [l.line ?? [], ...(l.paths ?? [])]) {
+        if (pts.length < 2) continue;
         const geo = ribbons(pts.length - 1, (i) => {
           const [ax, az] = toScene(pts[i][0], pts[i][1], this.centre);
           const [bx, bz] = toScene(pts[i + 1][0], pts[i + 1][1], this.centre);
-          return { ax, az, bx, bz, width: l.width ?? 4, y: 1.5 };
+          return { ax, az, bx, bz, width: l.width ?? 4, y: PREVIEW_LIFT_M };
         }, this.drapeStep);
         liftGeometry(geo, this.sceneLift);
         add(new THREE.Mesh(geo, mat));
       }
       if (l.dots?.length) {
-        const r = l.dot ?? 8;
-        const geo = new THREE.CylinderGeometry(r, r, 3, 24);
+        const geo = new THREE.CircleGeometry(l.dot ?? 8, 24).rotateX(-Math.PI / 2);
         for (const [x, y] of l.dots) {
           const dot = new THREE.Mesh(geo, mat);
-          const [sx, sz] = toScene(x, y, this.centre);
-          dot.position.set(sx, 2 + this.streetHeight(x, y), sz);
+          place(dot, x, y);
           add(dot);
         }
       }
@@ -523,8 +551,7 @@ export class CityScene {
         const geo = new THREE.RingGeometry(r * 0.62, r, 40).rotateX(-Math.PI / 2);
         for (const [x, y] of l.rings) {
           const ring = new THREE.Mesh(geo, mat);
-          const [sx, sz] = toScene(x, y, this.centre);
-          ring.position.set(sx, 3 + this.streetHeight(x, y), sz);
+          place(ring, x, y);
           add(ring);
         }
       }
@@ -808,8 +835,13 @@ const LINE_PALETTE: Record<string, number[]> = {
 
 /** A colour per line: by vehicle, varied by the number in its name. */
 /** One layer of a drawing preview: a ribbon, solid dots and flat rings, all in one colour. */
+/** How high previews sit, m: on the street surface, level with its markings. */
+const PREVIEW_LIFT_M = SURFACE_Y.mark;
+
 export interface PreviewLayer {
   line?: [number, number][];
+  /** More lines drawn as one with `line`: where they overlap they are shaded once. */
+  paths?: [number, number][][];
   /** Ribbon width, metres. */
   width?: number;
   dots?: [number, number][];

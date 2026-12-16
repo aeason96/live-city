@@ -27,6 +27,8 @@ interface Snap {
   how: SnapKind;
   /** For an angle guide: the guide's start and direction. */
   guide?: [Point, Point];
+  /** For a street: the street joined, as its end nodes and kind. */
+  street?: [number, number, number];
 }
 
 /** Matches the simulation's snapping distance (streetmap::SNAP_M). */
@@ -502,7 +504,7 @@ export class Editor {
     const n = this.nearestNode(p, SNAP_M);
     if (n >= 0) return { p: this.node(n), how: "node" };
     const onStreet = this.nearestOnStreet(p, SNAP_M);
-    if (onStreet) return { p: onStreet, how: "street" };
+    if (onStreet) return { p: onStreet[0], how: "street", street: onStreet[1] };
     const grid = this.grid();
     if (from && ($("angles") as HTMLInputElement).checked && dist(p, from) > 1) {
       const base = this.baseAngle(from);
@@ -535,15 +537,28 @@ export class Editor {
     return 0;
   }
 
-  private nearestOnStreet(p: Point, radius: number): Point | undefined {
-    let best: Point | undefined;
+  /** The streets (end nodes and kind) that meet at node `n`. */
+  private streetsAt(n: number): [number, number, number][] {
+    const out: [number, number, number][] = [];
+    if (n < 0) return out;
+    for (let i = 0; i < this.streets.length; i += 4) {
+      const [a, b, kind] = [this.streets[i], this.streets[i + 1], this.streets[i + 2]];
+      if (kind !== 4 && (a === n || b === n)) out.push([a, b, kind]);
+    }
+    return out;
+  }
+
+  /** The nearest point on a street within `radius`, and that street's end nodes and kind. */
+  private nearestOnStreet(p: Point, radius: number): [Point, [number, number, number]] | undefined {
+    let best: [Point, [number, number, number]] | undefined;
     let bestD = radius;
     for (let i = 0; i < this.streets.length; i += 4) {
-      if (this.streets[i + 2] === 4) continue;
-      const [q, d] = project(p, this.node(this.streets[i]), this.node(this.streets[i + 1]));
+      const [a, b, kind] = [this.streets[i], this.streets[i + 1], this.streets[i + 2]];
+      if (kind === 4) continue;
+      const [q, d] = project(p, this.node(a), this.node(b));
       if (d <= bestD) {
         bestD = d;
-        best = q;
+        best = [q, [a, b, kind]];
       }
     }
     return best;
@@ -963,8 +978,17 @@ export class Editor {
         layers.push({ dots: this.pts, dot: 6 * px, color: 0xffffff, opacity: 0.95 });
       }
       if (snap) {
-        const ring = why ? BAD_COLOR : snap.how === "node" || snap.how === "street" ? JOIN_COLOR : snap.how === "guide" ? GUIDE_COLOR : FREE_COLOR;
-        layers.push({ rings: [snap.p], ring: 11 * px, color: ring, opacity: 0.95 });
+        const joins = snap.how === "node" || snap.how === "street";
+        const ring = why ? BAD_COLOR : joins ? JOIN_COLOR : snap.how === "guide" ? GUIDE_COLOR : FREE_COLOR;
+        // Joining: light up the streets it joins, so it is plain which.
+        if (joins && !why) {
+          const streets = snap.street ? [snap.street] : this.streetsAt(this.nearestNode(snap.p, 0.5));
+          const width = Math.max(...streets.map(([, , kind]) => ROAD_WIDTH[kind] || 4)) + 2;
+          layers.push({ paths: streets.map(([a, b]) => [this.node(a), this.node(b)]), width, color: JOIN_COLOR, opacity: 0.45 });
+        }
+        // A ring round the spot and a dot on it: where the road will start or end.
+        layers.push({ rings: [snap.p], ring: (joins ? 14 : 11) * px, color: ring, opacity: 0.95 });
+        layers.push({ dots: [snap.p], dot: 3 * px, color: joins && !why ? 0xffffff : ring, opacity: 0.95 });
       }
     } else if ((this.tool === "road" || this.tool === "bulldoze") && this.screen) {
       // Rebuild or remove: light up the street under the cursor.
