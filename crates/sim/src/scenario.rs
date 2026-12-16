@@ -3438,6 +3438,8 @@ fn alley_town(seed: u64, alleys: bool, days: u32) -> City {
             }
         }
     }
+    // Drawn as one plan: its lots are cut once for all of it.
+    city.laid_out = None;
     city.lay_out_lots();
     for _ in 0..days {
         city.grow_day(0.1);
