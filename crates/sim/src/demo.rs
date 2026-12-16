@@ -1453,10 +1453,21 @@ mod tests {
             (2, Landform::Lakes),
             (3, Landform::Highlands),
             (11, Landform::Highlands),
+            (5, Landform::Flat),
+            (6, Landform::Hills),
+            (7, Landform::Coast),
         ] {
-            let city = demo_town(seed, form, 6_000.0, 1_000.0);
+            let side = crate::layout::MAP_SIDE_M;
+            let city = demo_town(seed, form, side, crate::layout::MAP_MARGIN_M);
             let t = city.terrain.as_ref().unwrap();
             let map = city.street_map.as_ref().unwrap();
+            // The whole town lies on the map the viewer shows.
+            for p in &map.nodes {
+                assert!(
+                    (0.0..=side).contains(&p[0]) && (0.0..=side).contains(&p[1]),
+                    "{form:?}: node {p:?} off the {side} m map"
+                );
+            }
             assert!(
                 map.streets.len() > 300,
                 "{form:?}: {} streets",

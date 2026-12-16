@@ -42,6 +42,8 @@ const ICONS: Record<string, string> = {
   stop: `<rect x="6" y="6" width="12" height="12" rx="2"/>`,
   save: `<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/><rect x="8" y="13" width="8" height="7"/>`,
   download: `<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M4 16v4h16v-4"/>`,
+  report: `<path d="M5 21V4"/><path d="M5 4.5h11.5l-2.5 4 2.5 4H5"/>`,
+  share: `<path d="M12 15V3.5M8 7.5l4-4 4 4"/><path d="M8.5 11H6v9.5h12V11h-2.5"/>`,
   upload: `<path d="M12 15V4M7.5 8.5L12 4l4.5 4.5"/><path d="M4 16v4h16v-4"/>`,
   resume: `<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 3.5V8H8"/><path d="M10.5 9v6l4.5-3z" fill="currentColor"/>`,
 };
