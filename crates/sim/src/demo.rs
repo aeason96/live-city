@@ -160,6 +160,7 @@ pub fn town_on(seed: u64, terrain: Terrain, size_m: f32) -> City {
         let offset = i as f32 * block[1 - k];
         let stops = stops_along(&city, centre, dir, off, offset, 400.0);
         if stops.len() >= 3 {
+            city.place_station(stops[0], vehicle);
             city.add_line(LineSpec {
                 name: name.into(),
                 vehicle,
