@@ -387,6 +387,39 @@ impl Sim {
         placed.map_or(-1, |i| i as i32)
     }
 
+    /// Places a station for `vehicle` (0 bus, 1 tram, 2 metro) beside the
+    /// street the player pointed at (x, y): see `City::place_station_at`.
+    /// The street gets a node for its stop and the lots under it are
+    /// cleared. Returns its index in `stations_json`, or -1 if it does not
+    /// fit there.
+    pub fn place_station_at(&mut self, vehicle: u32, x: f32, y: f32) -> i32 {
+        let placed = vehicle_of(vehicle).and_then(|v| self.city.place_station_at([x, y], v));
+        if placed.is_some() {
+            self.refresh();
+        }
+        placed.map_or(-1, |i| i as i32)
+    }
+
+    /// Where a station for `vehicle` pointed at (x, y) would stand (see
+    /// `City::station_site`): `[x, y, dir_x, dir_y, fits, c0x, c0y, ..
+    /// c3x, c3y]`, its stop on the street's centre line, the way it faces,
+    /// 1 if it fits there (else 0), and the corners of the ground it takes.
+    /// Empty if no street it can use is near.
+    pub fn station_site(&self, vehicle: u32, x: f32, y: f32) -> Vec<f32> {
+        let Some(s) = vehicle_of(vehicle).and_then(|v| self.city.station_site([x, y], v)) else {
+            return Vec::new();
+        };
+        let mut out = vec![
+            s.at[0],
+            s.at[1],
+            s.siting.dir[0],
+            s.siting.dir[1],
+            if s.fits { 1.0 } else { 0.0 },
+        ];
+        out.extend(s.footprint.iter().flatten());
+        out
+    }
+
     /// Removes station `index` and the lines that start or end there.
     pub fn remove_station(&mut self, index: u32) -> bool {
         let ok = self.city.remove_station(index as usize);
@@ -394,18 +427,29 @@ impl Sim {
         ok
     }
 
-    /// Stations as JSON: `[{"node": 12, "vehicle": "bus"}, ...]`, in the
-    /// order `remove_station` uses.
+    /// Stations as JSON: `[{"node": 12, "vehicle": "bus", "dir": [1, 0],
+    /// "outline": [x0, y0, .. x3, y3]}, ...]`, in the order
+    /// `remove_station` uses. `dir` (the way it faces along its street,
+    /// standing on the right of it) only for a station placed beside its
+    /// street; `outline` is the ground it takes (see
+    /// `City::station_footprint`), empty if it has no street.
     pub fn stations_json(&self) -> String {
         let items: Vec<String> = self
             .city
             .stations
             .iter()
             .map(|s| {
+                let dir = s.siting.map_or(String::new(), |t| {
+                    format!(",\"dir\":[{},{}]", t.dir[0], t.dir[1])
+                });
+                let outline: Vec<String> = self.city.station_footprint(s).map_or(Vec::new(), |f| {
+                    f.iter().flatten().map(|v| format!("{v:.2}")).collect()
+                });
                 format!(
-                    "{{\"node\":{},\"vehicle\":\"{}\"}}",
+                    "{{\"node\":{},\"vehicle\":\"{}\"{dir},\"outline\":[{}]}}",
                     s.node,
-                    vehicle_name(s.vehicle)
+                    vehicle_name(s.vehicle),
+                    outline.join(",")
                 )
             })
             .collect();
@@ -1557,6 +1601,30 @@ mod tests {
         let len = (q[0] - p[0]).hypot(q[1] - p[1]);
         let (nx, ny) = (-(q[1] - p[1]) / len * d, (q[0] - p[0]) / len * d);
         [p, q, [q[0] + nx, q[1] + ny], [p[0] + nx, p[1] + ny]]
+    }
+
+    #[test]
+    fn stations_go_beside_the_street_pointed_at_and_never_overlap() {
+        let mut sim = Sim::blank(3);
+        // A 100 m street has room for one bus station on each side.
+        assert!(sim.draw_shape(0, &[0.0, 0.0, 100.0, 0.0], 1));
+        let site = sim.station_site(0, 60.0, -10.0);
+        assert_eq!(site.len(), 13);
+        assert_eq!(site[4], 1.0, "fits");
+        assert_eq!(sim.place_station_at(0, 60.0, -10.0), 0);
+        assert_eq!(
+            sim.station_site(0, 60.0, -10.0)[4],
+            0.0,
+            "no room left beside the first"
+        );
+        assert_eq!(sim.place_station_at(1, 60.0, -10.0), -1);
+        assert_eq!(sim.place_station_at(1, 60.0, 10.0), 1, "across the street");
+        let json = sim.stations_json();
+        assert!(
+            json.contains("\"dir\":[1,0]") && json.contains("\"outline\":["),
+            "{json}"
+        );
+        assert!(sim.station_site(0, 60.0, 90.0).is_empty(), "no street near");
     }
 
     #[test]

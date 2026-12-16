@@ -3,7 +3,7 @@
 // TypeScript source directly (Node 22.18+ strips types):
 // node viewer/test/placement.mjs
 import assert from "node:assert/strict";
-import { LOT_STRIDE, lotAt, lotInfo, stationFits } from "../src/placement.ts";
+import { LOT_STRIDE, inQuad, lotAt, lotInfo } from "../src/placement.ts";
 
 // Two lots on one street running east: 20 m wide and 30 m deep, reaching
 // north (left of the front). Then one facing west on the far side.
@@ -51,8 +51,11 @@ for (let k = 0; k < 3000; k++) {
   assert.equal(hit?.index, expect, `point ${p}`);
 }
 
-// Stations: buses need a street they drive on; trams one people walk on.
-assert.ok(stationFits(0, [1]) && stationFits(0, [3]) && !stationFits(0, [0, 5]));
-assert.ok(stationFits(1, [0]) && !stationFits(1, [3]));
-assert.ok(stationFits(2, [5]) && !stationFits(2, []));
+// A station's ground: a point in its outline, whichever way round it runs.
+const sq = [0, 0, 10, 0, 10, 5, 0, 5];
+const back = [0, 5, 10, 5, 10, 0, 0, 0];
+for (const q of [sq, back]) {
+  assert.ok(inQuad(q, [5, 2]) && inQuad(q, [0, 0]) && !inQuad(q, [11, 2]) && !inQuad(q, [5, -0.1]));
+}
+assert.ok(!inQuad([], [0, 0]), "no outline holds nothing");
 console.log("placement ok");

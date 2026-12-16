@@ -213,6 +213,10 @@ function handle(m: FromWorker) {
     if (m.edit && playing && !fast()) replanSoon();
     return;
   }
+  if (m.type === "stationSite") {
+    editor.siteAnswer(m.key, m.site);
+    return;
+  }
   if (m.type === "linePath") {
     editor.routePreview(m.key, m.path);
     return;

@@ -9,6 +9,7 @@ pub mod layout;
 pub mod save;
 pub mod scenario;
 pub mod showcase;
+pub mod station_site;
 
 pub use editor::{LineSpec, Station};
 pub use lc_network::curve::Shape;
@@ -119,7 +120,7 @@ pub struct City {
     pub stations: Vec<Station>,
     /// Earlier (map, lines, stations) states, for undo.
     #[serde(skip)]
-    history: Vec<(StreetMap, Vec<LineSpec>, Vec<Station>)>,
+    pub(crate) history: Vec<(StreetMap, Vec<LineSpec>, Vec<Station>)>,
     /// The land under the city: hills, lakes and rivers. `None` is flat,
     /// dry land everywhere. Generated land is saved as how it was
     /// generated and made again on load (see [`save`]).
@@ -1540,6 +1541,13 @@ impl City {
                 .collect();
         let mut lots = kept.clone();
         lots.extend(lc_land::lots::clear_of(fresh, &kept));
+        // Nothing is built on the ground a station stands on.
+        let stations = self.sited_station_footprints();
+        lots.retain(|lot| {
+            !stations
+                .iter()
+                .any(|f| station_site::quads_overlap(&lot.corners(), f))
+        });
         // Nothing is built in the water or on slopes too steep to build.
         let mut grades = Vec::new();
         if let Some(t) = &self.terrain {
