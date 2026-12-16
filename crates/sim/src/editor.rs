@@ -424,9 +424,17 @@ mod tests {
         assert_eq!(city.network.edge_count(), 10);
         // Both sides of the avenue are lined with lots about 14 m wide (7 to
         // each 100 m stretch), starting behind its 10.5 m setback.
+        // Three more lots face each dead end.
         let lots = &city.land.parcels;
-        assert_eq!(lots.len(), 2 * 5 * 7);
-        for p in lots {
+        let (sides, ends): (Vec<&lc_land::parcels::Parcel>, Vec<_>) = lots.iter().partition(|p| {
+            (0.0..=500.0).contains(&p.front[0][0])
+                && (0.0..=500.0).contains(&p.front[1][0])
+                && p.front[0][1] == p.front[1][1]
+        });
+        assert_eq!(sides.len(), 2 * 5 * 7);
+        assert_eq!(ends.len(), 2 * 3);
+        assert!(ends.iter().all(|p| p.node == path[0] || p.node == path[5]));
+        for p in sides {
             let y = p.front[0][1];
             assert!((y.abs() - 10.5).abs() < 1e-3 && p.depth_m == 28.0);
             assert!(path.contains(&p.node));
