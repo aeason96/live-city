@@ -32,6 +32,15 @@ pub const PERSON_STRIDE: usize = MOVER_STRIDE + 3;
 /// Values per street record in [`Sim::streets`].
 pub const STREET_STRIDE: usize = 4;
 
+/// Cars stop this far beyond a junction's carriageway edge: a 4 m crossing
+/// and half a car as the viewer draws it (4.5 m long, 1.5 times life size).
+pub const STOP_BEYOND_JUNCTION_M: f32 = 7.5;
+/// Centre-to-centre spacing of queued cars as drawn, metres.
+pub const QUEUE_SPACING_M: f32 = 8.0;
+/// People waiting to cross stand this much closer to the junction than a
+/// stopped car: on the kerb just before the crossing.
+pub const WAIT_BEHIND_STOP_M: f32 = 4.0;
+
 /// Side of the blank map the viewer shows, metres.
 pub const BLANK_WORLD_M: f32 = 6_000.0;
 /// Generated land reaches this far beyond the blank map on every side, so
@@ -54,6 +63,14 @@ pub struct Sim {
     city: City,
     /// Start node of every edge, for placing cars on links.
     edge_from: Vec<u32>,
+    /// Traffic signals on the current streets.
+    signals: lc_movement::Signals,
+    /// Signalised approaches (links ending at a signal), in link order:
+    /// the records of [`Sim::signals`] and [`Sim::signal_lights`].
+    approaches: Vec<u32>,
+    /// Per node: how far back from its centre traffic stops, metres (the
+    /// junction's half-width plus the crossing).
+    stop_back_m: Vec<f32>,
     /// The day before the last traffic day, kept so trips still under way
     /// at midnight carry on into the next day, and so a viewer can keep
     /// showing a day while the next one is being worked out.
@@ -257,11 +274,8 @@ impl Sim {
     /// leaving each end every `headway_min` minutes. `vehicle`: 0 bus,
     /// 1 tram, 2 metro. Returns false if the line is not valid.
     pub fn add_line(&mut self, vehicle: u32, stops: Vec<u32>, headway_min: u32) -> bool {
-        let vehicle = match vehicle {
-            0 => Vehicle::Bus,
-            1 => Vehicle::Tram,
-            2 => Vehicle::Metro,
-            _ => return false,
+        let Some(vehicle) = vehicle_of(vehicle) else {
+            return false;
         };
         let label = match vehicle {
             Vehicle::Bus => "Bus",
@@ -277,6 +291,25 @@ impl Sim {
         });
         self.refresh();
         ok
+    }
+
+    /// The way a line of `vehicle` (0 bus, 1 tram, 2 metro) through `stops`
+    /// would run, as the nodes it passes, stops included: buses and trams
+    /// follow the streets. Empty if it cannot run, e.g. a stop no bus can
+    /// reach. For the preview while a line is drawn.
+    pub fn line_path(&self, vehicle: u32, stops: Vec<u32>) -> Vec<u32> {
+        let Some(vehicle) = vehicle_of(vehicle) else {
+            return Vec::new();
+        };
+        let mut stops = stops;
+        stops.dedup();
+        match self.city.line_hops(vehicle, &stops) {
+            Some(hops) => join_hops(
+                hops.iter().map(|h| h.nodes.as_slice()),
+                stops.first().copied(),
+            ),
+            None => Vec::new(),
+        }
     }
 
     /// Removes the drawn line at `index` (its position in `drawn_lines_json`).
@@ -382,8 +415,9 @@ impl Sim {
         out
     }
 
-    /// Transit lines as JSON:
-    /// `[{"name": "Tram 1", "vehicle": "tram", "nodes": [..]}, ...]`.
+    /// Transit lines as JSON: `[{"name": "Tram 1", "vehicle": "tram",
+    /// "nodes": [..], "path": [..]}, ...]`: `nodes` are the stops, `path`
+    /// every node the vehicles pass along the streets, stops included.
     pub fn lines_json(&self) -> String {
         let tt = &self.city.timetable;
         let items: Vec<String> = tt
@@ -397,9 +431,10 @@ impl Sim {
                     .map(|&s| tt.stops[s as usize].node.to_string())
                     .collect();
                 format!(
-                    "{{\"name\":{},\"vehicle\":\"{vehicle}\",\"nodes\":[{}]}}",
+                    "{{\"name\":{},\"vehicle\":\"{vehicle}\",\"nodes\":[{}],\"path\":[{}]}}",
                     json_string(&r.name),
-                    nodes.join(",")
+                    nodes.join(","),
+                    route_path(r, tt).join(",")
                 )
             })
             .collect();
@@ -482,19 +517,146 @@ impl Sim {
     /// [`CAR_STRIDE`] floats each: `[x, y, dir_x, dir_y, id]`,
     /// where `dir` is the unit direction of travel and `id` stays the same
     /// for one car all day. Empty before the first traffic day. Cars move
-    /// at the pace set by [`Sim::set_slow_motion`].
+    /// at the pace set by [`Sim::set_slow_motion`]; queues stack up behind
+    /// the first car, and a car facing a red light stops before the
+    /// crossing.
     pub fn cars_at(&self, t_ms: f64, day: u32) -> Vec<f32> {
-        let mut out = Vec::new();
+        let mut cars = Vec::new();
         for (drive, _, t) in self.replay(t_ms, day) {
             let Some(drive) = drive else { continue };
-            for (journey, link, frac) in drive.cars_slowed(t, self.slow as f64) {
-                let a = self.edge_from[link as usize];
-                let b = self.city.network.edge(link as usize).to;
-                self.push_mover(&mut out, a, b, frac);
-                out.push(journey as f32);
+            cars.extend(drive.cars_detailed(t, self.slow as f64));
+        }
+        // Front to back along each link, so queues stack up behind the
+        // first car instead of piling onto one spot.
+        cars.sort_by(|a, b| {
+            a.link
+                .cmp(&b.link)
+                .then(b.progress.total_cmp(&a.progress))
+                .then(a.journey.cmp(&b.journey))
+        });
+        let pos = self.city.network.positions();
+        let mut out = Vec::with_capacity(cars.len() * CAR_STRIDE);
+        let mut room = f32::INFINITY;
+        for (k, c) in cars.iter().enumerate() {
+            let a = self.edge_from[c.link as usize];
+            let b = self.city.network.edge(c.link as usize).to;
+            let ([ax, ay], [bx, by]) = (pos[a as usize], pos[b as usize]);
+            let len = (bx - ax).hypot(by - ay).max(1e-3);
+            if k == 0 || cars[k - 1].link != c.link {
+                room = len;
             }
+            // A car held at a light stops before the crossing.
+            let stop = if self.held(c).is_some() {
+                len - self.stop_back_m[b as usize]
+            } else {
+                len
+            };
+            let d = (c.progress.min(1.0) * len).min(stop).min(room).max(0.0);
+            room = d - QUEUE_SPACING_M;
+            self.push_mover(&mut out, a, b, d / len);
+            out.push(c.journey as f32);
         }
         out
+    }
+
+    /// Every signalised approach on the current streets, 3 values each:
+    /// `[node, from, phase]`: the junction, the node the approach comes
+    /// from, and which of the junction's two phases it belongs to. Traffic
+    /// on it stops `stop_back` metres before the node (see
+    /// [`Sim::signal_lights`] for what each shows).
+    pub fn signals(&self) -> Vec<u32> {
+        let mut out = Vec::with_capacity(self.approaches.len() * 3);
+        for &l in &self.approaches {
+            out.extend_from_slice(&[
+                self.signals.link_node[l as usize],
+                self.edge_from[l as usize],
+                self.signals.link_phase[l as usize] as u32,
+            ]);
+        }
+        out
+    }
+
+    /// Junctions with signals now, as node ids.
+    pub fn signal_nodes(&self) -> Vec<u32> {
+        (0..self.city.network.node_count() as u32)
+            .filter(|&n| self.signals.at(n).is_some())
+            .collect()
+    }
+
+    /// What each approach of [`Sim::signals`] shows at `t_ms` on `day`, as
+    /// shown with [`Sim::cars_at`] at the pace set by
+    /// [`Sim::set_slow_motion`]: 0 green, 1 amber, 2 red.
+    ///
+    /// In slow motion every car runs on its own clock, so no single moment
+    /// fits them all. Each junction is shown at the moment of the car
+    /// closest to getting through it, so that car always obeys its light,
+    /// and any approach where a car is held shows red (or amber) for it.
+    /// A junction with no car near shows the clock slowed like the cars.
+    pub fn signal_lights(&self, t_ms: f64, day: u32) -> Vec<u8> {
+        let slow = self.slow as f64;
+        let n = self.city.network.node_count();
+        let mut reference: Vec<Option<(f32, u32, u64)>> = vec![None; n];
+        let mut held: Vec<Option<lc_movement::Light>> = vec![None; self.city.network.edge_count()];
+        for (drive, _, t) in self.replay(t_ms, day) {
+            let Some(drive) = drive else { continue };
+            for c in drive.cars_detailed(t, slow) {
+                let node = self.signals.link_node[c.link as usize];
+                if node == lc_movement::signals::NO_SIGNAL || c.last {
+                    continue;
+                }
+                let r = &mut reference[node as usize];
+                if r.is_none_or(|(p, j, _)| {
+                    (c.progress, std::cmp::Reverse(c.journey)) > (p, std::cmp::Reverse(j))
+                }) {
+                    *r = Some((c.progress, c.journey, c.at));
+                }
+                if let Some(light) = self.held(&c) {
+                    let h = &mut held[c.link as usize];
+                    // Red wins over amber.
+                    if *h != Some(lc_movement::Light::Red) {
+                        *h = Some(light);
+                    }
+                }
+            }
+        }
+        let fallback = (t_ms.max(0.0) / slow.max(1.0)) as u64;
+        self.approaches
+            .iter()
+            .map(|&l| {
+                let node = self.signals.link_node[l as usize];
+                let light = held[l as usize].unwrap_or_else(|| {
+                    let at = reference[node as usize].map_or(fallback, |r| r.2);
+                    let plan = self.signals.at(node).expect("signalised");
+                    plan.light(self.signals.link_phase[l as usize], at)
+                });
+                match light {
+                    lc_movement::Light::Green => 0,
+                    lc_movement::Light::Amber => 1,
+                    lc_movement::Light::Red => 2,
+                }
+            })
+            .collect()
+    }
+
+    /// Switches the traffic lights at junction `node` on if it has none,
+    /// off if it has. Returns 1 if it has lights afterwards, 0 if not, and
+    /// -1 if it cannot have any (fewer than three streets meet there).
+    /// Recorded traffic no longer applies: run the day again, and call
+    /// [`Sim::signals`] again.
+    pub fn toggle_signal(&mut self, node: u32) -> i32 {
+        if node as usize >= self.city.network.node_count() {
+            return -1;
+        }
+        let on = self.signals.at(node).is_none();
+        let now = self.city.set_signal(node, on);
+        if on && !now {
+            // Cannot hold lights: leave the junction as it was.
+            self.city.signal_overrides.remove(&node);
+            self.refresh_signals();
+            return -1;
+        }
+        self.refresh();
+        now as i32
     }
 
     /// People walking or cycling at `t_ms` (ms since midnight) during the
@@ -509,7 +671,16 @@ impl Sim {
         for (_, foot, t) in self.replay(t_ms, day) {
             let Some(foot) = foot else { continue };
             for p in foot.slowed(t, self.slow as f64) {
-                self.push_mover(&mut out, p.from, p.to, p.frac);
+                let mut frac = p.frac;
+                if frac >= 1.0 && self.signals.at(p.to).is_some() {
+                    // Waiting at the kerb for the walk signal.
+                    let pos = self.city.network.positions();
+                    let (a, b) = (pos[p.from as usize], pos[p.to as usize]);
+                    let len = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-3);
+                    let back = self.stop_back_m[p.to as usize] - WAIT_BEHIND_STOP_M;
+                    frac = ((len - back) / len).max(0.0);
+                }
+                self.push_mover(&mut out, p.from, p.to, frac);
                 let (mode, profile) = match p.mode {
                     FootMode::Walk => (0.0, Profile::Walk),
                     FootMode::Bike => (1.0, Profile::Bike),
@@ -543,9 +714,23 @@ impl Sim {
         for v in today.into_iter().chain(yesterday) {
             let route = &tt.routes[v.route as usize];
             let i = v.stop_index as usize;
-            let a = tt.stops[route.stops[i] as usize].node;
-            let b = tt.stops[route.stops[(i + 1).min(route.stops.len() - 1)] as usize].node;
-            self.push_mover(&mut out, a, b, v.fraction);
+            if let Some(bay) = v.bay {
+                // Standing at the terminus, facing the way it will leave,
+                // queued one behind the other.
+                self.push_at_terminus(&mut out, route, tt, bay);
+            } else {
+                match route.path.get(i) {
+                    // Along the streets between the stops, at the same share of
+                    // the way as of the run time.
+                    Some(hop) => self.push_along(&mut out, hop, v.fraction),
+                    None => {
+                        let a = tt.stops[route.stops[i] as usize].node;
+                        let b =
+                            tt.stops[route.stops[(i + 1).min(route.stops.len() - 1)] as usize].node;
+                        self.push_mover(&mut out, a, b, v.fraction);
+                    }
+                }
+            }
             out.push(match route.vehicle {
                 Vehicle::Bus => 0.0,
                 Vehicle::Tram => 1.0,
@@ -624,6 +809,9 @@ impl Sim {
         let mut sim = Sim {
             city,
             edge_from: Vec::new(),
+            signals: lc_movement::Signals::default(),
+            approaches: Vec::new(),
+            stop_back_m: Vec::new(),
             earlier: None,
             slow: 1,
         };
@@ -674,6 +862,94 @@ impl Sim {
                 self.edge_from[i] = a;
             }
         }
+        // Half the widest carriageway meeting at each node (as the viewer
+        // draws junctions), plus a 4 m crossing and half a drawn car.
+        let mut radius = vec![0f32; g.node_count()];
+        for (i, e) in g.edges().iter().enumerate() {
+            let half = match StreetKind::of_edge(e) {
+                StreetKind::CarFree => 3.0,
+                StreetKind::Alley => 2.0,
+                StreetKind::Local => 4.0,
+                StreetKind::Avenue => 7.0,
+                StreetKind::Expressway => 9.5,
+                StreetKind::Removed => 0.0,
+            };
+            for n in [self.edge_from[i], e.to] {
+                radius[n as usize] = radius[n as usize].max(half);
+            }
+        }
+        self.stop_back_m = radius.iter().map(|r| r + STOP_BEYOND_JUNCTION_M).collect();
+        self.refresh_signals();
+    }
+
+    fn refresh_signals(&mut self) {
+        self.signals = self.city.signals();
+        self.approaches = (0..self.city.network.edge_count() as u32)
+            .filter(|&l| self.signals.link_node[l as usize] != lc_movement::signals::NO_SIGNAL)
+            .collect();
+    }
+
+    /// The red or amber light a car shown at its own moment `c.at` faces
+    /// at the end of its link, if any: it stops at the line (or is
+    /// heading for it). Cars ending their trip on the link park first.
+    fn held(&self, c: &lc_sim::CarAt) -> Option<lc_movement::Light> {
+        if c.last {
+            return None;
+        }
+        self.signals
+            .link_light(c.link as usize, c.at)
+            .filter(|&l| l != lc_movement::Light::Green)
+    }
+
+    /// A vehicle standing in `bay` at `route`'s first stop: at the stop for
+    /// bay 0, each further bay one vehicle length (and a gap) behind,
+    /// facing the way the route leaves.
+    fn push_at_terminus(
+        &self,
+        out: &mut Vec<f32>,
+        route: &lc_transit::Route,
+        tt: &lc_transit::Timetable,
+        bay: u32,
+    ) {
+        let pos = self.city.network.positions();
+        let (a, b) = match route.path.first() {
+            Some(hop) => (hop[0], hop[1]),
+            None => (
+                tt.stops[route.stops[0] as usize].node,
+                tt.stops[route.stops[1] as usize].node,
+            ),
+        };
+        let ([ax, ay], [bx, by]) = (pos[a as usize], pos[b as usize]);
+        let len = (bx - ax).hypot(by - ay).max(1e-6);
+        let (dx, dy) = ((bx - ax) / len, (by - ay) / len);
+        // Vehicle length plus 3 m, as the viewer draws them.
+        let spacing = match route.vehicle {
+            Vehicle::Bus => 15.0,
+            Vehicle::Tram => 35.0,
+            Vehicle::Metro => 63.0,
+            Vehicle::Rail => 83.0,
+        };
+        let back = bay as f32 * spacing;
+        out.extend_from_slice(&[ax - dx * back, ay - dy * back, dx, dy]);
+    }
+
+    /// A vehicle `frac` of the way along `nodes` by length.
+    fn push_along(&self, out: &mut Vec<f32>, nodes: &[u32], frac: f32) {
+        let pos = self.city.network.positions();
+        let seg = |w: &[u32]| {
+            let (p, q) = (pos[w[0] as usize], pos[w[1] as usize]);
+            (q[0] - p[0]).hypot(q[1] - p[1])
+        };
+        let total: f32 = nodes.windows(2).map(seg).sum();
+        let mut left = frac.clamp(0.0, 1.0) * total;
+        let last = nodes.len().saturating_sub(2);
+        for (k, w) in nodes.windows(2).enumerate() {
+            let len = seg(w);
+            if left <= len || k == last {
+                return self.push_mover(out, w[0], w[1], (left / len.max(1e-6)).min(1.0));
+            }
+            left -= len;
+        }
     }
 
     fn push_mover(&self, out: &mut Vec<f32>, a: u32, b: u32, frac: f32) {
@@ -706,6 +982,36 @@ fn street_kind(kind: u32) -> Option<StreetKind> {
         STREET_REMOVED => StreetKind::Removed,
         _ => return None,
     })
+}
+
+/// A line vehicle by its number from the viewer: 0 bus, 1 tram, 2 metro.
+fn vehicle_of(n: u32) -> Option<Vehicle> {
+    match n {
+        0 => Some(Vehicle::Bus),
+        1 => Some(Vehicle::Tram),
+        2 => Some(Vehicle::Metro),
+        _ => None,
+    }
+}
+
+/// Hops joined into one run of nodes, each shared stop once.
+fn join_hops<'a>(hops: impl Iterator<Item = &'a [u32]>, first: Option<u32>) -> Vec<u32> {
+    let mut out: Vec<u32> = first.into_iter().collect();
+    for hop in hops {
+        out.extend_from_slice(&hop[1..]);
+    }
+    out
+}
+
+/// Every node route `r` passes, stops included, as strings for JSON.
+fn route_path(r: &lc_transit::Route, tt: &lc_transit::Timetable) -> Vec<String> {
+    let first = r.stops.first().map(|&s| tt.stops[s as usize].node);
+    let nodes = if r.path.is_empty() {
+        r.stops.iter().map(|&s| tt.stops[s as usize].node).collect()
+    } else {
+        join_hops(r.path.iter().map(|h| h.as_slice()), first)
+    };
+    nodes.iter().map(|n| n.to_string()).collect()
 }
 
 fn vehicle_name(v: Vehicle) -> &'static str {
@@ -797,6 +1103,82 @@ mod tests {
             let floor: f32 = r[7..12].iter().sum();
             assert!(r[12] <= sim.day() as f32, "built on a past day");
             assert!(floor > 0.0 && floor <= r[5] * r[6] * 1.001);
+        }
+    }
+
+    #[test]
+    fn signals_show_and_switch() {
+        let mut sim = Sim::new(7);
+        for _ in 0..10 {
+            sim.grow_day();
+        }
+        sim.traffic_day();
+        let approaches = sim.signals();
+        let nodes = sim.signal_nodes();
+        assert!(!nodes.is_empty() && approaches.len().is_multiple_of(3));
+        assert!(approaches.len() / 3 >= 3 * nodes.len());
+        let pos = sim.node_positions();
+        let mut stopped = 0;
+        for m in 0..120 {
+            let t = 7.5 * 3.6e6 + m as f64 * 7_000.0;
+            let lights = sim.signal_lights(t, sim.day());
+            assert_eq!(lights.len(), approaches.len() / 3);
+            // At real pace everyone shares one clock: the two phases of a
+            // junction are never open together.
+            for &n in &nodes {
+                let open: std::collections::BTreeSet<u32> = approaches
+                    .chunks(3)
+                    .zip(&lights)
+                    .filter(|(a, &l)| a[0] == n && l != 2)
+                    .map(|(a, _)| a[2])
+                    .collect();
+                assert!(open.len() <= 1, "junction {n} open both ways at {t}");
+            }
+            // Nobody is shown in a junction box on the approach facing red.
+            let cars = sim.cars_at(t, sim.day());
+            for c in cars.chunks(CAR_STRIDE) {
+                for (a, &l) in approaches.chunks(3).zip(&lights) {
+                    if l != 2 {
+                        continue;
+                    }
+                    let (n, f) = (a[0] as usize, a[1] as usize);
+                    let (nx, ny) = (pos[2 * n], pos[2 * n + 1]);
+                    let (fx, fy) = (pos[2 * f], pos[2 * f + 1]);
+                    let len = (nx - fx).hypot(ny - fy);
+                    let (dx, dy) = ((nx - fx) / len, (ny - fy) / len);
+                    // On this approach (heading its way, on its line)...
+                    let (rx, ry) = (c[0] - fx, c[1] - fy);
+                    let along = rx * dx + ry * dy;
+                    let off = (rx * dy - ry * dx).abs();
+                    if (c[2] * dx + c[3] * dy) < 0.99 || off > 0.5 || along < 0.0 {
+                        continue;
+                    }
+                    if along > len - 20.0 && along <= len - 10.0 {
+                        stopped += 1;
+                    }
+                    // ...and not past the stop line unless it ends its
+                    // trip there.
+                    assert!(
+                        along <= len - 10.0 || along >= len - 0.01,
+                        "car in the crossing at {t}: {c:?}"
+                    );
+                }
+            }
+        }
+        assert!(stopped > 0, "some cars wait at red lights");
+        // Switching a junction off and on again.
+        let n = nodes[0];
+        assert_eq!(sim.toggle_signal(n), 0);
+        assert_eq!(sim.signal_nodes().len(), nodes.len() - 1);
+        assert_eq!(sim.toggle_signal(n), 1);
+        assert_eq!(sim.signal_nodes(), nodes);
+        // A street's middle cannot hold lights.
+        let corner = (0..pos.len() as u32 / 2)
+            .find(|n| !nodes.contains(n))
+            .unwrap();
+        let before = sim.signal_nodes();
+        if sim.toggle_signal(corner) == -1 {
+            assert_eq!(sim.signal_nodes(), before);
         }
     }
 
@@ -1042,6 +1424,43 @@ mod tests {
             real[0],
             real[1]
         );
+    }
+
+    #[test]
+    fn buses_run_and_show_along_the_streets_between_stops() {
+        let mut sim = Sim::blank(9);
+        sim.set_slow_motion(1.0);
+        for i in 0..=3 {
+            let v = i as f32 * 100.0;
+            assert!(sim.draw_street(0.0, v, 300.0, v, STREET_LOCAL));
+            assert!(sim.draw_street(v, 0.0, v, 300.0, STREET_LOCAL));
+        }
+        // Opposite corners of the whole grid: 424 m across, 600 m by road.
+        let a = sim.nearest_node(0.0, 0.0, 5.0) as u32;
+        let b = sim.nearest_node(300.0, 300.0, 5.0) as u32;
+        let preview = sim.line_path(0, vec![a, b]);
+        assert_eq!(preview.len(), 7, "six blocks along the streets");
+        assert!(sim.add_line(0, vec![a, b], 5));
+        let lines = sim.lines_json();
+        let want = preview
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(lines.contains(&format!("\"path\":[{want}]")), "{lines}");
+        assert!(lines.contains(&format!("\"nodes\":[{a},{b}]")));
+        // Every bus in service is on a street (x or y a multiple of 100),
+        // never cutting across a block.
+        let mut seen = 0;
+        for q in 0..600 {
+            let t = 5.0 * 3.6e6 + q as f64 * 1_000.0;
+            for v in sim.transit_at(t).chunks(MOVER_STRIDE + 1) {
+                let on = |c: f32| (c / 100.0 - (c / 100.0).round()).abs() < 1e-3;
+                assert!(on(v[0]) || on(v[1]), "bus off the street at {v:?}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 100);
     }
 
     #[test]

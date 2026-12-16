@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 lc-sim.workspace = true
+lc-movement.workspace = true
 lc-network.workspace = true
 lc-land.workspace = true
 lc-transit.workspace = true

@@ -33,19 +33,29 @@ npm run wasm      # build the simulation for the browser
 npm run dev       # open the printed localhost URL
 ```
 
-**Land** picks the ground for a new map: flat, rolling hills, a river
-valley, lakes, highlands or a coast; 🎲 makes new land of the same kind.
-**Demo town** lays out a new town fitted to that land each time it is
-pressed. `?demo` opens a generated town, `?demo=classic` the old flat grid
-town, and `?land=N` picks the land (0 flat to 5 coast).
+The **start menu** on launch picks the land (flat, rolling hills, a river
+valley, lakes, highlands or a coast) and how to begin: a **blank map**, or
+a **demo city** already grown to day 50 (a progress card shows the days
+being grown, which takes a few seconds). **Start menu** in the city panel
+brings it back. In the city panel, **New land** makes new land of the same
+kind and **Demo town** lays out a new town fitted to that land each time
+it is pressed. `?demo` opens a generated town on day 0, `?demo=classic`
+the old flat grid town, `?blank` a blank map (all three skip the menu),
+and `?land=N` picks the land (0 flat to 5 coast).
 
 **Drawing roads** on a blank map: pick a street kind, then a shape
 (keys 1 to 4): **Straight** streets one after another; **Curve** (start,
 bend point, end; the next curve carries on smoothly from the last);
 **Freeform** (click points, then Enter, Build road or click the last
-point again); **Circle** (centre, then radius). Clicks snap to junctions,
-then to points on streets, then to 15° guides from the street you start
-on, then to the grid. The length or radius shows beside the hint.
+point again); **Circle** (centre, then radius). Dragging works too: drag
+a straight street from start to end, drag out a circle from its centre,
+or paint a freeform road. A ghost of the road follows the cursor, and
+the ring under it shows what the click snaps to: green joins a junction
+or street, blue sits on a 15° angle guide (drawn as a line), white is
+free or on the grid. A road that can't be built turns red and the hint
+says why. Backspace or Ctrl+Z takes back the last point. Edits made
+while the simulation is busy wait their turn (shown as grey ghosts and
+"building…") instead of being dropped.
 
 Move the map with WASD or the arrow keys, or drag (right-drag while a build tool is active). Q/E or middle-drag turn it; scroll or R/F zoom. **Grow** advances one
 day at a time (developers build, people move in). **Run a traffic day** plans

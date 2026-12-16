@@ -330,6 +330,53 @@ pub fn dijkstra(graph: &Graph, source: NodeId, profile: Profile) -> Vec<Option<u
     dist
 }
 
+/// Shortest path by length from `from` to `to` over edges open to any of
+/// `uses`: the metres and the nodes along it, both ends included. `None`
+/// if `to` cannot be reached. Ties go to the path found first, so the
+/// result is deterministic.
+pub fn shortest_path_m(
+    graph: &Graph,
+    from: NodeId,
+    to: NodeId,
+    uses: Modes,
+) -> Option<(u64, Vec<NodeId>)> {
+    let n = graph.node_count();
+    let mut dist: Vec<Option<u64>> = vec![None; n];
+    let mut prev: Vec<NodeId> = vec![NodeId::MAX; n];
+    let mut heap = BinaryHeap::new();
+    dist[from as usize] = Some(0);
+    heap.push(Reverse((0u64, from)));
+    while let Some(Reverse((d, u))) = heap.pop() {
+        if dist[u as usize].is_some_and(|best| d > best) {
+            continue;
+        }
+        if u == to {
+            break;
+        }
+        for e in graph.out_edges(u) {
+            if !e.modes.intersects(uses) {
+                continue;
+            }
+            let nd = d + e.length_m as u64;
+            let slot = &mut dist[e.to as usize];
+            if slot.is_none_or(|old| nd < old) {
+                *slot = Some(nd);
+                prev[e.to as usize] = u;
+                heap.push(Reverse((nd, e.to)));
+            }
+        }
+    }
+    let metres = dist[to as usize]?;
+    let mut path = vec![to];
+    let mut at = to;
+    while at != from {
+        at = prev[at as usize];
+        path.push(at);
+    }
+    path.reverse();
+    Some((metres, path))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,5 +474,58 @@ mod tests {
     fn unreachable_is_none() {
         let g = Graph::from_edges(3, &[edge(0, 1, 5.0, 1.0, Modes::WALK)]);
         assert_eq!(dijkstra(&g, 0, Profile::Walk)[2], None);
+    }
+
+    #[test]
+    fn shortest_path_m_matches_floyd_warshall() {
+        for seed in 0..20 {
+            let n = 25;
+            let g = synthetic::random_graph(n, 80, seed);
+            let uses = [Modes::WALK, Modes::CAR, Modes::WALK | Modes::BIKE][seed as usize % 3];
+            // Oracle: all-pairs shortest lengths by Floyd-Warshall.
+            let n = n as usize;
+            let mut d = vec![vec![u64::MAX; n]; n];
+            for (a, row) in d.iter_mut().enumerate() {
+                row[a] = 0;
+                for e in g.out_edges(a as NodeId) {
+                    if e.modes.intersects(uses) {
+                        row[e.to as usize] = row[e.to as usize].min(e.length_m as u64);
+                    }
+                }
+            }
+            for k in 0..n {
+                for i in 0..n {
+                    for j in 0..n {
+                        if d[i][k] != u64::MAX && d[k][j] != u64::MAX {
+                            d[i][j] = d[i][j].min(d[i][k] + d[k][j]);
+                        }
+                    }
+                }
+            }
+            for (a, row) in d.iter().enumerate() {
+                for (b, &want) in row.iter().enumerate() {
+                    let got = shortest_path_m(&g, a as NodeId, b as NodeId, uses);
+                    if want == u64::MAX {
+                        assert!(got.is_none());
+                        continue;
+                    }
+                    let (metres, path) = got.expect("reachable");
+                    assert_eq!(metres, want);
+                    assert_eq!((path[0], *path.last().unwrap()), (a as NodeId, b as NodeId));
+                    // The path is made of usable edges adding up to its length.
+                    let mut sum = 0;
+                    for w in path.windows(2) {
+                        sum += g
+                            .out_edges(w[0])
+                            .iter()
+                            .filter(|e| e.to == w[1] && e.modes.intersects(uses))
+                            .map(|e| e.length_m as u64)
+                            .min()
+                            .expect("edge on path");
+                    }
+                    assert_eq!(sum, metres);
+                }
+            }
+        }
     }
 }

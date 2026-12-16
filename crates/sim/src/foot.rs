@@ -6,7 +6,7 @@
 //! recording a day allocates nothing per trip.
 
 use lc_agents::{TravelMode, Trip};
-use lc_movement::Time;
+use lc_movement::{Signals, Time};
 use lc_network::{ChQuery, ContractionHierarchy, Graph, NodeId, Profile};
 
 /// How a recorded person travels.
@@ -28,6 +28,9 @@ pub struct RecordedFoot {
     nodes: Vec<NodeId>,
     /// Time since departure at which the trip reaches each node.
     at_ms: Vec<u32>,
+    /// How long the trip then waits at each node for a walk signal or a
+    /// green light before going on.
+    wait_ms: Vec<u32>,
 }
 
 /// Someone walking or cycling at a moment: the edge they are on (from,
@@ -45,12 +48,18 @@ impl RecordedFoot {
     /// Routes every walking and cycling trip on the walk and bike routers
     /// of `graph`. Trips with no route, or that start where they end, are
     /// left out: nobody is seen moving.
+    ///
+    /// At a signalised junction along the way, walkers wait for the walk
+    /// signal of the direction they leave in, and cyclists for the green
+    /// of the direction they arrive from (see [`lc_movement::signals`]).
     pub fn record(
         graph: &Graph,
         walk: &ContractionHierarchy,
         bike: &ContractionHierarchy,
         trips: &[Trip],
+        signals: &Signals,
     ) -> RecordedFoot {
+        let pos = graph.positions();
         let mut out = RecordedFoot {
             start: vec![0],
             ..Default::default()
@@ -70,15 +79,38 @@ impl RecordedFoot {
                 continue;
             };
             let mut elapsed = 0u32;
-            out.nodes.push(route.nodes[0]);
-            out.at_ms.push(0);
-            for w in route.nodes.windows(2) {
-                let e = graph
-                    .find_edge(w[0], w[1], profile, None)
-                    .expect("route edge exists");
-                elapsed += graph.edge(e).travel_ms(profile).expect("usable edge");
-                out.nodes.push(w[1]);
+            let n = route.nodes.len();
+            for (k, &node) in route.nodes.iter().enumerate() {
+                if k > 0 {
+                    let e = graph
+                        .find_edge(route.nodes[k - 1], node, profile, None)
+                        .expect("route edge exists");
+                    elapsed += graph.edge(e).travel_ms(profile).expect("usable edge");
+                }
+                let mut wait = 0;
+                if k > 0 && k + 1 < n {
+                    if let Some(plan) = signals.at(node) {
+                        let dir = |a: NodeId, b: NodeId| {
+                            let (a, b) = (pos[a as usize], pos[b as usize]);
+                            [b[0] - a[0], b[1] - a[1]]
+                        };
+                        let at = t.depart + elapsed as Time;
+                        wait = match mode {
+                            FootMode::Walk => {
+                                plan.wait_ms(plan.phase_of(dir(node, route.nodes[k + 1])), at, true)
+                            }
+                            FootMode::Bike => plan.wait_ms(
+                                plan.phase_of(dir(route.nodes[k - 1], node)),
+                                at,
+                                false,
+                            ),
+                        };
+                    }
+                }
+                out.nodes.push(node);
                 out.at_ms.push(elapsed);
+                out.wait_ms.push(wait);
+                elapsed += wait;
             }
             out.trip.push(i as u32);
             out.depart.push(t.depart);
@@ -101,9 +133,17 @@ impl RecordedFoot {
         &self.nodes[self.start[i] as usize..self.start[i + 1] as usize]
     }
 
-    /// Door-to-door time of recorded trip `i`, ms.
+    /// Door-to-door time of recorded trip `i`, ms, waits at signals
+    /// included.
     pub fn duration_ms(&self, i: usize) -> u32 {
         self.at_ms[self.start[i + 1] as usize - 1]
+    }
+
+    /// Total time trip `i` spent waiting at signals, ms.
+    pub fn signal_wait_ms(&self, i: usize) -> u32 {
+        self.wait_ms[self.start[i] as usize..self.start[i + 1] as usize]
+            .iter()
+            .sum()
     }
 
     /// Everyone walking or cycling at `t` (ms since midnight).
@@ -129,9 +169,22 @@ impl RecordedFoot {
                 continue;
             }
             // The first node reached after `into`; the person is on the
-            // edge that ends there.
+            // edge that ends there, or still waiting to leave the node
+            // before it.
             let k = times.partition_point(|&m| m as Time <= into);
-            let (t0, t1) = (times[k - 1] as Time, times[k] as Time);
+            let t0 = times[k - 1] as Time + self.wait_ms[a + k - 1] as Time;
+            if into < t0 {
+                // Waiting at the kerb at the end of the edge they came in on.
+                out.push(OnFoot {
+                    trip: self.trip[i],
+                    mode: self.mode[i],
+                    from: self.nodes[a + k - 2],
+                    to: self.nodes[a + k - 1],
+                    frac: 1.0,
+                });
+                continue;
+            }
+            let t1 = times[k] as Time;
             out.push(OnFoot {
                 trip: self.trip[i],
                 mode: self.mode[i],
@@ -181,7 +234,7 @@ mod tests {
                 )
             })
             .collect();
-        let rec = RecordedFoot::record(&g, &walk, &bike, &trips);
+        let rec = RecordedFoot::record(&g, &walk, &bike, &trips, &Signals::default());
         assert!(rec.len() > 30, "walk and bike trips recorded, cars not");
         for i in 0..rec.len() {
             let t = &trips[rec.trip[i] as usize];
@@ -214,5 +267,82 @@ mod tests {
             let real = on(t.depart + d / 2).expect("halfway");
             assert_eq!((half.from, half.to), (real.from, real.to));
         }
+    }
+
+    #[test]
+    fn walkers_cross_on_the_walk_signal() {
+        use lc_movement::signals::{default_signalised, CYCLE_MS};
+        use lc_network::{EdgeSpec, Modes};
+        // A + junction at node 0: east-west avenue, north-south local.
+        let pos = vec![
+            [0.0, 0.0],
+            [200.0, 0.0],
+            [-200.0, 0.0],
+            [0.0, 200.0],
+            [0.0, -200.0],
+        ];
+        let mut specs = Vec::new();
+        for (arm, speed) in [(1, 13.9), (2, 13.9), (3, 8.3), (4, 8.3)] {
+            for (from, to) in [(0, arm), (arm, 0)] {
+                specs.push(EdgeSpec {
+                    from,
+                    to,
+                    length_m: 200.0,
+                    speed_mps: speed,
+                    modes: Modes::CAR | Modes::WALK | Modes::BIKE,
+                });
+            }
+        }
+        let g = Graph::from_edges(5, &specs).with_positions(pos);
+        let signals = Signals::plan(&g, &default_signalised(&g));
+        let plan = *signals.at(0).unwrap();
+        let walk = ContractionHierarchy::build(&g, Profile::Walk);
+        let bike = ContractionHierarchy::build(&g, Profile::Bike);
+        // Walkers heading north and cyclists heading east through the
+        // junction, one setting off every second for a cycle.
+        let trips: Vec<Trip> = (0..CYCLE_MS as Time / 1000)
+            .flat_map(|k| {
+                let t = 8 * 3_600_000 + k * 1000;
+                [
+                    trip(4, 3, t, TravelMode::Walk),
+                    trip(2, 1, t, TravelMode::Bike),
+                ]
+            })
+            .collect();
+        let rec = RecordedFoot::record(&g, &walk, &bike, &trips, &signals);
+        let free = RecordedFoot::record(&g, &walk, &bike, &trips, &Signals::default());
+        let mut waited = 0;
+        for i in 0..rec.len() {
+            let t = &trips[rec.trip[i] as usize];
+            let wait = rec.signal_wait_ms(i);
+            assert_eq!(rec.duration_ms(i), free.duration_ms(i) + wait);
+            assert!(wait < CYCLE_MS);
+            assert_eq!(free.signal_wait_ms(i), 0);
+            // Reaches the junction after the first arm, leaves it on walk
+            // (north-south is phase 1) or on green (east-west, phase 0).
+            let arrive = t.depart + free.duration_ms(i) as Time / 2;
+            let leave = arrive + wait as Time;
+            match t.mode {
+                TravelMode::Walk => assert!(plan.walk(1, leave), "walker {i} left on don't walk"),
+                _ => assert_eq!(plan.light(0, leave), lc_movement::Light::Green),
+            }
+            if wait > 0 {
+                waited += 1;
+                // Standing at the kerb at the end of the first arm.
+                let p = rec
+                    .at(arrive + wait as Time / 2)
+                    .into_iter()
+                    .find(|p| p.trip == rec.trip[i])
+                    .unwrap();
+                assert_eq!((p.to, p.frac), (0, 1.0));
+                let p = rec
+                    .at(leave + 1)
+                    .into_iter()
+                    .find(|p| p.trip == rec.trip[i])
+                    .unwrap();
+                assert_eq!(p.from, 0);
+            }
+        }
+        assert!(waited > rec.len() / 3 && waited < rec.len());
     }
 }

@@ -17,6 +17,9 @@
 use lc_network::{Graph, Modes};
 use std::collections::VecDeque;
 
+pub mod signals;
+pub use signals::{Light, Signals};
+
 pub type Time = u64;
 pub type LinkId = u32;
 
@@ -33,6 +36,10 @@ pub struct Links {
     pub free_ms: Vec<u32>,
     pub capacity_vph: Vec<f32>,
     pub storage: Vec<u32>,
+    /// Lanes per link (0 for links cars may not use).
+    pub lanes: Vec<u8>,
+    /// Traffic signals at the ends of links. Empty: none anywhere.
+    pub signals: Signals,
 }
 
 impl Links {
@@ -49,6 +56,8 @@ impl Links {
             free_ms: Vec::with_capacity(graph.edge_count()),
             capacity_vph: Vec::with_capacity(graph.edge_count()),
             storage: Vec::with_capacity(graph.edge_count()),
+            lanes: Vec::with_capacity(graph.edge_count()),
+            signals: Signals::default(),
         };
         for e in graph.edges() {
             let speed_kmh = if e.car_ms > 0 {
@@ -67,10 +76,35 @@ impl Links {
             };
             l.free_ms.push(e.car_ms);
             l.capacity_vph.push(cap);
+            l.lanes.push(lanes as u8);
             l.storage
                 .push(((e.length_m as f32 * lanes / CAR_SPACE_M).floor() as u32).max(1));
         }
         l
+    }
+
+    /// The same links with traffic signals at the junctions in `signals`.
+    pub fn with_signals(mut self, signals: Signals) -> Links {
+        self.signals = signals;
+        self
+    }
+
+    /// The signal a car on `link` must wait for at its end, as
+    /// `(plan, phase)`; `None` if the link does not end at a signal.
+    fn signal(&self, link: usize) -> Option<(&signals::Plan, u8)> {
+        let node = *self.signals.link_node.get(link)?;
+        Some((self.signals.at(node)?, self.signals.link_phase[link]))
+    }
+
+    /// Cars per hour that can leave `link` while it may go: its flow
+    /// capacity, or on a signalised approach the saturation flow of its
+    /// lanes during green.
+    fn discharge_vph(&self, link: usize) -> f32 {
+        match self.signal(link) {
+            Some(_) => (self.lanes[link].max(1) as f32 * signals::SATURATION_VPH_PER_LANE)
+                .max(self.capacity_vph[link]),
+            None => self.capacity_vph[link],
+        }
     }
 }
 
@@ -135,6 +169,28 @@ pub fn car_position(
     exits: &[Time],
     t: Time,
 ) -> Option<(LinkId, f32)> {
+    car_progress(links, journey, exits, t).map(|p| (p.link, p.progress.min(1.0)))
+}
+
+/// A car at a moment, as [`car_progress`] finds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Progress {
+    pub link: LinkId,
+    /// Index of `link` in the journey.
+    pub step: usize,
+    /// Time since entering the link over its free-flow time. Above 1 the
+    /// car is waiting at the end; the larger, the longer it has waited, so
+    /// cars queued at the same link sort front to back by it.
+    pub progress: f32,
+}
+
+/// Like [`car_position`], with the step and unclamped progress.
+pub fn car_progress(
+    links: &Links,
+    journey: &CarJourney,
+    exits: &[Time],
+    t: Time,
+) -> Option<Progress> {
     let last = *exits.last()?;
     if t < journey.depart || t >= last {
         return None;
@@ -147,7 +203,11 @@ pub fn car_position(
     };
     let link = journey.links[step];
     let free = links.free_ms[link as usize].max(1) as f32;
-    Some((link, ((t - entered) as f32 / free).min(1.0)))
+    Some(Progress {
+        link,
+        step,
+        progress: (t - entered) as f32 / free,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -239,8 +299,9 @@ pub fn simulate_day_traced(links: &Links, journeys: &[CarJourney], trace: bool) 
         let mut i = 0;
         while i < active_list.len() {
             let l = active_list[i] as usize;
-            let per_tick = links.capacity_vph[l].max(60.0) / 3600.0 * (TICK_MS as f32 / 1000.0);
+            let per_tick = links.discharge_vph(l).max(60.0) / 3600.0 * (TICK_MS as f32 / 1000.0);
             credit[l] = (credit[l] + per_tick).min(per_tick.max(1.0));
+            let signal = links.signal(l);
             while credit[l] >= 1.0 {
                 let Some(&car) = queues[l].front() else {
                     break;
@@ -250,6 +311,14 @@ pub fn simulate_day_traced(links: &Links, journeys: &[CarJourney], trace: bool) 
                 }
                 let route = &journeys[car.journey as usize].links;
                 let last = car.step as usize + 1 == route.len();
+                // A car that ends its trip on this link parks before the
+                // junction; everyone else waits for green.
+                let held = |t: Time| {
+                    !last && signal.is_some_and(|(plan, p)| plan.light(p, t) != Light::Green)
+                };
+                if held(now) {
+                    break;
+                }
                 if !last {
                     let nl = route[car.step as usize + 1] as usize;
                     let stuck = now - car.ready >= STUCK_MS;
@@ -259,7 +328,7 @@ pub fn simulate_day_traced(links: &Links, journeys: &[CarJourney], trace: bool) 
                 }
                 // A car that became ready during this tick leaves at its exact
                 // ready time, so the tick length adds no artificial delay.
-                let exit = if car.ready + TICK_MS > now {
+                let exit = if car.ready + TICK_MS > now && !held(car.ready) {
                     car.ready
                 } else {
                     now
@@ -454,6 +523,103 @@ mod tests {
             "{:?}",
             r.link_mean_ms
         );
+    }
+
+    /// The + junction of `signals::tests::cross` with its default signal.
+    fn signalled_cross() -> (Graph, Links) {
+        let g = signals::tests::cross();
+        let s = Signals::plan(&g, &signals::default_signalised(&g));
+        let links = Links::from_graph(&g).with_signals(s);
+        (g, links)
+    }
+
+    fn through(g: &Graph, a: u32, b: u32, depart: Time) -> CarJourney {
+        let e = |u, v| g.find_edge(u, v, Profile::Car, None).unwrap() as LinkId;
+        CarJourney {
+            depart,
+            links: vec![e(a, 0), e(0, b)],
+        }
+    }
+
+    #[test]
+    fn lone_cars_wait_out_the_red() {
+        let (g, links) = signalled_cross();
+        let plain = Links::from_graph(&g);
+        let plan = *links.signals.at(0).unwrap();
+        // One car at a time from the side street, at every second of a
+        // cycle: delay averages red^2 / (2 * cycle), as at a real signal.
+        let (mut sum, mut worst) = (0u64, 0u64);
+        for k in 0..60 {
+            let j = [through(&g, 3, 4, 8 * 3_600_000 + k * 1_000)];
+            let free = simulate_day(&plain, &j).travel_ms[0];
+            let r = simulate_day(&links, &j).travel_ms[0];
+            assert!(r >= free);
+            sum += r - free;
+            worst = worst.max(r - free);
+        }
+        let red = (signals::CYCLE_MS - plan.green_ms[1]) as f64 / 1000.0;
+        let expected = red * red / (2.0 * signals::CYCLE_MS as f64 / 1000.0);
+        let mean = sum as f64 / 60.0 / 1000.0;
+        assert!(
+            (mean - expected).abs() < 3.0,
+            "mean delay {mean:.1} s, expected {expected:.1} s"
+        );
+        assert!(worst as f64 / 1000.0 <= red + 2.0, "worst {worst}");
+        // Cars that end their trip on the approach never wait.
+        let e = g.find_edge(3, 0, Profile::Car, None).unwrap() as LinkId;
+        for k in 0..60 {
+            let j = [CarJourney {
+                depart: 8 * 3_600_000 + k * 1_000,
+                links: vec![e],
+            }];
+            assert_eq!(
+                simulate_day(&links, &j).travel_ms,
+                simulate_day(&plain, &j).travel_ms
+            );
+        }
+    }
+
+    #[test]
+    fn signals_split_capacity_by_green_time() {
+        let (g, mut links) = signalled_cross();
+        let plan = *links.signals.at(0).unwrap();
+        // Leaving the junction is never the bottleneck here.
+        for b in [2, 4] {
+            links.capacity_vph[g.find_edge(0, b, Profile::Car, None).unwrap()] = 10_000.0;
+        }
+        // 2,500 cars queue on each street at once.
+        let mut js = Vec::new();
+        for _ in 0..2500 {
+            js.push(through(&g, 3, 4, 8 * 3_600_000));
+            js.push(through(&g, 1, 2, 8 * 3_600_000));
+        }
+        let r = simulate_day_traced(&links, &js, true);
+        let trace = r.trace.unwrap();
+        let in_first_hour = |step: usize| {
+            (0..js.len())
+                .filter(|&j| j % 2 == step)
+                .filter(|&j| trace.exits(j)[0] < 9 * 3_600_000)
+                .count() as f64
+        };
+        // Side street: 1 lane at 1,800/h for 20 s of each minute = 600/h.
+        // Avenue: 2 lanes for 32 s = 1,920/h.
+        for (step, lanes, p) in [(0, 1.0, 1), (1, 2.0, 0)] {
+            let expected = lanes * 1800.0 * plan.green_ms[p] as f64 / signals::CYCLE_MS as f64;
+            let got = in_first_hour(step);
+            assert!(
+                (got - expected).abs() < 0.08 * expected,
+                "phase {p}: {got} cars in the first hour, expected {expected}"
+            );
+        }
+        // Nobody crosses on red.
+        for (j, journey) in js.iter().enumerate() {
+            let exit = trace.exits(j)[0];
+            assert_eq!(
+                links.signals.link_light(journey.links[0] as usize, exit),
+                Some(Light::Green),
+                "car {j} left at {exit}"
+            );
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@ pub use lc_network::terrain::{Landform, Terrain};
 use lc_agents::{ChoiceParams, Network, Opportunities, Population, StopAccess, Trip};
 use lc_economy::{BudgetInputs, Costs, DailyBudget, Policies};
 use lc_land::{BuildRules, Land, Location, Market, RoundReport, Use};
-use lc_movement::{CarJourney, Links};
+use lc_movement::{CarJourney, Links, Signals};
 use lc_network::ChQuery;
 use lc_network::{ContractionHierarchy, EdgeSpec, Graph, Modes, Profile};
 use lc_transit::Timetable;
@@ -91,6 +91,10 @@ pub struct City {
     /// water. Empty on flat land. Walking and cycling times include the
     /// slope between nodes.
     pub node_heights: Vec<f32>,
+    /// Junctions where the player switched traffic signals on or off,
+    /// overriding the default (signals where an avenue meets other
+    /// streets, see [`lc_movement::signals::default_signalised`]).
+    pub signal_overrides: std::collections::BTreeMap<u32, bool>,
 }
 
 /// Steepest approach ramp to a bridge, rise over run.
@@ -136,6 +140,15 @@ impl RecordedDrive {
     /// it really was at `depart + (t - depart) / slow`. Routes and order
     /// are the simulated ones; only the pace is stretched.
     pub fn cars_slowed(&self, t: lc_movement::Time, slow: f64) -> Vec<(u32, u32, f32)> {
+        self.cars_detailed(t, slow)
+            .into_iter()
+            .map(|c| (c.journey, c.link, c.progress.min(1.0)))
+            .collect()
+    }
+
+    /// Cars as [`RecordedDrive::cars_slowed`] shows them, with each car's
+    /// own moment of the real day and whether it is on its last link.
+    pub fn cars_detailed(&self, t: lc_movement::Time, slow: f64) -> Vec<CarAt> {
         let slow = slow.max(1.0);
         self.journeys
             .iter()
@@ -143,11 +156,32 @@ impl RecordedDrive {
             .filter_map(|(j, journey)| {
                 let at = journey.depart
                     + (t.checked_sub(journey.depart)? as f64 / slow) as lc_movement::Time;
-                lc_movement::car_position(&self.links, journey, self.trace.exits(j), at)
-                    .map(|(link, frac)| (j as u32, link, frac))
+                let p = lc_movement::car_progress(&self.links, journey, self.trace.exits(j), at)?;
+                Some(CarAt {
+                    journey: j as u32,
+                    link: p.link,
+                    progress: p.progress,
+                    at,
+                    last: p.step + 1 == journey.links.len(),
+                })
             })
             .collect()
     }
+}
+
+/// A car on the road at a moment of a replay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarAt {
+    pub journey: u32,
+    pub link: u32,
+    /// See [`lc_movement::Progress::progress`]: above 1 while waiting.
+    pub progress: f32,
+    /// The moment of the real day this car is shown at (with slow motion
+    /// each car runs on its own clock).
+    pub at: lc_movement::Time,
+    /// On the last link of its trip (it parks there, so never waits at
+    /// that link's signal).
+    pub last: bool,
 }
 
 /// Summary of one simulated day of traffic.
@@ -207,7 +241,30 @@ impl City {
             history: Vec::new(),
             terrain: None,
             node_heights: Vec::new(),
+            signal_overrides: Default::default(),
         }
+    }
+
+    /// Traffic signals on today's streets: the defaults with the player's
+    /// switches applied.
+    pub fn signals(&self) -> Signals {
+        let overrides: Vec<(u32, bool)> = self
+            .signal_overrides
+            .iter()
+            .map(|(&n, &on)| (n, on))
+            .collect();
+        Signals::with_overrides(&self.network, &overrides)
+    }
+
+    /// Switches the signals at junction `node` on or off. Returns whether
+    /// the junction has signals afterwards (a junction of fewer than three
+    /// streets, or with all its streets along one line, cannot).
+    pub fn set_signal(&mut self, node: u32, on: bool) -> bool {
+        if node as usize >= self.network.node_count() {
+            return false;
+        }
+        self.signal_overrides.insert(node, on);
+        self.signals().at(node).is_some()
     }
 
     /// Copies policy levers into the model inputs that read them.
@@ -1011,7 +1068,13 @@ impl City {
         }
         drop(q);
         self.last_foot = self.record_drives.then(|| {
-            foot::RecordedFoot::record(&self.network, &statics.walk, &statics.bike, &self.trips)
+            foot::RecordedFoot::record(
+                &self.network,
+                &statics.walk,
+                &statics.bike,
+                &self.trips,
+                &self.signals(),
+            )
         });
         self.static_routers = Some(statics);
         journeys
@@ -1048,7 +1111,7 @@ impl City {
     /// Drives the given car journeys through the queue model, learns from
     /// the result and advances to the next day.
     pub fn drive_and_learn(&mut self, journeys: &[(usize, CarJourney)]) -> &DayStats {
-        let links = Links::from_graph(&self.network);
+        let links = Links::from_graph(&self.network).with_signals(self.signals());
         let list: Vec<CarJourney> = journeys.iter().map(|j| j.1.clone()).collect();
         let mut result = lc_movement::simulate_day_traced(&links, &list, self.record_drives);
 

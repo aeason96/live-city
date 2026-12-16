@@ -222,14 +222,17 @@ export class Roads {
         }
       }
 
-      // Street trees: along both sides of car-free streets and avenues.
+      // Street trees: in pits at the kerb edge of an avenue's sidewalks,
+      // and down the middle of a car-free street (paved wall to wall, so
+      // there is no room beside the buildings).
       if ((kind === CAR_FREE || kind === AVENUE) && !bridges?.[i]) {
-        const off = kind === CAR_FREE ? half + 2 : half + sw - 1;
+        const sides = kind === CAR_FREE ? [0] : [-1, 1];
+        const off = kind === CAR_FREE ? 0 : half + TREE_PIT_M;
         const treeInset = (n: number) => (degree(n) === 2 ? 4 : (sideRadius.get(n) ?? 0) + 4);
         const s0 = treeInset(a);
         const s1 = len - treeInset(b);
         for (let t = s0; t <= s1; t += 14) {
-          for (const sgn of [-1, 1]) {
+          for (const sgn of sides) {
             const [px, pz] = at(t, sgn * off);
             trees.push([px, pz, hash01(px, pz)]);
           }
@@ -365,14 +368,40 @@ export class Roads {
 }
 
 /** Instanced trees: a trunk and a rounded crown, sized and tinted by `t`. */
+/** Street trees stand this far from the kerb, metres. */
+export const TREE_PIT_M = 0.6;
+/** Crown radius of a street tree at its widest, before per-tree scaling. */
+export const TREE_CROWN_M = 2.3;
+/**
+ * Height of the bottom of a street tree's crown: above shop awnings (3.3 m)
+ * and the roof of a bus, so it overhangs neither people nor traffic.
+ */
+export const TREE_CROWN_BASE_M = 4;
+/** Per-tree size varies within these factors: across, and in height. */
+const TREE_SPREAD: [number, number] = [0.9, 1.05];
+const TREE_HEIGHT: [number, number] = [0.92, 1.2];
+
+/**
+ * How far a street tree's crown can reach from its trunk, metres: from a
+ * pit at the kerb of an avenue it stays clear of the building line.
+ */
+export function treeReachM(): number {
+  return TREE_CROWN_M * TREE_SPREAD[1];
+}
+
+/** Lowest a street tree's crown can hang, metres. */
+export function treeClearanceM(): number {
+  return TREE_CROWN_BASE_M * TREE_HEIGHT[0];
+}
+
 function streetTrees(spots: [number, number, number][], lift: (x: number, z: number) => number): THREE.InstancedMesh {
   const b = new MeshBuilder();
   const trunk = new THREE.Color(0x6b5340);
-  b.walls(-0.3, -0.3, 0.3, 0.3, 0, 3, trunk);
-  // An octahedron-like crown: two square pyramids, rotated 45 degrees.
+  b.walls(-0.2, -0.2, 0.2, 0.2, 0, TREE_CROWN_BASE_M + 1, trunk);
+  // An octahedron-like crown: two eight-sided pyramids.
   const crown = new THREE.Color(0xffffff);
-  const r = 3.2;
-  const [lo, mid, hi] = [2.4, 5.2, 9];
+  const r = TREE_CROWN_M;
+  const [lo, mid, hi] = [TREE_CROWN_BASE_M, TREE_CROWN_BASE_M + 2.2, TREE_CROWN_BASE_M + 6];
   const ring: [number, number][] = [];
   for (let i = 0; i < 8; i++) ring.push([r * Math.cos((i * Math.PI) / 4), r * Math.sin((i * Math.PI) / 4)]);
   for (let i = 0; i < 8; i++) {
@@ -388,9 +417,10 @@ function streetTrees(spots: [number, number, number][], lift: (x: number, z: num
   const up = new THREE.Vector3(0, 1, 0);
   const c = new THREE.Color();
   spots.forEach(([x, z, t], i) => {
-    const s = 0.8 + 0.4 * t;
+    const across = TREE_SPREAD[0] + (TREE_SPREAD[1] - TREE_SPREAD[0]) * t;
+    const tall = TREE_HEIGHT[0] + (TREE_HEIGHT[1] - TREE_HEIGHT[0]) * t;
     q.setFromAxisAngle(up, t * Math.PI);
-    m.compose(new THREE.Vector3(x, lift(x, z), z), q, new THREE.Vector3(s, s, s));
+    m.compose(new THREE.Vector3(x, lift(x, z), z), q, new THREE.Vector3(across, tall, across));
     mesh.setMatrixAt(i, m);
     mesh.setColorAt(i, c.setHSL(0.24 + 0.08 * t, 0.45, 0.32 + 0.08 * t));
   });

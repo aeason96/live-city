@@ -35,8 +35,15 @@ for (let m = 0; m < 120; m++) {
 }
 assert.ok(peakCars.length > 0 && peakCars.length % 5 === 0, "cars on the road between 7 and 9 am");
 assert.ok(sim.transit_at(8 * 3.6e6).length > 0, "trams and buses running at 8 am");
+// Traffic lights: [node, from, phase] per signalised approach, one light
+// state each.
+const approaches = sim.signals();
+assert.ok(approaches.length > 0 && approaches.length % 3 === 0, "avenue junctions have lights");
+const lights = sim.signal_lights(8 * 3.6e6, sim.day());
+assert.equal(lights.length, approaches.length / 3);
+assert.ok(lights.every((l) => l <= 2) && lights.some((l) => l === 2), "some lights are red");
 const walkers = sim.people_at(8 * 3.6e6, sim.day());
-assert.ok(walkers.length > 0 && walkers.length % 6 === 0, "people walking and cycling at 8 am");
+assert.ok(walkers.length > 0 && walkers.length % 7 === 0, "people walking and cycling at 8 am");
 
 const lines = JSON.parse(sim.lines_json());
 // Each frequency line runs as one route per direction.

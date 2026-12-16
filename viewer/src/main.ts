@@ -2,6 +2,7 @@ import { STRIDE as BUILDING_STRIDE } from "./buildings";
 import { CAR_STRIDE, PERSON_STRIDE, TRANSIT_STRIDE } from "./vehicles";
 import { CityScene } from "./scene";
 import { Editor } from "./editor";
+import { decorate, icon } from "./icons";
 import type { FromWorker, ToWorker } from "./protocol";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -9,18 +10,46 @@ const view = new CityScene($<HTMLCanvasElement>("view"));
 const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
 const send = (m: ToWorker) => worker.postMessage(m);
 
+// Icons and tooltips on the HUD's buttons, before anything else reads them.
+decorate();
 const play = $<HTMLButtonElement>("play");
-const playMini = $<HTMLButtonElement>("play-mini");
 const showTraffic = $<HTMLButtonElement>("show-traffic");
 const showLines = $<HTMLButtonElement>("show-lines");
 const status = $("status");
-const editor = new Editor(view, $<HTMLCanvasElement>("view"), (m) => {
-  if (busy || ahead) return false;
+/** Edits made while the simulation was busy, sent in order as soon as it is free. */
+const edits: ToWorker[] = [];
+const editor = new Editor(
+  view,
+  $<HTMLCanvasElement>("view"),
+  (m) => {
+    edits.push(m);
+    flushEdits();
+  },
+  send,
+);
+function flushEdits() {
+  if (busy || ahead || !edits.length) return;
   setBusy(true);
-  send(m);
-  return true;
-});
+  send(edits.shift()!);
+}
 const fmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+
+/** Shows a city number in the panel (by id) and on the top bar's chips. */
+function setStat(key: string, text: string, trend?: "up" | "down") {
+  $(key).textContent = text;
+  for (const el of document.querySelectorAll<HTMLElement>(`[data-stat="${key}"]`)) {
+    el.textContent = text;
+    el.classList.toggle("up", trend === "up");
+    el.classList.toggle("down", trend === "down");
+  }
+}
+
+/** A range input's filled part, for browsers that style it by `--p`. */
+function fill(input: HTMLInputElement) {
+  const min = Number(input.min || 0);
+  const max = Number(input.max || 100);
+  input.style.setProperty("--p", `${((Number(input.value) - min) / (max - min || 1)) * 100}%`);
+}
 
 let playing = false;
 let busy = true;
@@ -48,7 +77,12 @@ function setBusy(b: boolean) {
 }
 
 worker.onmessage = (e: MessageEvent<FromWorker>) => {
-  const m = e.data;
+  handle(e.data);
+  // Whatever just finished, a waiting edit may go now.
+  flushEdits();
+};
+
+function handle(m: FromWorker) {
   if (m.type === "error") {
     status.textContent = `Error: ${m.message}`;
     playing = false;
@@ -60,7 +94,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     return;
   }
   if (m.type === "movers") {
-    view.setMovers(m.cars, m.transit, m.people);
+    view.setMovers(m.cars, m.transit, m.people, m.lights);
     let cycling = 0;
     for (let i = 4; i < m.people.length; i += PERSON_STRIDE) cycling += m.people[i];
     const walking = m.people.length / PERSON_STRIDE - cycling;
@@ -82,8 +116,8 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       // again on the new ones and carry on to midnight.
       pending = undefined;
       view.setMovers(new Float32Array(), new Float32Array());
-      view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges);
-      editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable);
+      view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals);
+      editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals);
       setBusy(false);
       ahead = true;
       send({ type: "traffic" });
@@ -96,13 +130,17 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       view.colorStreets(undefined);
       view.setMovers(new Float32Array(), new Float32Array());
       view.setTimeOfDay(86400);
-      $("congestion").textContent = "–";
+      setStat("congestion", "–");
     }
-    view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges);
-    editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable);
+    view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals);
+    editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals);
     setBusy(false);
     // Running when the streets changed: re-plan the rest of today on them.
     if (m.edit && playing && !fast()) replanToday();
+    return;
+  }
+  if (m.type === "linePath") {
+    editor.routePreview(m.key, m.path);
     return;
   }
   if (m.type === "policies") {
@@ -124,24 +162,24 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     clock = 0;
   }
   applyState(m);
-};
+}
 
 function applyState(m: State) {
-  $("day").textContent = String(m.day);
-  $("households").textContent = fmt.format(m.households);
+  setStat("day", String(m.day));
+  setStat("households", fmt.format(m.households));
   today = { day: m.day, households: m.households };
   showClock();
-  $("people").textContent = fmt.format(m.people);
-  $("buildings").textContent = fmt.format(m.buildings.length / BUILDING_STRIDE);
+  setStat("people", fmt.format(m.people));
+  setStat("buildings", fmt.format(m.buildings.length / BUILDING_STRIDE));
   const bal = m.budget.balance;
-  $("budget").textContent = `${bal < 0 ? "−" : "+"}${fmt.format(Math.abs(bal))}`;
+  setStat("budget", `${bal < 0 ? "−" : "+"}${fmt.format(Math.abs(bal))}`, bal < 0 ? "down" : bal > 0 ? "up" : undefined);
   // On a running day, today's new buildings go up as the clock runs.
   // Those put up overnight carry yesterday's day number.
   view.setBuildings(m.buildings, m.traffic ? m.day - 1 : -1);
   if (m.traffic) {
     volume = m.traffic.volume;
     const s = m.traffic.stats;
-    $("congestion").textContent = `${s.congestion_index.toFixed(2)}×`;
+    setStat("congestion", `${s.congestion_index.toFixed(2)}×`, s.congestion_index > 1.5 ? "down" : undefined);
     status.textContent = `${fmt.format(s.trips)} trips today, ${fmt.format(s.car_trips)} by car, ${s.mean_car_minutes.toFixed(1)} min average drive (worked out in ${(m.ms / 1000).toFixed(1)} s)`;
     view.colorStreets(layers.traffic ? volume : undefined);
     haveDay = true;
@@ -155,8 +193,43 @@ function applyState(m: State) {
     if (m.day > 0) status.textContent = `Day ${m.day} grown in ${(m.ms / 1000).toFixed(1)} s`;
   }
   setBusy(false);
+  if (headStart) {
+    continueHeadStart(m.day, m.households);
+    return;
+  }
   if (playing && fast()) growOnly();
   else if (playing && !haveDay) nextDay();
+}
+
+/**
+ * The demo city starts this many days in, so there is a town to look at.
+ * The days are grown in small steps on the worker (growth only, no
+ * traffic) while a progress card shows how far it has got.
+ */
+const DEMO_START_DAY = 50;
+const HEAD_START_STEP = 2;
+/** Day the city is being grown to; 0 when not growing ahead. */
+let headStart = 0;
+const LOADING_NOTES = [
+  [0, "Laying out streets…"],
+  [5, "The first families move in…"],
+  [15, "Shops open where people walk past…"],
+  [25, "Offices and workshops follow the workers…"],
+  [38, "Land values rise near the busy corners…"],
+] as const;
+
+function continueHeadStart(day: number, households: number) {
+  $("loading-day").textContent = String(day);
+  $("loading-bar").style.width = `${(100 * day) / headStart}%`;
+  $("loading-note").textContent = [...LOADING_NOTES].reverse().find(([d]) => day >= d)![1];
+  if (day < headStart) {
+    setBusy(true);
+    send({ type: "grow", days: Math.min(HEAD_START_STEP, headStart - day) });
+    return;
+  }
+  headStart = 0;
+  showOverlay("loading", false);
+  status.textContent = `Day ${day}: ${fmt.format(households)} households live here. Press Run to watch the day unfold, or keep building.`;
 }
 
 /** "Growth only": days pass as fast as the worker can grow them. */
@@ -211,9 +284,12 @@ function replanToday() {
 }
 
 function showPlaying() {
-  play.textContent = playing ? "⏸ Pause" : "▶ Run";
-  playMini.textContent = playing ? "⏸" : "▶";
-  playMini.setAttribute("aria-label", playing ? "Pause" : "Run");
+  play.innerHTML = icon(playing ? "pause" : "play");
+  play.classList.toggle("playing", playing);
+  play.setAttribute("aria-label", playing ? "Pause" : "Run");
+  play.dataset.tip = playing
+    ? "Pause the city (Space)"
+    : "Run the city: it grows overnight and its people travel through each day (Space)";
 }
 
 function setPlaying(on: boolean) {
@@ -225,20 +301,64 @@ function setPlaying(on: boolean) {
   else if (!haveDay) nextDay();
 }
 
-play.onclick = playMini.onclick = () => setPlaying(!playing);
+play.onclick = () => setPlaying(!playing);
+window.addEventListener("keydown", (e) => {
+  const t = e.target;
+  if (e.key !== " " || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (t instanceof HTMLButtonElement || t instanceof HTMLInputElement || t instanceof HTMLSelectElement) return;
+  if (!$("start").hidden || !$("loading").hidden) return;
+  e.preventDefault();
+  setPlaying(!playing);
+});
 
-// Small screens: the city panel and the policies fold away; the bar's
-// buttons open one at a time, and touching the map closes them.
+// The drawers: the city panel (left) and lines and policies (right). On
+// wide screens they open side by side and are remembered; on small screens
+// one opens at a time and touching the map closes it.
+const small = matchMedia("(max-width: 760px), (max-height: 520px)");
+function setPanel(p: "hud" | "side", open: boolean) {
+  document.body.classList.toggle(`open-${p}`, open);
+  $(`open-${p}`).setAttribute("aria-expanded", String(open));
+}
 function openPanel(which?: "hud" | "side") {
   for (const p of ["hud", "side"] as const) {
-    const open = p === which && !document.body.classList.contains(`open-${p}`);
-    document.body.classList.toggle(`open-${p}`, open);
-    $(`open-${p}`).setAttribute("aria-expanded", String(open));
+    const isOpen = document.body.classList.contains(`open-${p}`);
+    if (p === which) setPanel(p, !isOpen);
+    else if (small.matches) setPanel(p, false);
+  }
+  if (!small.matches) {
+    localStorage.setItem(
+      "panels",
+      JSON.stringify({ hud: document.body.classList.contains("open-hud"), side: document.body.classList.contains("open-side") }),
+    );
   }
 }
 $("open-hud").onclick = () => openPanel("hud");
 $("open-side").onclick = () => openPanel("side");
-$("view").addEventListener("pointerdown", () => openPanel());
+$("view").addEventListener("pointerdown", () => small.matches && openPanel());
+{
+  const saved = JSON.parse(localStorage.getItem("panels") ?? "null") as { hud: boolean; side: boolean } | null;
+  const wide = !small.matches;
+  setPanel("hud", wide && (saved?.hud ?? true));
+  setPanel("side", wide && (saved?.side ?? window.innerWidth >= 1100));
+}
+
+// Drawers stop short of the dock, however tall the dock is.
+const dock = $("tools");
+new ResizeObserver(() =>
+  document.documentElement.style.setProperty("--dock-h", `${dock.offsetHeight + 22}px`),
+).observe(dock);
+
+// Status messages show as a toast under the top bar, then fade; one that
+// ends in "…" (work under way) stays until the next. The city panel keeps
+// the last one.
+let statusTimer = 0;
+new MutationObserver(() => {
+  const text = status.textContent ?? "";
+  $("status-copy").textContent = text;
+  status.classList.remove("quiet");
+  clearTimeout(statusTimer);
+  if (!text.endsWith("…")) statusTimer = window.setTimeout(() => status.classList.add("quiet"), 7000);
+}).observe(status, { childList: true, characterData: true, subtree: true });
 
 // The day's clock, in simulated seconds since midnight. While running it
 // sweeps through the recorded day; at midnight the next day is built.
@@ -254,8 +374,11 @@ function showClock() {
   const min = Math.floor((clock % 3600) / 60);
   const time = `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
   $("clock").textContent = time;
-  $("mini").textContent = `Day ${today.day} · ${time} · ${fmt.format(today.households)} households`;
+  $("top-day").textContent = String(today.day);
+  $("top-clock").textContent = time;
+  $("clockbox").style.setProperty("--day", `${(Math.min(clock, 86400) / 864).toFixed(2)}%`);
   slider.value = String(Math.floor(clock));
+  fill(slider);
   if (haveDay) view.setTimeOfDay(clock);
 }
 
@@ -379,7 +502,12 @@ showLines.onclick = () => {
 };
 applyLayers();
 
-// Policy levers: [key, label, min, max, step, format].
+// Policy levers: [key, label, min, max, step, format], shown in groups.
+const LEVER_GROUPS: [string, string[]][] = [
+  ["Getting around", ["transit_fare", "parking_price", "fuel_tax_per_hour"]],
+  ["Building rules", ["max_floors", "max_far", "max_lot_coverage", "parking_per_home", "parking_per_100m2_commercial"]],
+  ["Taxes", ["building_tax_rate", "land_tax_rate"]],
+];
 const LEVERS: [string, string, number, number, number, (v: number) => string][] = [
   ["transit_fare", "Transit fare", 0, 10, 0.5, (v) => `$${v.toFixed(2)}`],
   ["parking_price", "Parking charge per trip", 0, 15, 0.5, (v) => `$${v.toFixed(2)}`],
@@ -394,16 +522,30 @@ const LEVERS: [string, string, number, number, number, (v: number) => string][] 
 ];
 const policyList = $("policy-list");
 const outputs = new Map<string, [HTMLInputElement, HTMLOutputElement]>();
+const groupOf = new Map<string, HTMLElement>();
+for (const [title, keys] of LEVER_GROUPS) {
+  const g = document.createElement("div");
+  g.className = "policy-group";
+  const h = document.createElement("h3");
+  h.textContent = title;
+  g.appendChild(h);
+  policyList.appendChild(g);
+  for (const k of keys) groupOf.set(k, g);
+}
 for (const [key, label, min, max, stepSize, format] of LEVERS) {
   const div = document.createElement("div");
   div.className = "policy";
   div.innerHTML = `<label>${label}<output></output></label><input type="range" min="${min}" max="${max}" step="${stepSize}" />`;
   const input = div.querySelector("input")!;
   const out = div.querySelector("output")!;
-  input.oninput = () => (out.textContent = format(Number(input.value)));
+  input.oninput = () => {
+    out.textContent = format(Number(input.value));
+    fill(input);
+  };
   input.onchange = () => send({ type: "policy", name: key, value: Number(input.value) });
   outputs.set(key, [input, out]);
-  policyList.appendChild(div);
+  // A lever not in any group still shows, at the end.
+  (groupOf.get(key) ?? policyList).appendChild(div);
 }
 function showPolicies(values: Record<string, number>) {
   for (const [key, , , , , format] of LEVERS) {
@@ -412,6 +554,7 @@ function showPolicies(values: Record<string, number>) {
     if (v === undefined) continue;
     input.value = String(v);
     out.textContent = format(v);
+    fill(input);
   }
 }
 
@@ -430,7 +573,7 @@ const LAND_HINTS = [
 type CityKind = "blank" | "demo" | "classic";
 let kind: CityKind = "blank";
 const LAND_NAMES = ["flat land", "rolling hills", "a river valley", "lakes", "highlands", "a coast"];
-function newCity(k: CityKind) {
+function newCity(k: CityKind, grown = k === "demo") {
   kind = k;
   playing = false;
   waitingDay = false;
@@ -444,6 +587,7 @@ function newCity(k: CityKind) {
   showClock();
   showPlaying();
   setBusy(true);
+  edits.length = 0;
   editor.reset();
   const landform = Number(landSelect.value);
   status.textContent =
@@ -453,7 +597,60 @@ function newCity(k: CityKind) {
         ? `A town laid out on ${LAND_NAMES[landform]}. Press Run to watch it fill up and come to life, or keep drawing streets.`
         : "The classic flat demo grid. Press Run to watch it fill up and come to life.";
   send({ type: "init", seed, kind: k, landform });
+  headStart = grown ? DEMO_START_DAY : 0;
+  if (grown) {
+    $("loading-of").textContent = String(DEMO_START_DAY);
+    $("loading-day").textContent = "0";
+    $("loading-bar").style.width = "0%";
+    $("loading-note").textContent = LOADING_NOTES[0][1];
+    showOverlay("loading", true);
+  }
 }
+
+// Start menu and loading card: full-screen layers over the map. While one
+// is up the HUD steps back.
+function showOverlay(id: "start" | "loading", on: boolean) {
+  $(id).hidden = !on;
+  document.body.classList.toggle(`${id}-open`, on);
+}
+const chips = $("land-chips");
+for (const o of landSelect.options) {
+  const b = document.createElement("button");
+  b.textContent = o.textContent;
+  b.dataset.land = o.value;
+  b.setAttribute("role", "radio");
+  b.onclick = () => {
+    landSelect.value = o.value;
+    showLandChips();
+    // The land behind the menu changes to match.
+    newCity("blank");
+  };
+  chips.appendChild(b);
+}
+function showLandChips() {
+  for (const b of chips.querySelectorAll<HTMLButtonElement>("button")) {
+    b.setAttribute("aria-checked", String(b.dataset.land === landSelect.value));
+  }
+}
+for (const el of document.querySelectorAll<HTMLElement>(".choice-art")) el.innerHTML = icon(el.dataset.art ?? "");
+function openStart() {
+  setPlaying(false);
+  showLandChips();
+  showOverlay("start", true);
+  $("start-demo").focus();
+}
+$("start-blank").onclick = () => {
+  showOverlay("start", false);
+  newCity("blank");
+};
+$("start-demo").onclick = () => {
+  showOverlay("start", false);
+  newCity("demo");
+};
+$("open-start").onclick = () => {
+  if (small.matches) openPanel();
+  openStart();
+};
 const reroll = () => (seed = (seed * 1103515245 + 12345) % 2147483647);
 $("new-blank").onclick = () => newCity("blank");
 // Every press lays out a different town.
@@ -466,9 +663,11 @@ $("reroll").onclick = () => {
   reroll();
   newCity(kind === "classic" ? "demo" : kind);
 };
-// ?demo opens a generated town; ?demo=classic the old flat grid (for tests).
+// ?demo opens a generated town on day 0 (?demo=classic the old flat grid)
+// and ?blank a blank map, both without the start menu (for tests).
 const demoParam = params.get("demo");
-newCity(demoParam === null ? "blank" : demoParam === "classic" ? "classic" : "demo");
+newCity(demoParam === null ? "blank" : demoParam === "classic" ? "classic" : "demo", false);
+if (demoParam === null && params.get("blank") === null) openStart();
 // Debug hook for automated screenshots: window.liveCity.grow(n).
 (window as unknown as { liveCity: object }).liveCity = {
   grow: (days: number) => {

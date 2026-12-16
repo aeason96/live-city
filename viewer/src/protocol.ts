@@ -19,6 +19,8 @@ export type ToWorker =
   | { type: "undo" }
   | { type: "addLine"; vehicle: number; stops: number[]; headway: number }
   | { type: "removeLine"; index: number }
+  /** Asks the way a line through `stops` would run, for the preview. */
+  | { type: "linePath"; vehicle: number; stops: number[]; key: string }
   | { type: "grow"; days: number }
   | { type: "traffic" }
   /** Grow one day, then plan and drive its traffic. */
@@ -30,12 +32,17 @@ export type ToWorker =
    * is worked out ahead in the evening.
    */
   | { type: "movers"; t: number; slow: number; day: number }
-  | { type: "street"; a: number; b: number; kind: number };
+  | { type: "street"; a: number; b: number; kind: number }
+  /** Switch the traffic lights at a junction on or off. */
+  | { type: "signal"; node: number };
 
 export interface Line {
   name: string;
   vehicle: "bus" | "tram" | "metro" | "rail";
+  /** Stops, by node. */
   nodes: number[];
+  /** Every node the vehicles pass, stops included: buses and trams follow the streets. */
+  path: number[];
 }
 
 /** A line as the player drew it. */
@@ -72,6 +79,8 @@ export type FromWorker =
       heights: Float32Array;
       /** 1 for each street segment that is a bridge. */
       bridges: Uint8Array;
+      /** [node, from, phase] per signalised approach: see `Sim.signals`. */
+      signals: Uint32Array;
       /** The land, sent with a new city (not after edits); absent when flat. */
       terrain?: { info: Float32Array; ground: Float32Array; water: Float32Array };
       lines: Line[];
@@ -81,6 +90,8 @@ export type FromWorker =
       worldSize: number;
       /** True when this follows an edit (not a new city). */
       edit: boolean;
+      /** For an edit: false if it changed nothing (e.g. a road whose ends snapped together). */
+      ok?: boolean;
     }
   | {
       type: "state";
@@ -105,5 +116,9 @@ export type FromWorker =
       people: Float32Array;
       /** 5 floats per vehicle: x, y, dir_x, dir_y, kind (0 bus, 1 tram, 2 metro, 3 rail). */
       transit: Float32Array;
+      /** Per signalised approach: 0 green, 1 amber, 2 red. */
+      lights: Uint8Array;
     }
+  /** The way asked for with `linePath`; empty if the line cannot run. */
+  | { type: "linePath"; key: string; path: number[] }
   | { type: "error"; message: string };
