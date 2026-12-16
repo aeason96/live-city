@@ -12,3 +12,4 @@ path = "src/main.rs"
 [dependencies]
 lc-sim.workspace = true
 lc-network.workspace = true
+serde_json = "1"

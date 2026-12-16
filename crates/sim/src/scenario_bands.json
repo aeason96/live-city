@@ -1,0 +1,1058 @@
+{
+  "alleys_fill_with_small_shops": {
+    "alley_buildings": [
+      572.2166666666667,
+      632.45
+    ],
+    "alley_lot_frontage_m": [
+      6.683988690376282,
+      7.387566447257996
+    ],
+    "alley_mean_footprint_m2": [
+      79.72907422383626,
+      88.12160835266114
+    ],
+    "alley_shop_buildings": [
+      80.11666666666666,
+      88.55
+    ],
+    "alley_workshop_buildings": [
+      0.0,
+      0.0
+    ],
+    "buildings_alleys": [
+      849.6166666666667,
+      939.05
+    ],
+    "buildings_streets": [
+      440.6666666666667,
+      512.6666666666667
+    ],
+    "floor_m2_alleys": [
+      322866.05,
+      356851.95
+    ],
+    "floor_m2_streets": [
+      285475.9203125,
+      315526.0171875
+    ],
+    "floor_mean_distance_from_centre_m_alleys": [
+      206.6134661356608,
+      228.36225204467777
+    ],
+    "floor_mean_distance_from_centre_m_streets": [
+      225.91899998982743,
+      249.6999473571777
+    ],
+    "foot_trips": [
+      16146.2,
+      17845.8
+    ],
+    "foot_trips_through_an_alley_share": [
+      0.7541919557247075,
+      0.8670403701135291
+    ],
+    "households_alleys": [
+      2526.6833333333334,
+      2792.6499999999996
+    ],
+    "households_streets": [
+      2390.833333333333,
+      2642.5
+    ],
+    "shop_buildings_alleys": [
+      122.23333333333332,
+      135.1
+    ],
+    "shop_buildings_streets": [
+      76.31666666666666,
+      84.35
+    ],
+    "street_buildings": [
+      271.0,
+      313.0
+    ],
+    "street_lot_frontage_m": [
+      12.5531756401062,
+      13.874562549591063
+    ],
+    "street_mean_footprint_m2": [
+      201.93653004964193,
+      223.19300689697263
+    ],
+    "street_shop_buildings": [
+      39.333333333333336,
+      49.333333333333336
+    ],
+    "street_workshop_buildings": [
+      124.13333333333333,
+      137.2
+    ]
+  },
+  "buildings_line_the_streets": {
+    "buildings": [
+      433.6666666666667,
+      483.6666666666667
+    ],
+    "built_lot_share": [
+      0.019021930332757165,
+      0.021024238788836868
+    ],
+    "households": [
+      1570.9833333333331,
+      1736.35
+    ],
+    "lots": [
+      21760.066666666666,
+      24050.6
+    ],
+    "share_with_built_neighbour": [
+      0.8467159971429572,
+      0.9462454887283788
+    ]
+  },
+  "busy_alleys_fill_with_shops": {
+    "alley_lots_with": [
+      2443.4,
+      2700.6
+    ],
+    "alley_lots_without": [
+      2443.4,
+      2700.6
+    ],
+    "busy_alley_passers_per_day_with": [
+      1424.5065695304336,
+      1574.4546294810054
+    ],
+    "busy_alley_passers_per_day_without": [
+      1382.1446608927536,
+      1527.633572565675
+    ],
+    "busy_alley_share_of_shop_m2_with": [
+      0.7056329804504954,
+      0.8006396045305381
+    ],
+    "busy_alley_share_of_shop_m2_without": [
+      0.32906672878696513,
+      0.5513692779415191
+    ],
+    "busy_alley_shop_m2_per_lot_with": [
+      47.813050439655626,
+      53.98226433531987
+    ],
+    "busy_alley_shop_m2_per_lot_without": [
+      16.590033618695628,
+      29.409042595704648
+    ],
+    "households_with": [
+      3747.75,
+      4142.25
+    ],
+    "households_without": [
+      3679.0333333333338,
+      4066.3
+    ],
+    "passers_per_day_at_homes_with": [
+      1060.436331857397,
+      1172.0612088950172
+    ],
+    "passers_per_day_at_homes_without": [
+      889.0524506370136,
+      1081.9957618508583
+    ],
+    "passers_per_day_at_shops_with": [
+      2036.1357267978844,
+      2250.465803302925
+    ],
+    "passers_per_day_at_shops_without": [
+      1198.792819481009,
+      1374.1020352645198
+    ],
+    "quiet_alley_passers_per_day_with": [
+      -0.15084789823904873,
+      0.3084740211087351
+    ],
+    "quiet_alley_passers_per_day_without": [
+      -0.06512846682218768,
+      0.13025693364437532
+    ],
+    "quiet_alley_shop_m2_per_lot_with": [
+      0.0,
+      0.0
+    ],
+    "quiet_alley_shop_m2_per_lot_without": [
+      0.0,
+      0.0
+    ],
+    "shop_m2_with": [
+      41283.110299682616,
+      45628.70085754395
+    ],
+    "shop_m2_without": [
+      31861.589621480303,
+      35215.44116058349
+    ]
+  },
+  "car_dependent_streets_build_parking": {
+    "flat_floors_car_free": [
+      4.051732600732601,
+      4.47823076923077
+    ],
+    "flat_floors_streets": [
+      3.859875930521092,
+      4.266178660049627
+    ],
+    "lot_m2_per_flat_car_free": [
+      27.743860962093155,
+      30.664267379155593
+    ],
+    "lot_m2_per_flat_streets": [
+      31.50126153937273,
+      34.817183806675125
+    ],
+    "parking_per_flat_car_free": [
+      0.0,
+      0.0
+    ],
+    "parking_per_flat_streets": [
+      0.4574199130969493,
+      0.5055693776334702
+    ]
+  },
+  "city_grows_from_its_economy": {
+    "home_occupancy": [
+      0.7998659147141148,
+      0.8840623267892848
+    ],
+    "homes": [
+      11537.417252604168,
+      12751.8822265625
+    ],
+    "households": [
+      9714.066666666668,
+      10736.6
+    ],
+    "households_day120": [
+      9714.066666666668,
+      10736.6
+    ],
+    "households_day40": [
+      1598.2166666666667,
+      1766.4499999999998
+    ],
+    "households_day80": [
+      5920.083333333334,
+      6543.25
+    ],
+    "job_occupancy": [
+      0.7879458703775282,
+      0.8708875409435837
+    ],
+    "job_places": [
+      10882.239176432293,
+      12027.738037109377
+    ],
+    "mixed_use_share": [
+      0.19619709685592351,
+      0.23575930206859008
+    ],
+    "people": [
+      22821.216666666667,
+      25223.449999999997
+    ]
+  },
+  "curved_streets_work_like_straight_ones": {
+    "all_built_share": [
+      0.3655141843971632,
+      0.4039893617021277
+    ],
+    "arc_m": [
+      373.06414184570315,
+      412.33405151367185
+    ],
+    "avenue_built_share": [
+      0.1286231884057971,
+      0.17210144927536233
+    ],
+    "avenue_lots_where_something_fits": [
+      0.95,
+      1.05
+    ],
+    "buildings": [
+      412.3,
+      455.7
+    ],
+    "car_trips": [
+      3359.516666666667,
+      3713.15
+    ],
+    "chord_m": [
+      363.5492691040039,
+      401.81761322021487
+    ],
+    "households": [
+      2126.416666666667,
+      2350.25
+    ],
+    "lots": [
+      1071.6,
+      1184.4
+    ],
+    "ring_built_share": [
+      0.02962962962962963,
+      0.06851851851851852
+    ],
+    "ring_car_link_volume": [
+      203.33333333333331,
+      557.3333333333333
+    ],
+    "ring_lots_per_100m": [
+      10.88619810748564,
+      12.032113697747288
+    ],
+    "ring_lots_where_something_fits": [
+      0.95,
+      1.05
+    ],
+    "ring_walk_m": [
+      372.9359836489379,
+      412.19240298040506
+    ]
+  },
+  "dead_ends_are_built_round": {
+    "buildings": [
+      540.55,
+      597.45
+    ],
+    "dead_ends": [
+      9.5,
+      10.5
+    ],
+    "fan_lots": [
+      28.5,
+      31.5
+    ],
+    "fan_lots_built": [
+      1.0,
+      9.0
+    ],
+    "fan_lots_per_dead_end": [
+      2.85,
+      3.15
+    ],
+    "fan_lots_where_something_fits": [
+      0.95,
+      1.05
+    ],
+    "lots": [
+      1299.6,
+      1436.4
+    ],
+    "other_lots_where_something_fits": [
+      0.95,
+      1.05
+    ]
+  },
+  "demo_towns_grow_on_any_land": {
+    "coast_buildings": [
+      380.3333333333333,
+      468.3333333333333
+    ],
+    "coast_buildings_on_water": [
+      0.0,
+      0.0
+    ],
+    "coast_households": [
+      1319.55,
+      1458.45
+    ],
+    "coast_lines": [
+      3.8,
+      4.2
+    ],
+    "coast_streets": [
+      2000.7,
+      2211.3
+    ],
+    "coast_transit_share": [
+      -0.001733976349436857,
+      0.005423213565500593
+    ],
+    "highlands_buildings": [
+      324.3333333333333,
+      422.3333333333333
+    ],
+    "highlands_buildings_on_water": [
+      0.0,
+      0.0
+    ],
+    "highlands_households": [
+      1268.25,
+      1401.75
+    ],
+    "highlands_lines": [
+      2.6666666666666665,
+      4.666666666666666
+    ],
+    "highlands_streets": [
+      1192.6666666666667,
+      1390.6666666666667
+    ],
+    "highlands_transit_share": [
+      -0.0003182105264480618,
+      0.00119996007797361
+    ],
+    "lakes_buildings": [
+      383.3333333333333,
+      425.3333333333333
+    ],
+    "lakes_buildings_on_water": [
+      0.0,
+      0.0
+    ],
+    "lakes_households": [
+      1322.0,
+      1462.0
+    ],
+    "lakes_lines": [
+      3.8,
+      4.2
+    ],
+    "lakes_streets": [
+      1630.0,
+      2460.0
+    ],
+    "lakes_transit_share": [
+      -0.00013153186215772786,
+      0.000605999252436169
+    ],
+    "rivervalley_buildings": [
+      403.6666666666667,
+      459.6666666666667
+    ],
+    "rivervalley_buildings_on_water": [
+      0.0,
+      0.0
+    ],
+    "rivervalley_households": [
+      1292.0,
+      1428.0
+    ],
+    "rivervalley_lines": [
+      3.8,
+      4.2
+    ],
+    "rivervalley_streets": [
+      1940.6666666666663,
+      2388.6666666666665
+    ],
+    "rivervalley_transit_share": [
+      -0.004802176026916646,
+      0.009789623012610504
+    ]
+  },
+  "detached_houses_fill_the_edge": {
+    "buildings": [
+      1489.6,
+      1646.4
+    ],
+    "floors_inner_fifth": [
+      2.6451495480191705,
+      2.9603834253473273
+    ],
+    "floors_outer_fifth": [
+      2.2780128684772865,
+      2.5178036967380533
+    ],
+    "house_share_inner_fifth": [
+      0.40957349996966574,
+      0.5538433537584178
+    ],
+    "house_share_outer_fifth": [
+      0.681080844236823,
+      0.7527735646828044
+    ],
+    "households": [
+      5847.333333333333,
+      6653.333333333333
+    ],
+    "inner_fifth_reaches_m": [
+      240.1387939453125,
+      416.7808837890625
+    ]
+  },
+  "developers_respond_gradually": {
+    "base_buildings": [
+      293.6666666666667,
+      327.6666666666667
+    ],
+    "base_floor_m2": [
+      149992.115625,
+      165780.759375
+    ],
+    "cheaper_buildings": [
+      287.6666666666667,
+      337.6666666666667
+    ],
+    "cheaper_floor_m2": [
+      153837.87395833334,
+      170031.33437499998
+    ],
+    "dearer_buildings": [
+      296.71666666666664,
+      327.95
+    ],
+    "dearer_floor_m2": [
+      146221.55078125,
+      161613.29296875
+    ],
+    "worth_less_buildings": [
+      277.0,
+      327.0
+    ],
+    "worth_less_floor_m2": [
+      146642.8411458333,
+      162078.9296875
+    ]
+  },
+  "expressway_noise_lowers_nearby_rents": {
+    "avenue_corner_db": [
+      62.01679846447608,
+      68.54488251336831
+    ],
+    "far_corners": [
+      373.33333333333337,
+      675.3333333333334
+    ],
+    "far_db_after": [
+      53.51537110389492,
+      59.14856806219966
+    ],
+    "far_db_before": [
+      53.521114350669215,
+      59.15491586126597
+    ],
+    "far_rent_after": [
+      99.42736333226796,
+      109.89340157776984
+    ],
+    "far_rent_before": [
+      99.44241684706084,
+      109.91003967306727
+    ],
+    "local_corner_db": [
+      51.9981740211117,
+      57.47166602333399
+    ],
+    "near_corners": [
+      70.0,
+      106.0
+    ],
+    "near_db_after": [
+      72.87847005775512,
+      80.54988795857145
+    ],
+    "near_db_before": [
+      56.22715247903794,
+      62.14580010841035
+    ],
+    "near_rent_after": [
+      101.49810253209198,
+      112.18211332494376
+    ],
+    "near_rent_before": [
+      109.34970396553348,
+      120.86019911980016
+    ]
+  },
+  "far_limit_spreads_growth": {
+    "built_up_share_default": [
+      0.016714431594377875,
+      0.01868883538848916
+    ],
+    "built_up_share_far_1_5": [
+      0.029571273523329944,
+      0.032684039157364675
+    ],
+    "centre_floors_default": [
+      3.813404659430186,
+      4.214815676212311
+    ],
+    "centre_floors_far_1_5": [
+      2.5872061014175416,
+      2.859543585777282
+    ],
+    "homes_per_building_default": [
+      8.337301386989484,
+      9.3342466884577
+    ],
+    "homes_per_building_far_1_5": [
+      4.747162987553217,
+      5.246864354664082
+    ]
+  },
+  "growth_follows_the_streets": {
+    "avenues_only_appeal": [
+      0.9040869255860646,
+      0.9992539703845976
+    ],
+    "avenues_only_base_job_growth": [
+      0.95,
+      1.05
+    ],
+    "avenues_only_buildings": [
+      528.2,
+      583.8
+    ],
+    "avenues_only_households": [
+      5048.3,
+      5579.7
+    ],
+    "avenues_only_households_day_90": [
+      5033.733333333334,
+      5563.6
+    ],
+    "grid_appeal": [
+      0.8897164801756541,
+      0.9833708465099336
+    ],
+    "grid_base_job_growth": [
+      1.295061111111111,
+      1.4313833333333332
+    ],
+    "grid_buildings": [
+      1662.8166666666666,
+      1837.85
+    ],
+    "grid_households": [
+      9230.516666666666,
+      10202.15
+    ],
+    "grid_households_day_90": [
+      7617.1,
+      8418.9
+    ]
+  },
+  "height_limit_spreads_growth": {
+    "built_up_share_3_floors": [
+      0.0226485630058432,
+      0.02503262226961617
+    ],
+    "built_up_share_8_floors": [
+      0.016714431594377875,
+      0.01868883538848916
+    ],
+    "centre_floors_8_floors": [
+      3.813404659430186,
+      4.214815676212311
+    ]
+  },
+  "households_near_trams_own_fewer_cars": {
+    "cars_per_household_far_from_trams": [
+      1.081342389639512,
+      1.1951679043384078
+    ],
+    "cars_per_household_near_trams": [
+      0.739190826657612,
+      0.8170003873584134
+    ],
+    "households_far_from_trams": [
+      902.8166666666668,
+      997.85
+    ],
+    "households_near_trams": [
+      6157.266666666666,
+      6805.4
+    ]
+  },
+  "land_value_tax_speeds_building": {
+    "building_tax_homes": [
+      3225.6281290690104,
+      3565.1679321289066
+    ],
+    "building_tax_tax_revenue_year": [
+      12284470.475359648,
+      13577572.630660664
+    ],
+    "land_tax_homes": [
+      3623.022452799479,
+      4004.393237304688
+    ],
+    "land_tax_tax_revenue_year": [
+      101768728.63475963,
+      112481226.38578697
+    ]
+  },
+  "lot_coverage_limit_spreads_growth": {
+    "built_up_share_coverage_30": [
+      0.03238957424629031,
+      0.03579900311432087
+    ],
+    "built_up_share_default": [
+      0.016714431594377875,
+      0.01868883538848916
+    ],
+    "centre_floors_coverage_30": [
+      4.4999908367792765,
+      4.973674082756042
+    ],
+    "centre_floors_default": [
+      3.813404659430186,
+      4.214815676212311
+    ],
+    "homes_per_building_coverage_30": [
+      4.30030428058057,
+      4.752967889062735
+    ],
+    "homes_per_building_default": [
+      8.337301386989484,
+      9.3342466884577
+    ]
+  },
+  "low_density_rules_grow_mansions": {
+    "default_households": [
+      3251.3333333333335,
+      3711.3333333333335
+    ],
+    "default_large_homes": [
+      0.3333333333333339,
+      16.333333333333336
+    ],
+    "default_rich_households": [
+      554.6666666666666,
+      630.6666666666666
+    ],
+    "suburban_households": [
+      2825.9333333333334,
+      3123.3999999999996
+    ],
+    "suburban_large_homes": [
+      569.6833333333333,
+      629.65
+    ],
+    "suburban_rich_households": [
+      479.75,
+      530.25
+    ]
+  },
+  "mixed_use_emerges_without_zoning": {
+    "buildings": [
+      382.6666666666667,
+      428.6666666666667
+    ],
+    "built_up_parcels_share": [
+      0.016714431594377875,
+      0.01868883538848916
+    ],
+    "homes": [
+      3403.340673828125,
+      3761.587060546875
+    ],
+    "households": [
+      2850.0,
+      3150.0
+    ],
+    "mean_floors_centre": [
+      3.813404659430186,
+      4.214815676212311
+    ],
+    "mean_floors_edge": [
+      -0.0,
+      0.0
+    ],
+    "mixed_use_share": [
+      0.3595362913490067,
+      0.4133653093528777
+    ],
+    "retail_share_in_busiest_quarter": [
+      0.95,
+      1.05
+    ]
+  },
+  "new_towns_build_what_they_can_fill": {
+    "buildings": [
+      167.2,
+      184.8
+    ],
+    "day1_homes": [
+      0.0,
+      0.0
+    ],
+    "day1_households": [
+      0.0,
+      0.0
+    ],
+    "day20_homes": [
+      691.5414754231771,
+      764.3353149414062
+    ],
+    "day20_households": [
+      597.8666666666667,
+      660.8000000000001
+    ],
+    "lowest_occupancy_from_day5": [
+      0.5994807280513206,
+      0.6625839625830385
+    ],
+    "mean_m_from_centre": [
+      360.3449438065961,
+      429.20906570809314
+    ]
+  },
+  "parking_minimums_cut_density": {
+    "homes_no_minimums": [
+      3403.340673828125,
+      3761.587060546875
+    ],
+    "homes_per_building_no_minimums": [
+      8.337301386989484,
+      9.3342466884577
+    ],
+    "homes_per_building_with_minimums": [
+      2.675243552516697,
+      2.956848136992139
+    ],
+    "homes_with_minimums": [
+      3368.115759277344,
+      3722.654260253906
+    ],
+    "mixed_use_no_minimums": [
+      0.3595362913490067,
+      0.4133653093528777
+    ],
+    "mixed_use_with_minimums": [
+      0.10405083934031172,
+      0.1273480674507826
+    ]
+  },
+  "parks_lift_nearby_rents": {
+    "far_lots": [
+      1027.3333333333333,
+      1891.3333333333333
+    ],
+    "far_rent_after": [
+      95.97333590189616,
+      106.07579231262208
+    ],
+    "far_rent_before": [
+      96.0203483581543,
+      106.12775344848632
+    ],
+    "leisure_trips_there_after": [
+      130.66666666666666,
+      282.66666666666663
+    ],
+    "leisure_trips_there_before": [
+      -19.66666666666667,
+      254.33333333333331
+    ],
+    "near_lots": [
+      105.0,
+      145.0
+    ],
+    "near_rent_after": [
+      138.43250325520833,
+      153.00434570312498
+    ],
+    "near_rent_before": [
+      123.72973505655924,
+      136.7539176940918
+    ],
+    "park_lots": [
+      5.666666666666667,
+      9.666666666666668
+    ],
+    "park_m2": [
+      2577.2108543396,
+      2848.4962074279783
+    ],
+    "park_upkeep_per_day": [
+      16.85553296233047,
+      34.86260702054642
+    ],
+    "parks_kept": [
+      5.666666666666667,
+      9.666666666666668
+    ]
+  },
+  "people_move_into_finished_buildings": {
+    "day15_households": [
+      404.06666666666666,
+      446.6
+    ],
+    "household_nights_in_construction_sites": [
+      0.0,
+      0.0
+    ],
+    "most_arrivals_in_a_night": [
+      33.0,
+      37.0
+    ],
+    "night0_buildings": [
+      19.333333333333332,
+      23.333333333333332
+    ],
+    "night0_households": [
+      0.0,
+      0.0
+    ],
+    "night1_households": [
+      25.65,
+      28.35
+    ],
+    "nights_with_arrivals": [
+      13.3,
+      14.7
+    ]
+  },
+  "public_buildings_serve_their_neighbourhoods": {
+    "civic_jobs": [
+      52.00655873616536,
+      81.54235585530598
+    ],
+    "errands_there_after": [
+      89.66666666666667,
+      127.66666666666669
+    ],
+    "errands_there_before": [
+      0.0,
+      0.0
+    ],
+    "far_lots": [
+      694.0,
+      956.0
+    ],
+    "far_rent_after": [
+      96.6791025797526,
+      106.85585021972656
+    ],
+    "far_rent_before": [
+      96.41355311075846,
+      106.56234817504884
+    ],
+    "near_lots": [
+      82.0,
+      218.0
+    ],
+    "near_rent_after": [
+      129.01161193847656,
+      142.59178161621094
+    ],
+    "near_rent_before": [
+      111.769393157959,
+      123.53459243774414
+    ],
+    "public_buildings_kept": [
+      3.8,
+      4.2
+    ],
+    "pupils_within_600m_after": [
+      0.9450049762454698,
+      1.0444791842713086
+    ],
+    "pupils_within_600m_before": [
+      -0.07473757347003925,
+      0.286087168798002
+    ],
+    "running_cost_per_day": [
+      665.469024518854,
+      1022.7596363085032
+    ],
+    "workers_at_civic_corners": [
+      12.333333333333332,
+      34.33333333333333
+    ]
+  },
+  "rising_rents_rebuild_houses_as_flats": {
+    "built_lots": [
+      349.6,
+      386.4
+    ],
+    "day120_households": [
+      3235.0666666666666,
+      3575.6000000000004
+    ],
+    "day120_houses": [
+      1.6666666666666663,
+      5.666666666666666
+    ],
+    "day120_housing_rent_level": [
+      1.496578731139501,
+      1.654113334417343
+    ],
+    "day30_households": [
+      2004.1833333333332,
+      2215.1499999999996
+    ],
+    "day30_houses": [
+      62.66666666666667,
+      92.66666666666669
+    ],
+    "day30_housing_rent_level": [
+      1.0740520079930624,
+      1.1871101140975953
+    ],
+    "lots": [
+      349.6,
+      386.4
+    ]
+  },
+  "round_plazas_fill": {
+    "buildings": [
+      332.0,
+      368.0
+    ],
+    "island_buildings": [
+      8.55,
+      9.45
+    ],
+    "island_lots": [
+      8.55,
+      9.45
+    ]
+  },
+  "sprawl_costs_more_per_resident": {
+    "compact_lots_built_share": [
+      0.95,
+      1.05
+    ],
+    "compact_residents": [
+      7424.883333333333,
+      8206.45
+    ],
+    "compact_road_cost_per_resident_year": [
+      29.183958611795404,
+      32.25595425514229
+    ],
+    "sprawl_lots_built_share": [
+      0.95,
+      1.05
+    ],
+    "sprawl_residents": [
+      5787.4,
+      6396.6
+    ],
+    "sprawl_road_cost_per_resident_year": [
+      37.430452116339346,
+      41.370499707532964
+    ]
+  },
+  "tram_raises_rents_near_its_stops": {
+    "access_ratio_at_stops": [
+      1.054900461435318,
+      1.1659426152706147
+    ],
+    "access_ratio_far": [
+      0.957580461104711,
+      1.058378404378891
+    ],
+    "housing_rent_ratio_at_stops": [
+      0.9610398352146148,
+      1.0622019231319428
+    ],
+    "housing_rent_ratio_far": [
+      0.9491855333248774,
+      1.049099799990654
+    ]
+  }
+}

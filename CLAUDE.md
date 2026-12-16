@@ -31,6 +31,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p lc-runner -- run-all          # all scenarios
 cargo run -p lc-runner -- run <scenario>   # one scenario, metrics as JSON
+cargo run --release -p lc-runner -- bands <scenario>   # record a growth scenario's new bands (see Rules)
 cargo run --release -p lc-runner -- new-demo town.livecity 2 7 50   # save a demo town (land, seed, days)
 cargo run --release -p lc-runner -- play town.livecity 5 out.livecity # run any save (also the viewer's downloads) headless
 cargo run --release -p lc-runner -- layout docs/layouts/hills-grid-tram.json 10   # build a readable layout file, run 10 days
@@ -87,6 +88,15 @@ as usual.
 - **Every behaviour change has a scenario.** Add it in
   `crates/sim/src/scenario.rs` with a check stating the realistic outcome
   (e.g. "frequent tram raises transit share on its corridor").
+- **Growth scenarios run on several seeds and stay in band.** A scenario
+  whose outcome hangs on chance (anything that grows a town) sets
+  `seeds: GROWTH_SEEDS`: it runs on that many towns, its check reads each
+  metric's mean, and each mean must stay in the band recorded in
+  `crates/sim/src/scenario_bands.json`. Never re-seed a scenario or loosen
+  a threshold to get green. If your change moves another scenario out of
+  band, find out why; if it is a real effect of your change, record it
+  with `live-city bands <scenario>` and list each moved metric (old band,
+  new mean, why) in the PR.
 - **No zoning concepts.** Never add residential/commercial/industrial zone
   types. Uses emerge from developer decisions.
 - **Policies are parameters** read by existing model code, never scripted

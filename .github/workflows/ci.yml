@@ -45,9 +45,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: [0, 1, 2, 3]
     env:
-      SHARDS: 2
+      SHARDS: 4
       SHARD: ${{ matrix.shard }}
       # Same checks the test profile has, so scenario runs still catch
       # integer overflow and debug_assert! failures.
@@ -58,7 +58,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p lc-runner
-      - name: Scenarios (shard ${{ matrix.shard }} of 2)
+      - name: Scenarios (shard ${{ matrix.shard }} of 4)
         run: |
           # Shard i runs scenarios whose position in `list` is i mod SHARDS;
           # together the shards cover every scenario, like `run-all`.
