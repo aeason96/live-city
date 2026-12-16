@@ -16,7 +16,7 @@ import { lineColor } from "./scene";
 import type { DrawnLine, ToWorker } from "./protocol";
 import { bend, circle, dist, freeform, length, project, type Point } from "./curves";
 
-type Tool = "look" | "road" | "bulldoze" | "line";
+type Tool = "look" | "road" | "bulldoze" | "line" | "signal";
 /** How a road is drawn: matches the simulation's SHAPE_* constants by index. */
 const SHAPES = ["straight", "curve", "freeform", "circle"] as const;
 type RoadShape = (typeof SHAPES)[number];
@@ -33,6 +33,11 @@ interface Snap {
 const SNAP_M = 15;
 /** How close a click must be to a node to make it a stop, metres. */
 const STOP_PICK_M = 40;
+/** How close a click must be to a junction to switch its lights, metres. */
+const JUNCTION_PICK_M = 40;
+/** Hover marks for the lights tool: a junction with lights, and one without. */
+const LIGHTS_ON_COLOR = 0x2ecc71;
+const LIGHTS_OFF_COLOR = 0x95a5a6;
 const ROAD_COLOR = ["#d9cfb8", "#8a8f94", "#6c7176", "#4f5459"].map((c) => parseInt(c.slice(1), 16));
 const ROAD_WIDTH = [4, 8, 14, 20];
 const VEHICLE_NAMES = ["bus", "tram", "metro"];
@@ -82,6 +87,9 @@ export class Editor {
   private streets: Uint32Array = new Uint32Array();
   /** Nodes some street uses. */
   private used = new Uint8Array();
+  /** Junctions (three or more streets meet) and those with traffic lights. */
+  private junction = new Uint8Array();
+  private lit = new Set<number>();
   private editable = false;
   private canUndo = false;
   /**
@@ -211,17 +219,38 @@ export class Editor {
 
   /**
    * The network after a new city (`edit` false) or after an edit. `ok` is
-   * false when the edit changed nothing.
+   * false when the edit changed nothing. `signals` lists the signalised
+   * approaches, [node, from, phase] each.
    */
-  setNetwork(positions: Float32Array, streets: Uint32Array, drawn: DrawnLine[], canUndo: boolean, editable: boolean, edit = true, ok = true) {
+  setNetwork(
+    positions: Float32Array,
+    streets: Uint32Array,
+    drawn: DrawnLine[],
+    canUndo: boolean,
+    editable: boolean,
+    edit = true,
+    ok = true,
+    signals: Uint32Array = new Uint32Array(),
+  ) {
     this.positions = positions;
     this.streets = streets;
     this.used = new Uint8Array(positions.length / 2);
+    const neighbours = new Map<number, Set<number>>();
     for (let i = 0; i < streets.length; i += 4) {
       if (streets[i + 2] === 4) continue; // removed
-      this.used[streets[i]] = 1;
-      this.used[streets[i + 1]] = 1;
+      const [a, b] = [streets[i], streets[i + 1]];
+      this.used[a] = 1;
+      this.used[b] = 1;
+      for (const [x, y] of [[a, b], [b, a]]) {
+        const set = neighbours.get(x) ?? new Set<number>();
+        set.add(y);
+        neighbours.set(x, set);
+      }
     }
+    this.junction = new Uint8Array(positions.length / 2);
+    for (const [n, set] of neighbours) if (set.size >= 3) this.junction[n] = 1;
+    this.lit = new Set<number>();
+    for (let i = 0; i < signals.length; i += 3) this.lit.add(signals[i]);
     if (!edit) this.pending = [];
     else {
       const done = this.pending.shift();
@@ -309,6 +338,9 @@ export class Editor {
           break;
         case "bulldoze":
           h.textContent = "Click a street to remove it.";
+          break;
+        case "signal":
+          h.textContent = `${touch ? "Tap" : "Click"} a junction to switch its traffic lights on or off. ${this.lit.size} junctions have lights; by default every junction on an avenue does.`;
           break;
         case "line":
           h.textContent = this.stops.length
@@ -562,6 +594,21 @@ export class Editor {
     return best;
   }
 
+  /** The junction nearest `p` within reach, or -1. */
+  private nearestJunction(p: Point): number {
+    let best = -1;
+    let bestD = JUNCTION_PICK_M;
+    for (let i = 0; i < this.junction.length; i++) {
+      if (!this.junction[i]) continue;
+      const d = Math.hypot(this.positions[2 * i] - p[0], this.positions[2 * i + 1] - p[1]);
+      if (d <= bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
   private node(n: number): Point {
     return [this.positions[2 * n], this.positions[2 * n + 1]];
   }
@@ -589,6 +636,14 @@ export class Editor {
           this.edit({ type: "street", a: street[0], b: street[1], kind: 4 });
           this.flash("Removing that street…", false);
         } else this.flash("No street there to remove.", true);
+        break;
+      }
+      case "signal": {
+        const n = this.nearestJunction(p);
+        if (n >= 0) {
+          this.edit({ type: "signal", node: n }, [], "Traffic lights need a junction where three or more streets meet.");
+          this.flash(this.lit.has(n) ? "Switching those lights off…" : "Switching those lights on…", false);
+        } else this.flash("No junction there: click nearer to where streets meet.", true);
         break;
       }
       case "line": {
@@ -729,6 +784,10 @@ export class Editor {
       const way = hover >= 0 && hover !== this.stops[this.stops.length - 1] ? [...this.stops, hover] : this.stops;
       layers.push({ line: this.wayOf(way), width: 5, dots: pts, dot: 7 * px, color });
       if (hover >= 0) layers.push({ rings: [this.node(hover)], ring: 11 * px, color: JOIN_COLOR, opacity: 0.95 });
+    } else if (this.tool === "signal" && this.cursor) {
+      // The junction a click would switch: green if it has lights.
+      const n = this.nearestJunction(this.cursor);
+      if (n >= 0) layers.push({ rings: [this.node(n)], ring: 11 * px, color: this.lit.has(n) ? LIGHTS_ON_COLOR : LIGHTS_OFF_COLOR, opacity: 0.95 });
     }
     this.view.setPreviewLayers(layers);
     this.showMeasure();

@@ -32,7 +32,9 @@ export type ToWorker =
    * is worked out ahead in the evening.
    */
   | { type: "movers"; t: number; slow: number; day: number }
-  | { type: "street"; a: number; b: number; kind: number };
+  | { type: "street"; a: number; b: number; kind: number }
+  /** Switch the traffic lights at a junction on or off. */
+  | { type: "signal"; node: number };
 
 export interface Line {
   name: string;
@@ -77,6 +79,8 @@ export type FromWorker =
       heights: Float32Array;
       /** 1 for each street segment that is a bridge. */
       bridges: Uint8Array;
+      /** [node, from, phase] per signalised approach: see `Sim.signals`. */
+      signals: Uint32Array;
       /** The land, sent with a new city (not after edits); absent when flat. */
       terrain?: { info: Float32Array; ground: Float32Array; water: Float32Array };
       lines: Line[];
@@ -112,6 +116,8 @@ export type FromWorker =
       people: Float32Array;
       /** 5 floats per vehicle: x, y, dir_x, dir_y, kind (0 bus, 1 tram, 2 metro, 3 rail). */
       transit: Float32Array;
+      /** Per signalised approach: 0 green, 1 amber, 2 red. */
+      lights: Uint8Array;
     }
   /** The way asked for with `linePath`; empty if the line cannot run. */
   | { type: "linePath"; key: string; path: number[] }
