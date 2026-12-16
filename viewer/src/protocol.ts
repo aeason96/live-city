@@ -19,6 +19,10 @@ export type ToWorker =
   | { type: "undo" }
   | { type: "addLine"; vehicle: number; stops: number[]; headway: number }
   | { type: "removeLine"; index: number }
+  /** Places a station for `vehicle` (0 bus, 1 tram, 2 metro) at `node`. */
+  | { type: "placeStation"; vehicle: number; node: number }
+  /** Removes station `index` and the lines that start or end there. */
+  | { type: "removeStation"; index: number }
   /** Asks the way a line through `stops` would run, for the preview. */
   | { type: "linePath"; vehicle: number; stops: number[]; key: string }
   | { type: "grow"; days: number }
@@ -43,6 +47,12 @@ export interface Line {
   nodes: number[];
   /** Every node the vehicles pass, stops included: buses and trams follow the streets. */
   path: number[];
+}
+
+/** A transit station the player placed; every line starts at one. */
+export interface Station {
+  node: number;
+  vehicle: "bus" | "tram" | "metro";
 }
 
 /** A line as the player drew it. */
@@ -85,6 +95,7 @@ export type FromWorker =
       terrain?: { info: Float32Array; ground: Float32Array; water: Float32Array };
       lines: Line[];
       drawn: DrawnLine[];
+      stations: Station[];
       canUndo: boolean;
       editable: boolean;
       worldSize: number;

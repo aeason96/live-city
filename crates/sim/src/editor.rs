@@ -23,6 +23,15 @@ pub struct LineSpec {
     pub headway_min: u32,
 }
 
+/// A transit station: where a line's vehicles are based and its first trip
+/// starts. Buses have a bus station, trams a tram station, metro trains a
+/// subway station (and every metro stop is one).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Station {
+    pub node: NodeId,
+    pub vehicle: Vehicle,
+}
+
 /// Dwell at every stop, ms.
 const DWELL_MS: u64 = 20_000;
 /// Service hours: first and last departure from each end.
@@ -150,20 +159,90 @@ impl City {
         path
     }
 
-    /// Adds a transit line. Buses and trams follow the streets from stop to
-    /// stop (see [`City::line_hops`]). Returns false if it has fewer than
-    /// two distinct stops, a stop is not a node of the map, a stop cannot
+    /// The station for `vehicle` at `node`, by index, if there is one.
+    pub fn station_at(&self, node: NodeId, vehicle: Vehicle) -> Option<usize> {
+        self.stations
+            .iter()
+            .position(|s| s.node == node && s.vehicle == vehicle)
+    }
+
+    /// Whether a station for `vehicle` can stand at `node`: on a street the
+    /// vehicle may use (see [`street_modes`]); metro stations anywhere on
+    /// the street network.
+    fn station_fits(&self, node: NodeId, vehicle: Vehicle) -> bool {
+        if node as usize >= self.network.node_count() {
+            return false;
+        }
+        let uses = street_modes(vehicle).unwrap_or(Modes::from_bits(u8::MAX));
+        self.network
+            .out_edges(node)
+            .iter()
+            .any(|e| e.modes.intersects(uses))
+    }
+
+    /// Places a station for `vehicle` at `node`. Returns its index, or
+    /// `None` if one is already there or it cannot stand there (see
+    /// `station_fits`). One undo step.
+    pub fn place_station(&mut self, node: NodeId, vehicle: Vehicle) -> Option<usize> {
+        if self.station_at(node, vehicle).is_some() || !self.station_fits(node, vehicle) {
+            return None;
+        }
+        self.snapshot();
+        self.stations.push(Station { node, vehicle });
+        Some(self.stations.len() - 1)
+    }
+
+    /// Removes station `index` and the lines that start or end there.
+    /// Returns false if there is none. One undo step.
+    pub fn remove_station(&mut self, index: usize) -> bool {
+        let Some(&st) = self.stations.get(index) else {
+            return false;
+        };
+        self.snapshot();
+        self.stations.remove(index);
+        self.lines.retain(|l| {
+            l.vehicle != st.vehicle
+                || (l.stops.first() != Some(&st.node) && l.stops.last() != Some(&st.node))
+        });
+        self.rebuild_timetable();
+        true
+    }
+
+    /// Adds a transit line. It must start at a station for its vehicle
+    /// (see [`City::place_station`]); every metro stop is a subway station,
+    /// so one is built at each metro stop that has none. Buses and trams
+    /// follow the streets from stop to stop (see [`City::line_hops`]).
+    /// Returns false if it has fewer than two distinct stops, does not
+    /// start at a station, a stop is not a node of the map, a stop cannot
     /// be reached along streets the vehicle may use, or the headway is zero.
     pub fn add_line(&mut self, line: LineSpec) -> bool {
         let mut distinct = line.stops.clone();
         distinct.dedup();
         if distinct.len() < 2
             || line.headway_min == 0
+            || self.station_at(distinct[0], line.vehicle).is_none()
             || self.line_hops(line.vehicle, &distinct).is_none()
         {
             return false;
         }
+        if line.vehicle == Vehicle::Metro
+            && distinct
+                .iter()
+                .any(|&s| !self.station_fits(s, Vehicle::Metro))
+        {
+            return false;
+        }
         self.snapshot();
+        if line.vehicle == Vehicle::Metro {
+            for &s in &distinct {
+                if self.station_at(s, Vehicle::Metro).is_none() {
+                    self.stations.push(Station {
+                        node: s,
+                        vehicle: Vehicle::Metro,
+                    });
+                }
+            }
+        }
         self.lines.push(LineSpec {
             stops: distinct,
             ..line
@@ -187,7 +266,7 @@ impl City {
     /// nothing to undo. Nodes added since stay (unused), so nothing that
     /// refers to a node breaks.
     pub fn undo(&mut self) -> bool {
-        let Some((mut map, lines)) = self.history.pop() else {
+        let Some((mut map, lines, stations)) = self.history.pop() else {
             return false;
         };
         if let Some(current) = &self.street_map {
@@ -196,6 +275,7 @@ impl City {
             self.street_map = Some(map);
         }
         self.lines = lines;
+        self.stations = stations;
         self.rebuild_network();
         true
     }
@@ -214,7 +294,8 @@ impl City {
         if !edit(map) {
             return false;
         }
-        self.history.push((before, self.lines.clone()));
+        self.history
+            .push((before, self.lines.clone(), self.stations.clone()));
         if self.history.len() > UNDO_DEPTH {
             self.history.remove(0);
         }
@@ -224,7 +305,8 @@ impl City {
 
     fn snapshot(&mut self) {
         let map = self.street_map.clone().unwrap_or_default();
-        self.history.push((map, self.lines.clone()));
+        self.history
+            .push((map, self.lines.clone(), self.stations.clone()));
         if self.history.len() > UNDO_DEPTH {
             self.history.remove(0);
         }
@@ -314,6 +396,14 @@ impl City {
 mod tests {
     use super::*;
 
+    /// Places the line's first station, then adds the line.
+    fn add(city: &mut City, line: LineSpec) -> bool {
+        if let Some(&first) = line.stops.first() {
+            city.place_station(first, line.vehicle);
+        }
+        city.add_line(line)
+    }
+
     fn line(stops: Vec<NodeId>) -> LineSpec {
         LineSpec {
             name: "Tram A".into(),
@@ -350,20 +440,26 @@ mod tests {
         let ns = city.draw_street([500.0, 0.0], [500.0, 1000.0], StreetKind::Local);
         let centre = ew[5];
         assert!(ns.contains(&centre), "the roads meet in the middle");
-        assert!(city.add_line(line(vec![ew[0], centre, ew[10]])));
-        assert!(city.add_line(LineSpec {
-            name: "Bus 1".into(),
-            vehicle: Vehicle::Bus,
-            ..line(vec![ns[0], centre, ns[10]])
-        }));
+        assert!(add(&mut city, line(vec![ew[0], centre, ew[10]])));
+        assert!(add(
+            &mut city,
+            LineSpec {
+                name: "Bus 1".into(),
+                vehicle: Vehicle::Bus,
+                ..line(vec![ns[0], centre, ns[10]])
+            }
+        ));
         let tt = &city.timetable;
         assert_eq!(tt.stops.len(), 5, "the centre stop is shared");
         assert_eq!(tt.routes.len(), 4, "two lines, both directions");
         // Tram: 500 m at 6 m/s = 83 s per hop, plus dwell.
         let trip = &tt.routes[0].trips[0];
         assert!((trip[1].0 - trip[0].1).abs_diff(83_333) <= 2);
-        assert!(!city.add_line(line(vec![ew[0]])), "one stop is not a line");
-        assert!(!city.add_line(line(vec![ew[0], 9_999])), "stops must exist");
+        assert!(!add(&mut city, line(vec![ew[0]])), "one stop is not a line");
+        assert!(
+            !add(&mut city, line(vec![ew[0], 9_999])),
+            "stops must exist"
+        );
         assert!(city.remove_line(0));
         assert_eq!(city.timetable.routes.len(), 2);
     }
@@ -396,11 +492,14 @@ mod tests {
             node_at(&city, [100.0, 100.0]),
             node_at(&city, [200.0, 200.0]),
         );
-        assert!(city.add_line(LineSpec {
-            name: "Bus 1".into(),
-            vehicle: Vehicle::Bus,
-            ..line(vec![a, b])
-        }));
+        assert!(add(
+            &mut city,
+            LineSpec {
+                name: "Bus 1".into(),
+                vehicle: Vehicle::Bus,
+                ..line(vec![a, b])
+            }
+        ));
         let tt = &city.timetable;
         let pos = city.network.positions();
         for route in &tt.routes {
@@ -457,11 +556,72 @@ mod tests {
             vehicle: Vehicle::Bus,
             ..line(vec![x[0], y[0]])
         };
-        assert!(!island.add_line(bus.clone()));
-        assert!(island.add_line(LineSpec {
+        assert!(!add(&mut island, bus.clone()));
+        assert!(add(
+            &mut island,
+            LineSpec {
+                vehicle: Vehicle::Metro,
+                ..bus
+            }
+        ));
+    }
+
+    #[test]
+    fn lines_start_at_stations() {
+        let mut city = grid(|i, vertical| match (i, vertical) {
+            (1, false) => StreetKind::CarFree,
+            (1, true) => StreetKind::Expressway,
+            _ => StreetKind::Local,
+        });
+        let corner = node_at(&city, [0.0, 0.0]);
+        let far = node_at(&city, [300.0, 300.0]);
+        let bus = |stops: Vec<NodeId>| LineSpec {
+            name: "Bus 1".into(),
+            vehicle: Vehicle::Bus,
+            ..line(stops)
+        };
+        // No station yet: no line.
+        assert!(!city.add_line(bus(vec![corner, far])));
+        // A tram station does not serve buses.
+        assert!(city.place_station(corner, Vehicle::Tram).is_some());
+        assert!(!city.add_line(bus(vec![corner, far])));
+        assert_eq!(city.place_station(corner, Vehicle::Bus), Some(1));
+        assert_eq!(
+            city.place_station(corner, Vehicle::Bus),
+            None,
+            "one per kind per spot"
+        );
+        assert!(city.add_line(bus(vec![corner, far])));
+        // Stations stand on streets their vehicles use: no bus station on
+        // a car-free street, no tram station on an expressway.
+        let mut apart = City::blank(1, 1_000);
+        let walk = apart.draw_street([0.0, 0.0], [100.0, 0.0], StreetKind::CarFree)[0];
+        let fast = apart.draw_street([0.0, 500.0], [300.0, 500.0], StreetKind::Expressway)[0];
+        assert_eq!(apart.place_station(walk, Vehicle::Bus), None);
+        assert_eq!(apart.place_station(fast, Vehicle::Tram), None);
+        assert!(apart.place_station(walk, Vehicle::Tram).is_some());
+        assert!(apart.place_station(fast, Vehicle::Bus).is_some());
+        // Metro: every stop becomes a subway station.
+        let m = node_at(&city, [200.0, 200.0]);
+        assert!(city.place_station(m, Vehicle::Metro).is_some());
+        let metro = LineSpec {
+            name: "Metro 1".into(),
             vehicle: Vehicle::Metro,
-            ..bus
-        }));
+            ..line(vec![m, corner, far])
+        };
+        assert!(city.add_line(metro));
+        let subway: Vec<NodeId> = city
+            .stations
+            .iter()
+            .filter(|s| s.vehicle == Vehicle::Metro)
+            .map(|s| s.node)
+            .collect();
+        assert_eq!(subway, vec![m, corner, far]);
+        // Removing the bus station takes its line with it.
+        let lines = city.lines.len();
+        assert!(city.remove_station(1));
+        assert_eq!(city.lines.len(), lines - 1);
+        assert!(city.lines.iter().all(|l| l.vehicle == Vehicle::Metro));
     }
 
     #[test]
@@ -475,9 +635,12 @@ mod tests {
         assert!(city.undo());
         assert_eq!(city.street_map.as_ref().unwrap().streets, before.streets);
         assert_eq!(city.network.node_count(), nodes, "nodes stay");
-        assert!(city.add_line(line(vec![0, 2])));
+        assert!(add(&mut city, line(vec![0, 2])));
         assert!(city.undo());
         assert!(city.lines.is_empty() && city.timetable.routes.is_empty());
+        assert_eq!(city.stations.len(), 1, "the station stays one more step");
+        assert!(city.undo());
+        assert!(city.stations.is_empty());
         assert!(city.undo());
         assert!(!city.can_undo());
         assert!(city.street_map.as_ref().unwrap().streets.is_empty());

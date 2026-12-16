@@ -81,6 +81,9 @@ pub struct ChoiceParams {
     pub max_rides: usize,
     /// Share of people aged 10+ who own a usable bike, percent.
     pub bike_ownership_pct: u64,
+    /// Minutes of driving beyond the road out of town to a job, or from a
+    /// home, in another town (see [`Network::away`]).
+    pub away_drive_min: f64,
 }
 
 impl Default for ChoiceParams {
@@ -106,6 +109,7 @@ impl Default for ChoiceParams {
             max_access_walk_ms: 12 * MINUTE,
             max_rides: 4,
             bike_ownership_pct: 50,
+            away_drive_min: 20.0,
         }
     }
 }
@@ -178,6 +182,10 @@ pub struct Network<'a> {
     pub car: &'a ContractionHierarchy,
     pub timetable: &'a Timetable,
     pub access: &'a StopAccess,
+    /// Where roads leave town (sorted): a trip to or from one of these
+    /// carries on to another town, which only a car reaches, after
+    /// [`ChoiceParams::away_drive_min`] more minutes of driving.
+    pub away: &'a [NodeId],
 }
 
 /// Per-thread query state over a [`Network`].
@@ -224,6 +232,21 @@ impl<'a> Pricer<'a> {
         let p = self.params;
         let min = |ms: Time| ms as f64 / MINUTE as f64;
         let money = |m: f64| m / value_of_time_per_min.max(0.01);
+        let away =
+            self.net.away.binary_search(&from).is_ok() || self.net.away.binary_search(&to).is_ok();
+        if away {
+            if mode != TravelMode::Car {
+                return None;
+            }
+            let t = self.car.distance(from, to)? + (p.away_drive_min * MINUTE as f64) as Time;
+            let park = p.parking_search_min;
+            let cash = p.parking_price + p.car_cost_per_hour * min(t) / 60.0;
+            return Some(Option_ {
+                mode,
+                duration_ms: t + (park * MINUTE as f64) as Time,
+                cost: min(t) + p.access_walk_weight * park + p.constant_car + money(cash),
+            });
+        }
         if from == to {
             return (mode == TravelMode::Walk).then_some(Option_ {
                 mode,
@@ -616,6 +639,7 @@ mod tests {
             car: &car,
             timetable: &tt,
             access: &access,
+            away: &[],
         };
         let mut pricer = Pricer::new(&net, &params);
         let vot = 0.5;
@@ -658,6 +682,7 @@ mod tests {
             car: &car,
             timetable: &tt,
             access: &access,
+            away: &[],
         };
         let a = Pricer::new(&net, &cheap)
             .price(TravelMode::Transit, 0, 40, 0, 0.3)
@@ -666,5 +691,39 @@ mod tests {
             .price(TravelMode::Transit, 0, 40, 0, 0.3)
             .unwrap();
         assert!(b.cost > a.cost + 30.0);
+    }
+
+    #[test]
+    fn only_a_car_reaches_another_town() {
+        let (g, tt) = corridor();
+        let walk = ContractionHierarchy::build(&g, Profile::Walk);
+        let bike = ContractionHierarchy::build(&g, Profile::Bike);
+        let car = ContractionHierarchy::build(&g, Profile::Car);
+        let params = ChoiceParams::default();
+        let access = StopAccess::build(&g, &tt, params.max_access_walk_ms);
+        let mut net = Network {
+            walk: &walk,
+            bike: &bike,
+            car: &car,
+            timetable: &tt,
+            access: &access,
+            away: &[],
+        };
+        let in_town = Pricer::new(&net, &params)
+            .price(TravelMode::Car, 10, 40, 0, 0.5)
+            .unwrap();
+        net.away = &[40];
+        let mut pricer = Pricer::new(&net, &params);
+        for m in [TravelMode::Walk, TravelMode::Bike, TravelMode::Transit] {
+            assert!(pricer.price(m, 10, 40, 0, 0.5).is_none(), "{m:?}");
+            assert!(pricer.price(m, 40, 10, 0, 0.5).is_none(), "{m:?}");
+        }
+        // The drive goes on past the edge of town for `away_drive_min`.
+        let out = pricer.price(TravelMode::Car, 10, 40, 0, 0.5).unwrap();
+        let back = pricer.price(TravelMode::Car, 40, 10, 0, 0.5).unwrap();
+        let extra = (params.away_drive_min * MINUTE as f64) as Time;
+        assert_eq!(out.duration_ms, in_town.duration_ms + extra);
+        assert_eq!(back.duration_ms, out.duration_ms);
+        assert!(out.cost > in_town.cost + params.away_drive_min);
     }
 }

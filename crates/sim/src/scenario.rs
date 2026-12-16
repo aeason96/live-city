@@ -12,7 +12,7 @@
 use crate::City;
 #[allow(unused_imports)]
 use crate::DayStats;
-use lc_agents::{ActivityKind, Opportunities, PopulationSpec, TravelMode};
+use lc_agents::{ActivityKind, Opportunities, PopulationSpec, TravelMode, Trip};
 use lc_land::{Location, Use};
 use lc_network::synthetic::grid_city;
 use lc_network::{EdgeSpec, Graph, Modes};
@@ -101,7 +101,10 @@ pub fn all() -> Vec<Scenario> {
         signals_hold_traffic_and_walkers(),
         bus_lines_follow_the_streets(),
         vehicles_lay_over_at_termini(),
+        lines_start_at_stations(),
         alleys_fill_with_small_shops(),
+        leisure_trips_go_somewhere(),
+        towns_trade_commuters_with_the_region(),
         alleys_cut_only_what_they_cross(),
     ]
 }
@@ -496,6 +499,7 @@ fn drawn_town(seed: u64, headway_min: u32) -> City {
     let stops: Vec<u32> = (0..=10)
         .map(|i| map.nearest_node([i as f32 * 400.0, 400.0], 1.0).unwrap())
         .collect();
+    assert!(city.place_station(stops[0], Vehicle::Tram).is_some());
     assert!(city.add_line(crate::LineSpec {
         name: "Tram A".into(),
         vehicle: Vehicle::Tram,
@@ -1006,6 +1010,7 @@ fn bus_lines_follow_the_streets() -> Scenario {
             let stops = [[0.0, 0.0], [500.0, 300.0], [1000.0, 1000.0]]
                 .map(|p| map.nearest_node(p, 1.0).unwrap())
                 .to_vec();
+            assert!(city.place_station(stops[0], Vehicle::Bus).is_some());
             assert!(city.add_line(crate::LineSpec {
                 name: "Bus 1".into(),
                 vehicle: Vehicle::Bus,
@@ -1089,6 +1094,7 @@ fn vehicles_lay_over_at_termini() -> Scenario {
             let stops = [[0.0, 0.0], [800.0, 100.0], [1600.0, 200.0]]
                 .map(|p| map.nearest_node(p, 1.0).unwrap())
                 .to_vec();
+            assert!(city.place_station(stops[0], Vehicle::Bus).is_some());
             assert!(city.add_line(crate::LineSpec {
                 name: "Bus 1".into(),
                 vehicle: Vehicle::Bus,
@@ -1127,6 +1133,88 @@ fn vehicles_lay_over_at_termini() -> Scenario {
                     g("most_vehicles_7_to_21"),
                     g("fleet_needed")
                 ));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// A 800 m grid of local streets with a car-free street across the middle.
+fn station_town(seed: u64) -> City {
+    let mut city = City::blank(seed, 0);
+    for i in 0..=4 {
+        let c = i as f32 * 200.0;
+        let kind = if i == 2 {
+            crate::StreetKind::CarFree
+        } else {
+            crate::StreetKind::Local
+        };
+        city.draw_street([0.0, c], [800.0, c], kind);
+        city.draw_street([c, 0.0], [c, 800.0], crate::StreetKind::Local);
+    }
+    city
+}
+
+fn lines_start_at_stations() -> Scenario {
+    Scenario {
+        name: "lines_start_at_stations",
+        description: "Transit is built from stations: a bus line drawn where no bus station stands is refused, the same line from a bus station runs, a bus station cannot stand on a car-free street, every metro stop becomes a subway station, and removing a station takes the lines based there with it.",
+        seed: 9,
+        days: 0,
+        build: station_town,
+        measure: |city| {
+            let mut city = station_town(city.seed);
+            let map = city.street_map.clone().unwrap();
+            let at = |x: f32, y: f32| map.nearest_node([x, y], 1.0).unwrap();
+            let bus = |stops: Vec<u32>| crate::LineSpec {
+                name: "Bus 1".into(),
+                vehicle: Vehicle::Bus,
+                stops,
+                headway_min: 10,
+            };
+            let mut m = Metrics::default();
+            let stops = vec![at(0.0, 0.0), at(400.0, 0.0), at(800.0, 400.0)];
+            m.set("bus_line_without_station", city.add_line(bus(stops.clone())) as u8 as f64);
+            // Mid-block on the car-free street: only walkers and cyclists use it.
+            let car_free = at(100.0, 400.0);
+            m.set("bus_station_on_car_free_street", city.place_station(car_free, Vehicle::Bus).is_some() as u8 as f64);
+            let st = city.place_station(stops[0], Vehicle::Bus).unwrap();
+            m.set("bus_line_from_station", city.add_line(bus(stops)) as u8 as f64);
+            m.set("routes_running", city.timetable.routes.len() as f64);
+            let first = at(0.0, 800.0);
+            city.place_station(first, Vehicle::Metro).unwrap();
+            let metro_stops = vec![first, at(400.0, 400.0), at(800.0, 0.0)];
+            city.add_line(crate::LineSpec {
+                name: "Metro 2".into(),
+                vehicle: Vehicle::Metro,
+                stops: metro_stops,
+                headway_min: 5,
+            });
+            m.set(
+                "subway_stations",
+                city.stations.iter().filter(|s| s.vehicle == Vehicle::Metro).count() as f64,
+            );
+            city.remove_station(st);
+            m.set("bus_lines_after_removing_station", city.lines.iter().filter(|l| l.vehicle == Vehicle::Bus).count() as f64);
+            m.set("lines_after_removing_station", city.lines.len() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("bus_line_without_station") != 0.0 {
+                return Err("a bus line ran with no bus station".into());
+            }
+            if g("bus_station_on_car_free_street") != 0.0 {
+                return Err("a bus station stood on a car-free street".into());
+            }
+            if g("bus_line_from_station") != 1.0 || g("routes_running") != 2.0 {
+                return Err("the bus line from its station does not run both ways".into());
+            }
+            if g("subway_stations") != 3.0 {
+                return Err(format!("{} subway stations for a three-stop metro line", g("subway_stations")));
+            }
+            if g("bus_lines_after_removing_station") != 0.0 || g("lines_after_removing_station") != 1.0 {
+                return Err("removing the bus station should take its line and leave the metro".into());
             }
             Ok(())
         },
@@ -2187,7 +2275,11 @@ fn mode_shares(city: &City) -> Metrics {
         .iter()
         .filter(|t| t.mode == TravelMode::Car)
         .filter(|t| {
-            city.population.hh_cars[city.population.p_household[t.person as usize] as usize] == 0
+            // People driving in from other towns are numbered after the
+            // residents and bring their own cars.
+            let p = t.person as usize;
+            p < city.population.person_count()
+                && city.population.hh_cars[city.population.p_household[p] as usize] == 0
         })
         .count();
     m.set("car_trips_by_car_free_households", drove_without_car as f64);
@@ -2515,6 +2607,143 @@ fn alleys_fill_with_small_shops() -> Scenario {
             Ok(())
         },
     }
+}
+
+fn leisure_trips_go_somewhere() -> Scenario {
+    Scenario {
+        name: "leisure_trips_go_somewhere",
+        description: "In a demo town grown for 12 days, people going out for leisure head to cafes, halls and friends' homes, not nowhere: under 25% of leisure trips end at the street corner they began at (every one did when the city listed no leisure places, which counted a fifth of the day's trips as walks of zero metres), and under 15% of all trips.",
+        seed: 7,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = crate::demo::demo_town(city.seed, crate::Landform::Flat, 6_000.0, 1_000.0);
+            for _ in 0..12 {
+                c.live_day(0.1);
+            }
+            let mut m = Metrics::default();
+            let leisure: Vec<_> = c
+                .trips
+                .iter()
+                .filter(|t| t.purpose == ActivityKind::Leisure)
+                .collect();
+            let nowhere = |ts: &mut dyn Iterator<Item = &Trip>| {
+                let (mut n, mut z) = (0.0, 0.0);
+                for t in ts {
+                    n += 1.0;
+                    if t.from == t.to {
+                        z += 1.0;
+                    }
+                }
+                z / f64::max(n, 1.0)
+            };
+            m.set("leisure_trips", leisure.len() as f64);
+            m.set("leisure_nowhere_share", nowhere(&mut leisure.into_iter()));
+            m.set("nowhere_share", nowhere(&mut c.trips.iter()));
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("leisure_trips") < 100.0 {
+                return Err(format!("too few leisure trips: {}", g("leisure_trips")));
+            }
+            if g("leisure_nowhere_share") >= 0.25 || g("nowhere_share") >= 0.15 {
+                return Err(format!(
+                    "trips that go nowhere: {:.0}% of leisure, {:.0}% of all",
+                    100.0 * g("leisure_nowhere_share"),
+                    100.0 * g("nowhere_share")
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn towns_trade_commuters_with_the_region() -> Scenario {
+    Scenario {
+        name: "towns_trade_commuters_with_the_region",
+        description: "A demo town grown for 12 days trades commuters with its region, as real small towns do: 20-50% of its workers drive out to jobs in other towns each morning, as many people drive in to the jobs they leave, so it grows as many households as a town without commuting (within 10%). Cars carry 15-50% of all trips instead of a few percent, and the roads out of town carry at least three times the traffic of a typical street.",
+        seed: 7,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let grown = |share: f64| {
+                let mut c = crate::demo::demo_town(city.seed, crate::Landform::Flat, 6_000.0, 1_000.0);
+                c.regional_share = share;
+                for _ in 0..12 {
+                    c.live_day(0.1);
+                }
+                c
+            };
+            let mut m = Metrics::default();
+            let closed = grown(0.0);
+            m.set("households_closed", closed.population.household_count() as f64);
+            m.set("car_share_closed", car_share(&closed));
+            let c = grown(crate::REGIONAL_SHARE);
+            let pop = &c.population;
+            let workers = pop.p_work.iter().filter(|w| w.is_some()).count();
+            let away = pop.p_away.iter().filter(|a| **a).count();
+            m.set("households", pop.household_count() as f64);
+            m.set("workers", workers as f64);
+            m.set("out_commuters", away as f64);
+            m.set("in_commuters", c.incommuters.len() as f64);
+            m.set("car_share", car_share(&c));
+            // Daily cars on the roads out of town against the median
+            // street that carries any.
+            let gates = c.gateways();
+            let vol = &c.last_day.as_ref().expect("a traffic day").link_volume;
+            let mut busy: Vec<u32> = vol.iter().copied().filter(|&v| v > 0).collect();
+            busy.sort_unstable();
+            let median = busy.get(busy.len() / 2).copied().unwrap_or(0) as f64;
+            let g = &c.network;
+            let edge: Vec<f64> = gates
+                .iter()
+                .flat_map(|&a| g.edge_range(a).map(|e| vol[e] as f64))
+                .collect();
+            let into: f64 = (0..g.node_count() as u32)
+                .flat_map(|a| g.edge_range(a).filter(|&e| gates.contains(&g.edge(e).to)).map(|e| vol[e] as f64))
+                .sum();
+            m.set("gateways", gates.len() as f64);
+            m.set("gateway_road_cars_per_day", (edge.iter().sum::<f64>() + into) / gates.len().max(1) as f64);
+            m.set("median_street_cars_per_day", median);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let out = g("out_commuters") / g("workers").max(1.0);
+            if !(0.2..=0.5).contains(&out) {
+                return Err(format!("{:.0}% of workers commute out", 100.0 * out));
+            }
+            if g("in_commuters") != g("out_commuters") {
+                return Err(format!("{} commute in, {} out", g("in_commuters"), g("out_commuters")));
+            }
+            let ratio = g("households") / g("households_closed").max(1.0);
+            if (ratio - 1.0).abs() > 0.1 {
+                return Err(format!("{} households, {} without commuting", g("households"), g("households_closed")));
+            }
+            let share = g("car_share");
+            if !(0.15..=0.5).contains(&share) || share < 2.0 * g("car_share_closed") {
+                return Err(format!("cars carry {:.0}% of trips ({:.0}% without commuting)", 100.0 * share, 100.0 * g("car_share_closed")));
+            }
+            if g("gateway_road_cars_per_day") < 3.0 * g("median_street_cars_per_day") {
+                return Err(format!(
+                    "{:.0} cars a day on the roads out of town, {:.0} on a typical street",
+                    g("gateway_road_cars_per_day"),
+                    g("median_street_cars_per_day")
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn car_share(city: &City) -> f64 {
+    let cars = city
+        .trips
+        .iter()
+        .filter(|t| t.mode == TravelMode::Car)
+        .count();
+    cars as f64 / city.trips.len().max(1) as f64
 }
 
 fn alleys_cut_only_what_they_cross() -> Scenario {
