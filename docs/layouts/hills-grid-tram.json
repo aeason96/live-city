@@ -1,0 +1,15 @@
+{
+  "format": "live-city-layout", "version": 1, "name": "Hand-written grid", "seed": 5,
+  "land": { "landform": "Hills" },
+  "roads": [
+    { "kind": "Avenue", "shape": "straight", "from": [2000, 3000], "to": [4000, 3000] },
+    { "kind": "Avenue", "shape": "straight", "from": [3000, 2000], "to": [3000, 4000] },
+    { "kind": "Local", "shape": "straight", "from": [2000, 2600], "to": [4000, 2600] },
+    { "kind": "Local", "shape": "straight", "from": [2000, 3400], "to": [4000, 3400] },
+    { "kind": "Local", "shape": "straight", "from": [2600, 2000], "to": [2600, 4000] },
+    { "kind": "Local", "shape": "straight", "from": [3400, 2000], "to": [3400, 4000] },
+    { "kind": "Local", "shape": "circle", "centre": [3000, 3000], "radius": 700 }
+  ],
+  "stations": [{ "at": [2000, 3000], "vehicle": "Tram" }],
+  "lines": [{ "name": "Tram 1", "vehicle": "Tram", "stops": [[2000, 3000], [3000, 3000], [4000, 3000]], "headway_min": 5 }]
+}

@@ -142,7 +142,11 @@ a format version and a short readable label. A loaded city carries on
 exactly as the saved one would have (scenario
 `saved_city_resumes_exactly`). Only rebuildable caches (the walking and
 cycling routers) and the undo history are left out. The viewer autosaves
-to the browser and can download and open save files.
+to the browser and can download and open save files. A layout file
+(`lc_sim::layout`, examples in `docs/layouts/`) is the readable JSON of
+what was laid out (land by landform and seed, streets, stations, lines,
+lights, policies): agents write one to make a test map and run it
+headless with `live-city layout`.
 
 ## Workflow
 

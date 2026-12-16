@@ -146,6 +146,18 @@ impl Sim {
         Sim::from_save(bytes).map_err(|e| e.to_string())
     }
 
+    /// The town a layout file describes (see `lc_sim::layout`), on day 0.
+    /// Fails with a message naming what in the layout did not work.
+    pub fn from_layout(json: &str) -> Result<Sim, String> {
+        lc_sim::layout::build_json(json).map(Sim::wrap)
+    }
+
+    /// The city's layout as a readable JSON file named `name`: land,
+    /// streets, stations, lines, lights and policies, nothing grown.
+    pub fn layout_json(&self, name: &str) -> Result<String, String> {
+        lc_sim::layout::to_json(&self.city, name)
+    }
+
     /// The label stored in a save file by [`Sim::save`], read without
     /// loading the city.
     pub fn save_label(bytes: &[u8]) -> Result<String, String> {
@@ -1663,6 +1675,17 @@ mod tests {
         // Growth alone moves on to a day whose traffic is not worked out.
         loaded.grow_day();
         assert!(loaded.today_json().is_empty());
+    }
+
+    #[test]
+    fn layout_round_trips_through_the_bindings() {
+        let sim = Sim::demo_land(6, 1);
+        let json = sim.layout_json("Hilltop").unwrap();
+        let built = Sim::from_layout(&json).unwrap();
+        assert_eq!(built.streets(), sim.streets());
+        assert_eq!(built.terrain_ground(), sim.terrain_ground());
+        assert_eq!(built.drawn_lines_json(), sim.drawn_lines_json());
+        assert!(Sim::new(1).layout_json("Grid").is_err());
     }
 
     #[test]

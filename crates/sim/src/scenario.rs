@@ -108,6 +108,7 @@ pub fn all() -> Vec<Scenario> {
         towns_trade_commuters_with_the_region(),
         alleys_cut_only_what_they_cross(),
         saved_city_resumes_exactly(),
+        layout_files_build_towns(),
     ]
 }
 
@@ -3049,6 +3050,67 @@ fn saved_city_resumes_exactly() -> Scenario {
             }
             if g("save_mb") > 20.0 {
                 return Err(format!("a young town's save takes {:.1} MB", g("save_mb")));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// A town written by hand as a layout file: an avenue cross, a grid of
+/// local streets, a ring road and a tram along the main avenue, on hills.
+/// The file doubles as an example for agents writing layouts.
+const HAND_WRITTEN_LAYOUT: &str = include_str!("../../../docs/layouts/hills-grid-tram.json");
+
+fn layout_files_build_towns() -> Scenario {
+    Scenario {
+        name: "layout_files_build_towns",
+        description: "A town written by hand as a readable layout file (roads drawn as shapes, tram stops given as points) builds and grows into a town where some people ride the tram; and a demo town rebuilt from its exported layout grows exactly like the original for 10 days.",
+        seed: 5,
+        days: 0,
+        build: |_| crate::layout::build_json(HAND_WRITTEN_LAYOUT).expect("the hand-written layout builds"),
+        measure: |city| {
+            let mut hand = crate::layout::build_json(HAND_WRITTEN_LAYOUT).unwrap();
+            for _ in 0..15 {
+                hand.grow_day(0.2);
+            }
+            hand.plan_trips();
+            let tram = hand.trips.iter().filter(|t| t.mode == TravelMode::Transit).count();
+            let mut original = crate::demo::demo_town(city.seed, lc_network::terrain::Landform::Coast, 6_000.0, 1_000.0);
+            let json = crate::layout::to_json(&original, "Coast").unwrap();
+            let mut rebuilt = crate::layout::build_json(&json).unwrap();
+            let mut differing = 0;
+            for _ in 0..10 {
+                original.grow_day(0.2);
+                rebuilt.grow_day(0.2);
+                if original.land.buildings != rebuilt.land.buildings
+                    || original.population.household_count() != rebuilt.population.household_count()
+                {
+                    differing += 1;
+                }
+            }
+            let mut m = Metrics::default();
+            m.set("hand_written_streets", hand.street_map.as_ref().unwrap().streets.len() as f64);
+            m.set("hand_written_households", hand.population.household_count() as f64);
+            m.set("hand_written_buildings", hand.land.buildings.len() as f64);
+            m.set("hand_written_transit_share", tram as f64 / hand.trips.len().max(1) as f64);
+            m.set("layout_json_kb", json.len() as f64 / 1e3);
+            m.set("rebuilt_demo_days_that_differ", differing as f64);
+            m.set("rebuilt_demo_households", rebuilt.population.household_count() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("hand_written_households") < 200.0 || g("hand_written_buildings") < 50.0 {
+                return Err(format!("the hand-written town barely grew: {} households", g("hand_written_households")));
+            }
+            if g("hand_written_transit_share") <= 0.0 {
+                return Err("nobody rides the hand-written town's tram".into());
+            }
+            if g("rebuilt_demo_days_that_differ") > 0.0 {
+                return Err(format!(
+                    "the demo town rebuilt from its layout grew differently on {} of 10 days",
+                    g("rebuilt_demo_days_that_differ")
+                ));
             }
             Ok(())
         },

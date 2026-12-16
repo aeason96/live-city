@@ -26,6 +26,16 @@ pub fn write(city: &City, name: &str, path: &Path) -> Result<(), String> {
     std::fs::write(path, save::save(city, &label)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Writes `city` as a layout file if `path` ends in `.json`, else as a save.
+pub fn write_any(city: &City, name: &str, path: &Path) -> Result<(), String> {
+    if path.extension().is_some_and(|e| e == "json") {
+        let json = lc_sim::layout::to_json(city, name)?;
+        std::fs::write(path, json).map_err(|e| format!("{}: {e}", path.display()))
+    } else {
+        write(city, name, path)
+    }
+}
+
 /// A generated demo town on `landform` (0 flat .. 5 coast, as in the
 /// viewer), grown `days` days, the size the viewer shows.
 pub fn demo(seed: u64, landform: usize, days: u32) -> City {
