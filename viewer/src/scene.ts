@@ -277,6 +277,31 @@ export class CityScene {
     this.setMovers(new Float32Array(), new Float32Array());
   }
 
+  /**
+   * Turns the view to the middle of the streets (`streets` as in the
+   * network message, over node `positions` in metres), keeping the
+   * camera's angle and distance: an opened city may lie anywhere on its
+   * land.
+   */
+  lookAtStreets(positions: Float32Array, streets: Uint32Array) {
+    let [sx, sy, n] = [0, 0, 0];
+    for (let i = 0; i + 3 < streets.length; i += 4) {
+      for (const node of [streets[i], streets[i + 1]]) {
+        sx += positions[2 * node];
+        sy += positions[2 * node + 1];
+        n++;
+      }
+    }
+    if (!n) return;
+    const [mx, my] = [sx / n, sy / n];
+    const [x, z] = toScene(mx, my, this.centre);
+    const target = this.controls.target;
+    const offset = this.camera.position.clone().sub(target);
+    target.set(x, this.land?.height(mx, my) ?? 0, z);
+    this.camera.position.copy(target).add(offset);
+    this.invalidate();
+  }
+
   /** Shows or hides the faint 100 m ground grid, a guide while drawing roads. */
   showGrid(on: boolean) {
     this.invalidate();

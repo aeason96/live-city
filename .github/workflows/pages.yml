@@ -33,6 +33,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # Grow the showcase cities from their layout files into saves the
+      # start menu opens at once (a few minutes; they always match the code).
+      - name: Grow showcase cities
+        run: |
+          cargo build --release -p lc-runner
+          for id in riverside harbour grand-grid hill-town lakeside; do
+            target/release/live-city showcase-saves docs/layouts/showcase viewer/public/showcase "$id" &
+          done
+          wait
+          target/release/live-city showcase-saves docs/layouts/showcase viewer/public/showcase index
+          ls -la viewer/public/showcase
       - name: Build viewer
         working-directory: viewer
         run: |

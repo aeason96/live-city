@@ -5,7 +5,7 @@
 // named in comments and change requests. No rules here.
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { PALETTES, STRIDE, Site, buildBuildings } from "./buildings";
+import { LANE, PALETTES, STRIDE, Site, WEALTH, buildBuildings } from "./buildings";
 import { CARRIAGEWAY_M, SIDEWALK_M, SURFACE_Y } from "./roads";
 import {
   CLOTHES,
@@ -67,8 +67,10 @@ const toScene = (x: number, y: number): [number, number] => [x, -y];
  * street and `d` m deep, centred on the origin. `v` shifts the lot, which
  * changes the colours and details the building code picks for it.
  */
-function record(w: number, d: number, floors: number, mix: Mix, v: number, fill = 1): Float32Array {
+function record(w: number, d: number, floors: number, mix: Mix, v: number, fill = 1, wealth = 0.5, lane = false): Float32Array {
   const r = new Float32Array(STRIDE);
+  r[WEALTH] = wealth;
+  r[LANE] = lane ? 1 : 0;
   const ox = 1000 * v;
   // Shift far away for the hash, then draw back to the origin in toScene.
   r.set([-w / 2 + ox, -d / 2, w / 2 + ox, -d / 2, d, w * d * fill, floors]);
@@ -81,10 +83,16 @@ function lotScene(v: number): (x: number, y: number) => [number, number] {
   return (x, y) => toScene(x - 1000 * v, y);
 }
 
-function building(w: number, d: number, floors: number, mix: Mix, opts: { fill?: number; ground?: Ground; style?: string } = {}) {
+function building(
+  w: number,
+  d: number,
+  floors: number,
+  mix: Mix,
+  opts: { fill?: number; ground?: Ground; style?: string; wealth?: number; lane?: boolean } = {},
+) {
   return (v: number): Built => {
     const ground: Ground | undefined = opts.ground && ((x, y) => opts.ground!(x - 1000 * v, y));
-    const object = buildBuildings(record(w, d, floors, mix, v, opts.fill), lotScene(v), ground, opts.style);
+    const object = buildBuildings(record(w, d, floors, mix, v, opts.fill, opts.wealth, opts.lane), lotScene(v), ground, opts.style);
     return { object, ground: opts.ground, pad: Math.max(w, d) / 2 + 6, dispose: () => disposeMeshes(object) };
   };
 }
@@ -286,6 +294,23 @@ const CATEGORIES: Category[] = [
       { id: "S6", name: "Glass pavilion", note: "Mid-century modern: glass walls under a thin roof that floats out past them.", make: building(20, 16, 1, R, { style: "pavilion" }), variants: 4 },
       { id: "S7", name: "Yokocho izakaya", note: "A lane bar on a 7 m alley lot: timber front, noren curtain, red paper lanterns under a shallow eave, a vertical sign.", make: building(7, 12, 1, R, { style: "izakaya" }), variants: 6 },
       { id: "S8", name: "Izakaya with rooms above", note: "Two floors over the bar, as in Tokyo's Omoide Yokocho.", make: building(6, 12, 3, R, { style: "izakaya" }), variants: 6 },
+    ],
+  },
+  {
+    key: "lanes",
+    title: "Lanes",
+    blurb: "Small buildings packed along alleys, after Beijing's hutongs and Seoul's alley quarters, on the narrow 7 m lots alleys get. Each is plainer or smarter with how well off its neighbourhood is: poor, middling or rich.",
+    models: [
+      { id: "L1", name: "Courtyard house, poor quarter", note: "A grey brick wall to the lane with a small tiled gate; the court behind is filled with a lean-to, a bicycle and laundry.", make: building(7, 24, 1, H, { fill: 0.45, style: "courtyard", wealth: 0.1, lane: true }), variants: 6 },
+      { id: "L2", name: "Courtyard house, rich quarter", note: "The same plan kept clear: a tree in the court, red lanterns at the lacquered gate, glass across the hall.", make: building(7, 24, 1, H, { fill: 0.45, style: "courtyard", wealth: 0.9, lane: true }), variants: 6 },
+      { id: "L3", name: "Lane walk-up, poor quarter", note: "Three storeys of faded render or red brick, balconies hung with laundry, air conditioners, a green water tank and a shed on the roof.", make: building(7, 14, 3, H, { style: "lane-house", wealth: 0.1, lane: true }), variants: 6 },
+      { id: "L4", name: "Lane walk-up, middling", note: "Plainer and tidier: render or brick, a water tank on stilts.", make: building(7, 14, 4, H, { style: "lane-house", wealth: 0.5, lane: true }), variants: 6 },
+      { id: "L5", name: "Lane walk-up, rich quarter", note: "Fresh render or charcoal, timber screens over the windows, glass balconies and a roof terrace with planters and a parasol.", make: building(7, 14, 3, H, { style: "lane-house", wealth: 0.9, lane: true }), variants: 6 },
+      { id: "L6", name: "Shophouse, poor quarter", note: "A shop open to the lane under its rolled-up shutter, a tarpaulin awning, crates and stools on the paving, homes above.", make: building(7, 14, 3, [0.65, 0.35, 0, 0, 0], { style: "shophouse", wealth: 0.1, lane: true }), variants: 6 },
+      { id: "L7", name: "Shophouse, rich quarter", note: "A timber-framed glass front with a lit room behind, planters, a string of lights, a roof terrace.", make: building(7, 14, 3, [0.65, 0.35, 0, 0, 0], { style: "shophouse", wealth: 0.9, lane: true }), variants: 6 },
+      { id: "L8", name: "Two-storey lane shop", note: "Shop space on both floors, with a sign board and awning.", make: building(6, 12, 2, R, { style: "shophouse", wealth: 0.5, lane: true }), variants: 6 },
+      { id: "L9", name: "Dumpling stall", note: "A one-room snack bar open over its counter, steamer baskets stacked on it, a corrugated roof and stools outside.", make: building(5, 8, 1, R, { style: "lane-stall", wealth: 0.2, lane: true }), variants: 6 },
+      { id: "L10", name: "Lane café", note: "The same room in a rich quarter: folding glass doors drawn back, a timber counter and bench, a planter.", make: building(5, 8, 1, R, { style: "lane-stall", wealth: 0.9, lane: true }), variants: 6 },
     ],
   },
   {

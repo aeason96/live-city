@@ -5,7 +5,7 @@ import type { TerrainData } from "./terrain";
 import type { SaveSummary } from "./saves";
 
 /** Floats per building record in `Sim.buildings`. */
-const BUILDING_STRIDE = 13;
+const BUILDING_STRIDE = 15;
 
 let sim: Sim | undefined;
 const ready = init();

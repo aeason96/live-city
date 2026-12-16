@@ -30,3 +30,12 @@ nodes and streets exactly. The viewer's map is the square from (0, 0) to
 (6000, 6000) metres.
 
 Every `.json` file here must build: `cargo test -p lc-sim layout` checks.
+
+## Showcase cities
+
+`showcase/` holds the start menu's showcase cities (see
+`crates/sim/src/showcase.rs`): each was laid out by the demo generator in
+a style of its own and written here with `live-city showcase-layouts
+docs/layouts/showcase`. These files are the source of truth: the site's
+deploy grows each one with `live-city showcase-saves docs/layouts/showcase
+viewer/public/showcase` into the save the start menu opens at once.
