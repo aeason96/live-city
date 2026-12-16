@@ -187,6 +187,15 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   public building or another station, and park only goes on open ground. A
   new tool adds its claim to the record and a row to the table, not checks of
   its own. Scenario `the_city_keeps_its_own_ground`.
+- **Lots are cut afresh only near an edit.** The city remembers the street
+  sides and station footprints it last cut lots for (`City::laid_out`). An
+  edit compares them with the new ones, and only land within reach of a
+  change (a lot's greatest depth plus a courtyard behind the changed
+  frontage) is cut again; every lot beyond keeps its exact shape, and the
+  sides of re-cut lots are re-laid whole so frontage is covered as fully as a
+  city-wide cut (`lc_land::lots::frontage_lots_where`, oracle tests in
+  `local_layout_tests`). A new terrain re-cuts everything. Scenario
+  `an_edit_recuts_only_the_land_near_it`.
 
 ## Economy and policies
 

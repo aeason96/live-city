@@ -136,6 +136,11 @@ pub struct City {
     /// overriding the default (signals where an avenue meets other
     /// streets, see [`lc_movement::signals::default_signalised`]).
     pub signal_overrides: std::collections::BTreeMap<u32, bool>,
+    /// The streets and stations the lots were last laid out round (see
+    /// [`City::lay_out_lots`]): an edit lays out afresh only the land near
+    /// what changed since. `None` lays out the whole city.
+    #[serde(default)]
+    pub laid_out: Option<LaidOut>,
     /// Households that moved in during today, hour by hour (see
     /// [`City::grow_day`]), so a viewer can show them arriving as its clock
     /// passes. Empty before the first day of growth.
@@ -379,6 +384,7 @@ impl City {
             terrain: None,
             node_heights: Vec::new(),
             signal_overrides: Default::default(),
+            laid_out: None,
             arrivals_today: Vec::new(),
         }
     }
@@ -1705,21 +1711,114 @@ impl City {
 
     /// Lays the land out as lots along every street with frontage (see
     /// [`lc_land::lots`]): narrow lots facing the street right behind the
-    /// sidewalk, so buildings can stand side by side. Buildings whose lot is
-    /// unchanged stay; buildings on lots that changed are demolished.
-    /// Returns how many were demolished.
+    /// sidewalk, so buildings can stand side by side.
+    ///
+    /// Only the land near what changed since the last layout is cut
+    /// afresh (see [`City::laid_out`]): lots further than a deep lot and
+    /// its yard from any street or station that came, went or changed
+    /// stay exactly as they are, built or not. Near the change, built
+    /// lots stay where they are unless a street now runs through the
+    /// building, so a new alley through a block takes just the strip it
+    /// needs, and new lots are fitted round everything that stays.
+    /// Returns how many buildings were demolished.
     pub fn lay_out_lots(&mut self) -> usize {
         let sides = street_sides(&self.network);
         let pos = self.network.positions();
-        let fresh = lc_land::frontage_lots(pos, &sides, lc_land::LotParams::default());
-        // Built lots stay where they are unless a street now runs through
-        // the building; only the land around them is cut afresh, so a new
-        // alley through a block takes just the strip it needs.
-        let kept: Vec<lc_land::Lot> =
-            lc_land::lots::standing_lots(pos, &sides, &self.land.built_lots())
+        let params = lc_land::LotParams::default();
+        let now = LaidOut::of(pos, &sides, self.sited_station_footprints());
+        let zone = self
+            .laid_out
+            .as_ref()
+            .map(|before| before.changes(&now, &params));
+        self.laid_out = Some(now);
+        let old: Vec<(lc_land::Lot, f32, bool)> = self
+            .land
+            .parcels
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.depth_m > 0.0)
+            .map(|(i, p)| {
+                let lot = lc_land::Lot {
+                    node: p.node,
+                    street: p.street,
+                    front: p.front,
+                    depth_m: p.depth_m,
+                };
+                let built = self.land.occupant[i].map_or(0.0, |b| {
+                    self.land.built_depth(&self.land.buildings[b as usize])
+                });
+                let open = self.land.occupant[i].is_none();
+                (lot, built, open)
+            })
+            .collect();
+        let near =
+            |q: &lc_land::ground::Quad| zone.as_ref().is_none_or(|z| !z.overlapping(q).is_empty());
+        // Streets near a change are laid out afresh, each side whole, so
+        // its lots keep an even width from corner to corner.
+        // That is every side near a change, and every side with a lot
+        // that reaches near one.
+        let pair = |a: NodeId, b: NodeId| [a.min(b), a.max(b)];
+        let mut relaid: std::collections::BTreeSet<[NodeId; 2]> = old
+            .iter()
+            .filter(|(lot, _, _)| near(&lot.corners()))
+            .map(|(lot, _, _)| pair(lot.street[0], lot.street[1]))
+            .collect();
+        let lay_side: Vec<bool> = sides
+            .iter()
+            .map(|s| {
+                relaid.contains(&pair(s.a, s.b))
+                    || near(&lc_land::ground::band(
+                        pos[s.a as usize],
+                        pos[s.b as usize],
+                        s.setback_m,
+                    ))
+            })
+            .collect();
+        relaid.extend(
+            sides
+                .iter()
+                .zip(&lay_side)
+                .filter(|(_, &l)| l)
+                .map(|(s, _)| pair(s.a, s.b)),
+        );
+        let on_relaid = |lot: &lc_land::Lot| relaid.contains(&pair(lot.street[0], lot.street[1]));
+        // Lots away from every change stay as they are.
+        let (stay, released): (Vec<_>, Vec<_>) = old
+            .into_iter()
+            .partition(|(lot, _, _)| zone.is_some() && !near(&lot.corners()) && !on_relaid(lot));
+        // Empty lots that stay may reach deeper if the edit closed the
+        // block behind them; lots with anything on them keep their shape.
+        // Only a change within sight behind a lot can do that.
+        let open: Vec<bool> = stay
+            .iter()
+            .map(|(lot, _, open)| {
+                *open
+                    && near(
+                        &lc_land::Lot {
+                            depth_m: lc_land::lots::OPEN_COUNTRY_M,
+                            ..*lot
+                        }
+                        .corners(),
+                    )
+            })
+            .collect();
+        let mut kept: Vec<lc_land::Lot> = stay.into_iter().map(|(lot, _, _)| lot).collect();
+        // Near a change, built lots stay unless a street now runs through
+        // the building.
+        let built: Vec<(lc_land::Lot, f32)> = released
+            .into_iter()
+            .filter(|(_, b, _)| *b > 0.0)
+            .map(|(lot, b, _)| (lot, b))
+            .collect();
+        kept.extend(
+            lc_land::lots::standing_lots(pos, &sides, &built)
                 .into_iter()
-                .flatten()
-                .collect();
+                .flatten(),
+        );
+        let lay = |i: usize| lay_side[i];
+        let may_deepen = |k: usize| open.get(k).copied().unwrap_or(false);
+        let fresh =
+            lc_land::lots::frontage_lots_where(pos, &sides, params, &lay, &mut kept, &may_deepen);
         let mut lots = kept.clone();
         lots.extend(lc_land::lots::clear_of(fresh, &kept));
         // Nothing is built on the ground a station stands on.
@@ -1790,6 +1889,8 @@ impl City {
             self.network = map.to_graph();
         }
         self.apply_heights();
+        // Water and slopes change everywhere: every lot is laid out again.
+        self.laid_out = None;
         self.lay_out_lots();
         self.car_weights.clear();
         self.foot_volume.clear();
@@ -2272,6 +2373,89 @@ impl City {
     }
 }
 
+/// What lots were last laid out round: every street side with its ends'
+/// positions, and every station's ground (see [`City::laid_out`]).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LaidOut {
+    /// Sorted, so two layouts compare side by side.
+    pub sides: Vec<LaidSide>,
+    pub stations: Vec<[[f32; 2]; 4]>,
+}
+
+/// One street side as lots were laid out along it.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
+pub struct LaidSide {
+    pub a: NodeId,
+    pub b: NodeId,
+    pub from: [f32; 2],
+    pub to: [f32; 2],
+    pub setback_m: f32,
+    pub frontage: bool,
+    pub lot_frontage_m: Option<f32>,
+}
+
+impl LaidOut {
+    fn of(
+        pos: &[[f32; 2]],
+        sides: &[lc_land::StreetSide],
+        stations: Vec<[[f32; 2]; 4]>,
+    ) -> LaidOut {
+        let mut sides: Vec<LaidSide> = sides
+            .iter()
+            .map(|s| LaidSide {
+                a: s.a,
+                b: s.b,
+                from: pos[s.a as usize],
+                to: pos[s.b as usize],
+                setback_m: s.setback_m,
+                frontage: s.frontage,
+                lot_frontage_m: s.lot_frontage_m,
+            })
+            .collect();
+        sides.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+        LaidOut { sides, stations }
+    }
+
+    /// The ground near whatever differs between `self` and `now`: every
+    /// side or station in one but not the other, widened by as far as a
+    /// lot and its yard reach, since lots there are cut round it.
+    fn changes(&self, now: &LaidOut, params: &lc_land::LotParams) -> lc_land::Ground {
+        use lc_land::ground::{band, Claim, Holder};
+        let reach = params.max_depth_m + params.courtyard_m;
+        let mut zone = lc_land::Ground::new();
+        let mut mark = |q| zone.add(q, Holder::Street(0), Claim::Street);
+        for (mine, theirs) in [(&self.sides, &now.sides), (&now.sides, &self.sides)] {
+            for s in mine.iter().filter(|s| !theirs.contains(s)) {
+                mark(band(s.from, s.to, s.setback_m + reach));
+            }
+        }
+        for (mine, theirs) in [
+            (&self.stations, &now.stations),
+            (&now.stations, &self.stations),
+        ] {
+            for f in mine.iter().filter(|f| !theirs.contains(f)) {
+                // The footprint widened by `reach` along both its sides.
+                let unit = |p: [f32; 2], q: [f32; 2]| {
+                    let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+                    let l = dx.hypot(dy).max(1e-6);
+                    [dx / l * reach, dy / l * reach]
+                };
+                let (u, v) = (unit(f[0], f[1]), unit(f[1], f[2]));
+                let at = |p: [f32; 2], su: f32, sv: f32| {
+                    [p[0] + u[0] * su + v[0] * sv, p[1] + u[1] * su + v[1] * sv]
+                };
+                mark([
+                    at(f[0], -1.0, -1.0),
+                    at(f[1], 1.0, -1.0),
+                    at(f[2], 1.0, 1.0),
+                    at(f[3], -1.0, 1.0),
+                ]);
+            }
+        }
+        zone
+    }
+}
+
 /// Every street once (from the lower node id), with its setback and
 /// whether buildings may face it, for laying out lots.
 pub fn street_sides(g: &Graph) -> Vec<lc_land::StreetSide> {
@@ -2401,5 +2585,135 @@ mod street_tests {
             !city.set_street(0, 1599, StreetKind::Local),
             "no street joins far corners"
         );
+    }
+}
+
+#[cfg(test)]
+mod local_layout_tests {
+    use super::*;
+    use lc_land::ground::{band, quads_overlap};
+    use lc_network::rng::Rng;
+
+    fn lots_of(city: &City) -> Vec<lc_land::Lot> {
+        city.land
+            .parcels
+            .iter()
+            .filter(|p| p.depth_m > 0.0)
+            .map(|p| lc_land::Lot {
+                node: p.node,
+                street: p.street,
+                front: p.front,
+                depth_m: p.depth_m,
+            })
+            .collect()
+    }
+
+    /// No two lots overlap and no lot reaches into a street.
+    fn assert_clean(city: &City, label: &str) {
+        let lots = lots_of(city);
+        let pos = city.network.positions();
+        let sides = street_sides(&city.network);
+        for (i, a) in lots.iter().enumerate() {
+            let ra = a.corners();
+            for b in &lots[i + 1..] {
+                assert!(
+                    !quads_overlap(&ra, &b.corners()),
+                    "{label}: lots overlap {a:?} {b:?}"
+                );
+            }
+            for s in &sides {
+                let street = band(pos[s.a as usize], pos[s.b as usize], s.setback_m - 0.3);
+                assert!(
+                    !quads_overlap(&ra, &street),
+                    "{label}: lot {a:?} in street {s:?}"
+                );
+            }
+        }
+    }
+
+    fn area(city: &City) -> f32 {
+        lots_of(city)
+            .iter()
+            .map(|l| {
+                l.depth_m * {
+                    let [p, q] = l.front;
+                    (q[0] - p[0]).hypot(q[1] - p[1])
+                }
+            })
+            .sum()
+    }
+
+    fn cover(city: &City) -> f32 {
+        lc_land::frontage_cover(
+            city.network.positions(),
+            &street_sides(&city.network),
+            &lots_of(city),
+        )
+    }
+
+    #[test]
+    fn local_layouts_stay_clean_and_cover_like_a_full_one() {
+        // Oracle: after every edit of a random drawn map, laying out only
+        // the land near the edit gives lots as clean as laying out the
+        // whole map afresh, covering nearly as much of the frontage.
+        for seed in 0..12 {
+            let mut rng = Rng::new(seed);
+            let mut city = City::blank(seed, 0);
+            let r = |rng: &mut Rng| [rng.below(700) as f32, rng.below(700) as f32];
+            for step in 0..10 {
+                let kind = [
+                    StreetKind::Local,
+                    StreetKind::Avenue,
+                    StreetKind::Alley,
+                    StreetKind::CarFree,
+                ][rng.below(4) as usize];
+                let (a, b) = (r(&mut rng), r(&mut rng));
+                city.draw_street(a, b, kind);
+                assert_clean(&city, &format!("seed {seed} step {step}"));
+            }
+            let local = cover(&city);
+            let mut full = City::blank(seed, 0);
+            full.street_map = city.street_map.clone();
+            full.rebuild_network();
+            let whole = cover(&full);
+            assert!(
+                local >= whole - 0.01,
+                "seed {seed}: local layouts cover {local:.3} of the frontage, a full one {whole:.3}"
+            );
+            // Lots reach as deep: a block closed by a later street
+            // deepens the empty lots already round it.
+            let (local, whole) = (area(&city), area(&full));
+            assert!(
+                local >= 0.98 * whole,
+                "seed {seed}: local layouts make {local:.0} m² of lots, a full one {whole:.0} m²"
+            );
+        }
+    }
+
+    #[test]
+    fn an_edit_leaves_lots_away_from_it_exactly_as_they_were() {
+        // A drawn grid of 200 m blocks, 1.4 km square.
+        let mut city = City::blank(5, 0);
+        for k in 0..8 {
+            let v = k as f32 * 200.0;
+            city.draw_street([0.0, v], [1400.0, v], StreetKind::Local);
+            city.draw_street([v, 0.0], [v, 1400.0], StreetKind::Local);
+        }
+        let before = lots_of(&city);
+        // A short street across one block, near (1100, 1100).
+        city.draw_street([1000.0, 1100.0], [1200.0, 1100.0], StreetKind::Local);
+        let after = lots_of(&city);
+        let near = |l: &lc_land::Lot| {
+            let [p, _] = l.front;
+            (p[0] - 1100.0).hypot(p[1] - 1100.0) < 300.0
+        };
+        let far_before: Vec<_> = before.iter().filter(|l| !near(l)).collect();
+        let far_after: Vec<_> = after.iter().filter(|l| !near(l)).collect();
+        assert!(far_before.len() > 1_000);
+        assert_eq!(far_before, far_after);
+        // And near it the land was cut afresh.
+        let near_before: Vec<_> = before.iter().filter(|l| near(l)).collect();
+        let near_after: Vec<_> = after.iter().filter(|l| near(l)).collect();
+        assert_ne!(near_before, near_after);
     }
 }
