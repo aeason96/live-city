@@ -23,6 +23,8 @@ pub const SNAP_M: f32 = 15.0;
 pub const MAX_BLOCK_M: f32 = 100.0;
 /// A crossing this close to an existing node joins that node, metres.
 pub const JOIN_M: f32 = 2.0;
+/// A point this near a node is at that node (see [`StreetMap::node_on_street`]).
+pub const ON_NODE_M: f32 = 0.5;
 /// Shortest street segment the map will create, metres.
 pub const MIN_SEGMENT_M: f32 = 1.0;
 
@@ -88,6 +90,19 @@ impl StreetKind {
             StreetKind::Avenue
         } else {
             StreetKind::Local
+        }
+    }
+
+    /// Width of the paved roadway between the kerbs, metres (the viewer
+    /// draws streets this wide: `CARRIAGEWAY_M` in viewer/src/roads.ts).
+    pub fn carriageway_m(self) -> f32 {
+        match self {
+            StreetKind::Removed => 0.0,
+            StreetKind::CarFree => 6.0,
+            StreetKind::Alley => 4.0,
+            StreetKind::Local => 8.0,
+            StreetKind::Avenue => 14.0,
+            StreetKind::Expressway => 19.0,
         }
     }
 
@@ -235,6 +250,32 @@ impl StreetMap {
             kind: s.kind,
         });
         m
+    }
+
+    /// A node at `p` on a street: an existing node within [`ON_NODE_M`],
+    /// else the street within `within` metres is split at the point
+    /// nearest `p`. `None` if no street is that near.
+    pub fn node_on_street(&mut self, p: [f32; 2], within: f32) -> Option<NodeId> {
+        if let Some(n) = self.nearest_node(p, ON_NODE_M) {
+            return Some(n);
+        }
+        let mut best: Option<(usize, f32, f32)> = None;
+        for (i, s) in self.streets.iter().enumerate() {
+            if s.kind == StreetKind::Removed {
+                continue;
+            }
+            let (t, d) = project(p, self.pos(s.a), self.pos(s.b));
+            if d <= within && best.is_none_or(|b| d < b.2) {
+                best = Some((i, t, d));
+            }
+        }
+        let (i, t, _) = best?;
+        let s = self.streets[i];
+        Some(match t {
+            t if t <= 0.0 => s.a,
+            t if t >= 1.0 => s.b,
+            t => self.split(i, t),
+        })
     }
 
     /// The node an end of a new road should use: an existing node within

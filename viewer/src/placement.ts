@@ -1,8 +1,9 @@
 // What a click with a placing tool would put where: the lot under the
-// cursor (for a park or public building) and whether a station can stand
-// at a street corner. The editor shows a see-through model of the answer
-// before the click. These mirror the simulation's own checks
-// (`Land::parcel_at`, `City::station_fits`); the simulation still decides.
+// cursor (for a park or public building), and whether a point is on a
+// station's ground. The editor shows a see-through model of the answer
+// before the click. These mirror the simulation's own `Land::parcel_at`;
+// the simulation still decides (and says where a station fits:
+// `Sim.station_site`).
 // No drawing here, so it runs under Node for tests.
 
 type Point = [number, number];
@@ -60,19 +61,16 @@ export function lotAt(lots: ArrayLike<number>, [x, y]: Point): LotInfo | undefin
   return undefined;
 }
 
-/**
- * Street kinds (as `Sim.streets` numbers them) each vehicle's station
- * needs one of at its corner: buses drive (local, avenue, expressway),
- * trams run where people walk (car-free, local, avenue, alley), a subway
- * station can go by any street.
- */
-const STATION_STREETS: number[][] = [
-  [1, 2, 3],
-  [0, 1, 2, 5],
-  [0, 1, 2, 3, 5],
-];
-
-/** Whether a station for `vehicle` (0 bus, 1 tram, 2 metro) can stand where streets of `kinds` meet. */
-export function stationFits(vehicle: number, kinds: number[]): boolean {
-  return kinds.some((k) => STATION_STREETS[vehicle]?.includes(k));
+/** Whether `p` lies in the convex quadrilateral `q` ([x0, y0, .. x3, y3], either way round). */
+export function inQuad(q: ArrayLike<number>, [x, y]: Point): boolean {
+  if (q.length < 8) return false;
+  let sign = 0;
+  for (let k = 0; k < 4; k++) {
+    const [ax, ay, bx, by] = [q[2 * k], q[2 * k + 1], q[(2 * k + 2) % 8], q[(2 * k + 3) % 8]];
+    const c = Math.sign((bx - ax) * (y - ay) - (by - ay) * (x - ax));
+    if (c === 0) continue;
+    if (sign && c !== sign) return false;
+    sign = c;
+  }
+  return true;
 }

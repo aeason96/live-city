@@ -19,7 +19,7 @@ import { lineColor } from "./scene";
 import type { DrawnLine, Station, ToWorker } from "./protocol";
 import { bend, circle, dist, freeform, length, project, type Point } from "./curves";
 import { PARK_STRIDE } from "./parks";
-import { lotAt, stationFits } from "./placement";
+import { inQuad, lotAt } from "./placement";
 import type { TransitKind } from "./stations";
 
 type Tool = "look" | "inspect" | "road" | "bulldoze" | "line" | "signal" | "park" | "public";
@@ -51,9 +51,9 @@ const VEHICLE_NAMES = ["bus", "tram", "metro"];
 const STATION_NAMES = ["bus station", "tram station", "subway station"];
 /** Why a station could not go where it was clicked. */
 const STATION_FAIL = [
-  "No bus station there: it needs a street buses can drive on, and none of its kind already there.",
-  "No tram station there: it needs a street with room for track (not an expressway), and none already there.",
-  "No subway station there: one is already there.",
+  "No room for a bus station there: it needs about 50 m of straight street buses drive on, clear of junctions, other streets and stations.",
+  "No room for a tram station there: it needs about 55 m of straight street with room for track (not an expressway), clear of junctions, other streets and stations.",
+  "No room for a subway station there: it needs about 35 m of straight street, clear of junctions, other streets and stations.",
 ];
 /** How near a click must be to a station to pick it, m. */
 const STATION_PICK_M = 30;
@@ -153,6 +153,11 @@ export class Editor {
   private parkClick = false;
   /** What the public-building tool puts up: 2 school, 3 library, 4 clinic (as `Sim.public_at`). */
   private publicKind = 2;
+  /** The last answer about where a station would stand, and the question last asked (see `siteFor`). */
+  private site = { key: "", data: [] as number[], vehicle: -1, net: -1 };
+  private siteAsked = "";
+  /** Counts network changes, so answers about older streets are dropped. */
+  private netVersion = 0;
   /** The city's lots (see `Sim.lots`) and how it builds on them (`Sim.public_forms`). */
   private lots: Float32Array<ArrayBufferLike> = new Float32Array();
   private forms: number[] = [];
@@ -332,6 +337,7 @@ export class Editor {
   ) {
     this.stations = stations;
     this.positions = positions;
+    this.netVersion++;
     this.streets = streets;
     this.used = new Uint8Array(positions.length / 2);
     const neighbours = new Map<number, Set<number>>();
@@ -455,7 +461,7 @@ export class Editor {
           break;
         }
         case "park":
-          h.textContent = `${touch ? "Tap" : "Click"} a lot to make it a park, or drag across several; drag on from a park to spread it over the open ground beside it. Homes a short walk away are worth more and people come to spend their free time, but nobody can build there and the city pays the upkeep. ${touch ? "Tap" : "Click"} a park to give it back to developers.`;
+          h.textContent = `${touch ? "Tap" : "Click"} a lot to make it a park, or drag across several; on open ground off the lots (a block's empty middle, or beside a park) it paints park wherever you drag. Homes a short walk away are worth more and people come to spend their free time, but nobody can build there and the city pays the upkeep. ${touch ? "Tap" : "Click"} a park to give it back to developers.`;
           break;
         case "signal":
           h.textContent = `${touch ? "Tap" : "Click"} a junction to switch its traffic lights on or off. ${this.lit.size} junctions have lights; by default every junction on an avenue does.`;
@@ -692,12 +698,35 @@ export class Editor {
     if (!ok && this.parkClick) {
       this.flash(
         this.tool === "park"
-          ? "No room there: parks go on the lots along streets, or onto open ground right beside a park."
+          ? "No room there: parks go on lots or open ground, not on streets or water."
           : "No lot there: public buildings go on the lots along streets.",
         true,
       );
     }
     this.parkClick = false;
+  }
+
+  /**
+   * Where the simulation would put a station pointed at `p`, as
+   * `Sim.station_site` answers (empty: no street near); undefined until it
+   * has answered. Asks again when the pointer moves a metre or the
+   * network changes; meanwhile the last answer stands.
+   */
+  private siteFor(p: Point): number[] | undefined {
+    const key = `${this.vehicle}:${Math.round(p[0])},${Math.round(p[1])}:${this.netVersion}`;
+    if (this.site.key === key) return this.site.data;
+    if (this.siteAsked !== key) {
+      this.siteAsked = key;
+      this.ask({ type: "stationSite", vehicle: this.vehicle, x: p[0], y: p[1], key });
+    }
+    return this.site.vehicle === this.vehicle && this.site.net === this.netVersion ? this.site.data : undefined;
+  }
+
+  /** The simulation's answer to a `stationSite` question. */
+  siteAnswer(key: string, site: number[]) {
+    const [vehicle, , net] = key.split(":");
+    this.site = { key, data: site, vehicle: Number(vehicle), net: Number(net) };
+    this.showPreview();
   }
 
   /** The city's lots (see `Sim.lots`) and, with a new network, how it builds on them (`Sim.public_forms`). */
@@ -816,10 +845,12 @@ export class Editor {
     return best;
   }
 
-  /** The station nearest `p` within `radius` m (of kind `vehicle` if given), or -1. */
+  /** The station whose ground holds `p`, else the nearest within `radius` m of its stop (of kind `vehicle` if given), or -1. */
   private stationNear(p: Point, vehicle?: string, radius = STATION_PICK_M): number {
     let best = -1;
     let bestD = radius;
+    const on = this.stations.findIndex((st) => (!vehicle || st.vehicle === vehicle) && inQuad(st.outline ?? [], p));
+    if (on >= 0) return on;
     this.stations.forEach((st, i) => {
       if (vehicle && st.vehicle !== vehicle) return;
       const d = dist(this.node(st.node), p);
@@ -901,12 +932,17 @@ export class Editor {
             this.flash(`Line from this ${STATION_NAMES[this.vehicle]}: click its stops in order, then Finish line (Enter).`, false);
             break;
           }
-          const n = this.nearestNode(p, STOP_PICK_M);
-          if (n < 0) {
-            this.flash(`A ${STATION_NAMES[this.vehicle]} goes on a street corner: click nearer to one.`, true);
+          const site = this.siteFor(p);
+          if (site && !site.length) {
+            this.flash(`A ${STATION_NAMES[this.vehicle]} goes beside a street: click nearer to one.`, true);
             return;
           }
-          this.edit({ type: "placeStation", vehicle: this.vehicle, node: n }, [], STATION_FAIL[this.vehicle]);
+          if (site && !site[4]) {
+            this.flash(STATION_FAIL[this.vehicle], true);
+            return;
+          }
+          // The simulation fits it beside the street where it has room.
+          this.edit({ type: "placeStationAt", vehicle: this.vehicle, x: p[0], y: p[1] }, [], STATION_FAIL[this.vehicle]);
           this.flash(`Building a ${STATION_NAMES[this.vehicle]}… then click it to start a line.`, false);
           break;
         }
@@ -1104,7 +1140,7 @@ export class Editor {
     if (this.tool === "park" || this.tool === "public") {
       const lot = lotAt(this.lots, p);
       if (!lot) {
-        // Off the lots a park spreads over open ground beside a park;
+        // Off the lots a park can go on any open ground;
         // nothing else can go there, and a red mark says so.
         this.view.setGhost("");
         if (this.tool === "public") layers.push({ rings: [p], ring: 11 * px, color: BAD_COLOR, opacity: 0.9 });
@@ -1135,14 +1171,19 @@ export class Editor {
     const kind = VEHICLE_NAMES[this.vehicle] as TransitKind;
     const hover = this.nearestNode(p, STOP_PICK_M);
     if (!this.stops.length) {
-      if (this.stationNear(p, kind) >= 0 || hover < 0) {
-        // A click starts a line from the station there; or there is no corner.
+      const site = this.stationNear(p, kind) >= 0 ? undefined : this.siteFor(p);
+      if (!site?.length) {
+        // A click starts a line from the station there; or there is no street near.
         this.view.setGhost("");
+        if (site) layers.push({ rings: [p], ring: 11 * px, color: BAD_COLOR, opacity: 0.9 });
         return;
       }
-      const ok = !this.stations.some((st) => st.node === hover && st.vehicle === kind) && stationFits(this.vehicle, this.streetsAt(hover).map(([, , k]) => k));
-      this.view.setGhost(`station:${kind}:${hover}`, ok, () => this.view.stationModel(kind, hover, false));
-      layers.push({ dots: [this.node(hover)], dot: 3 * px, color: ok ? JOIN_COLOR : BAD_COLOR, opacity: 0.95 });
+      // Where the simulation fits it: beside the street, facing along it.
+      const [x, y, dx, dy, fits] = site;
+      const outline = site.slice(5);
+      const corners: Point[] = [0, 2, 4, 6].map((i) => [outline[i], outline[i + 1]]);
+      this.view.setGhost(`station:${kind}:${site.join(",")}`, fits === 1, () => this.view.siteModel(kind, [x, y], [dx, dy], outline));
+      layers.push({ line: [...corners, corners[0]], width: Math.max(1.5, 3 * px), color: fits ? JOIN_COLOR : BAD_COLOR, opacity: 0.95 });
       return;
     }
     const last = this.stops[this.stops.length - 1];
