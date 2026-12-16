@@ -1,6 +1,7 @@
 // Buildings drawn so their use is plain to see. Each building takes a
 // form from its main use and how many homes it holds (house, row of
-// houses, flats, shop, office, workshop, civic), then one of that form's
+// houses, flats, shop, office, workshop, civic; the city's schools,
+// libraries and clinics have forms of their own), then one of that form's
 // styles after real architecture (see STYLES and styles.ts), picked from
 // its lot. A home or office over shops gets a shop front on its ground
 // floor.
@@ -19,20 +20,24 @@ import {
 } from "./kit";
 import * as S from "./styles";
 import * as Lanes from "./lanes";
+import * as Publics from "./publics";
 
 /**
  * Floats per building record: lot front edge x0, y0, x1, y1 (metres), lot
  * depth, footprint m², floors, floor m² per use (5), the day it went up,
- * how well off its neighbourhood is (0..1) and 1 if it stands on a lane
- * no van can reach (an alley).
+ * how well off its neighbourhood is (0..1), 1 if it stands on a lane
+ * no van can reach (an alley), and which of the city's buildings it is
+ * (0 none, 2 school, 3 library, 4 clinic, as `Sim.public_at` numbers them).
  */
-export const STRIDE = 15;
+export const STRIDE = 16;
 /** Index of the day a building went up, within its record. */
 export const BUILT_DAY = 12;
 /** Index of the neighbourhood's wealth, 0..1, within a record. */
 export const WEALTH = 13;
 /** Index of the lane flag within a record. */
 export const LANE = 14;
+/** Index of the public kind within a record. */
+export const PUBLIC = 15;
 const HOUSING = 0;
 const RETAIL = 1;
 const OFFICE = 2;
@@ -63,7 +68,7 @@ export const PALETTES: Record<string, THREE.Color[]> = {
 };
 
 /** The shape a building takes, from its main use and how many homes it holds. */
-export type Form = "house" | "row" | "flats" | "shop" | "office" | "workshop" | "civic";
+export type Form = "house" | "row" | "flats" | "shop" | "office" | "workshop" | "civic" | "school" | "library" | "clinic";
 
 /** A way of drawing one form, after a real architectural style. */
 export interface Style {
@@ -120,7 +125,14 @@ export const STYLES: Style[] = [
   { id: "temple-front", name: "Classical temple front", form: "civic", fits: (_n, w) => w >= 16, build: S.templeFront },
   { id: "domed-hall", name: "Domed hall", form: "civic", fits: (_n, w) => w >= 16, build: S.domedHall },
   { id: "contemporary-civic", name: "Contemporary civic", form: "civic", fits: (_n, w) => w >= 16, build: S.contemporaryCivic },
+  // The city's own buildings, one model each, so each reads at a glance.
+  { id: "school", name: "School", form: "school", build: Publics.school },
+  { id: "library", name: "Library", form: "library", build: Publics.library },
+  { id: "clinic", name: "Clinic", form: "clinic", build: Publics.clinic },
 ];
+
+/** The form of each of the city's own buildings, by public kind. */
+const PUBLIC_FORMS: Record<number, Form> = { [Publics.SCHOOL]: "school", [Publics.LIBRARY]: "library", [Publics.CLINIC]: "clinic" };
 
 /** The style for a building of `form`: `forced` if it names one of that form, else one picked from the lot. */
 function styleFor(form: Form, L: Lot, forced?: string): Style {
@@ -178,7 +190,7 @@ export function buildBuildings(
     if (base - foot > 0.3) f.walls(parts.plain, 0, 0, width, depth, foot - base - 0.5, 0, PLINTH);
     const wealth = records[r + WEALTH];
     const lane = records[r + LANE] === 1;
-    building(parts, f, width, depth, floors, uses, hash01(x0, y0), lotDepth, footprint, wealth, lane, style);
+    building(parts, f, width, depth, floors, uses, hash01(x0, y0), lotDepth, footprint, wealth, lane, style, PUBLIC_FORMS[records[r + PUBLIC]]);
   }
   const group = new THREE.Group();
   for (const facade of Object.keys(parts) as Facade[]) {
@@ -193,7 +205,7 @@ export function buildBuildings(
   return group;
 }
 
-function building(parts: Parts, f: Frame, w: number, d: number, floors: number, uses: number[], t: number, lotDepth: number, footprint: number, wealth: number, lane: boolean, style?: string) {
+function building(parts: Parts, f: Frame, w: number, d: number, floors: number, uses: number[], t: number, lotDepth: number, footprint: number, wealth: number, lane: boolean, style?: string, own?: Form) {
   const total = uses.reduce((a, b) => a + b, 0) || 1;
   const main = uses.indexOf(Math.max(...uses));
   // Shops on the ground floor of a taller home or office building: at
@@ -205,6 +217,10 @@ function building(parts: Parts, f: Frame, w: number, d: number, floors: number, 
   const row = Math.max(1, Math.min(Math.floor(w / 4.5), Math.round(homes)));
   const L: Lot = { parts, f, w, d, lotDepth, footprint, floors, t, shopsBelow, homes, row, wealth, lane };
   let form: Form;
+  if (own) {
+    styleFor(own, L, style).build(L);
+    return;
+  }
   switch (main) {
     case HOUSING:
       if (!shopsBelow && floors <= 2 && homes <= 2.5 && w >= 10) form = "house";

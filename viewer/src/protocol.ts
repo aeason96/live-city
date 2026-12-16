@@ -35,6 +35,8 @@ export type ToWorker =
   | { type: "inspectLot"; x: number; y: number }
   /** Makes the lot under (x, y) a park (`on`), or gives a park back to developers. */
   | { type: "park"; x: number; y: number; on: boolean }
+  /** A dragged park stroke, [x0, y0, x1, y1, ...]: each point laid out (or cleared) in order, answered once. */
+  | { type: "parkStroke"; points: number[]; on: boolean }
   /**
    * Puts the city's `kind` (2 school, 3 library, 4 clinic) on the lot
    * under (x, y); if that lot already holds one, gives it back to
@@ -115,7 +117,8 @@ export interface Budget {
 export type PerUse = { housing: number; retail: number; office: number; workshop: number; civic: number };
 
 /** A building on a lot, as the lot inspector reports it. */
-export type LotBuilding = { floors: number; footprint_m2: number; floor_m2: PerUse; parking: number };
+/** `home_m2` is the size of each home in a building of large homes, else 0. */
+export type LotBuilding = { floors: number; footprint_m2: number; floor_m2: PerUse; parking: number; home_m2: number };
 
 /** A project a developer could build: whole-project value and cost. */
 export type LotProposal = LotBuilding & { detached: boolean; value: number; cost: number; margin: number };
@@ -180,7 +183,7 @@ export type FromWorker =
       day: number;
       households: number;
       people: number;
-      /** 15 floats per building, see crates/wasm. */
+      /** 16 floats per building, see crates/wasm. */
       buildings: Float32Array;
       /** 8 floats per park: its lot's corners, see `Sim.parks`. */
       parks: Float32Array;

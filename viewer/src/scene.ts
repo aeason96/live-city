@@ -2,7 +2,7 @@
 // it is given; contains no simulation rules.
 import * as THREE from "three";
 import { MapControls } from "three/examples/jsm/controls/MapControls.js";
-import { BUILT_DAY, LANE, STRIDE as BUILDING_STRIDE, Site, WEALTH, buildBuildings } from "./buildings";
+import { BUILT_DAY, LANE, PUBLIC, STRIDE as BUILDING_STRIDE, Site, WEALTH, buildBuildings } from "./buildings";
 import { hash01, liftGeometry } from "./mesh";
 import { buildParks } from "./parks";
 import type { Line, Station } from "./protocol";
@@ -631,9 +631,10 @@ export class CityScene {
    * What the city puts up on a lot: a park (`floors` 0) on its corners
    * (front start, front end, back end, back start), else a public
    * building of `floors` storeys covering `footprint` m², as in
-   * `Sim.buildings`. `lane` for a lot no van can reach.
+   * `Sim.buildings`. `lane` for a lot no van can reach; `kind` (2 school,
+   * 3 library, 4 clinic) picks the model the city builds for it.
    */
-  lotModel(corners: [number, number][], footprint: number, floors: number, lane = false): THREE.Object3D {
+  lotModel(corners: [number, number][], footprint: number, floors: number, lane = false, kind = 0): THREE.Object3D {
     const toS = (x: number, y: number) => toScene(x, y, this.centre);
     const ground = (x: number, y: number) => this.groundHeight(x, y);
     if (floors <= 0) return buildParks(new Float32Array([...corners.flat(), 0]), toS, ground);
@@ -645,6 +646,8 @@ export class CityScene {
     record[BUILT_DAY] = -1;
     record[WEALTH] = 0.5;
     record[LANE] = lane ? 1 : 0;
+    // The model the city builds for this kind (school, library, clinic).
+    record[PUBLIC] = kind;
     return buildBuildings(record, toS, ground);
   }
 
