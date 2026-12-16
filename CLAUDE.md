@@ -41,6 +41,7 @@ cargo run --release -p lc-runner -- bench-day 43000 60   # ~100k people, fail if
 viewer/scripts/build-wasm.sh nodejs && node viewer/test/smoke.mjs   # wasm build under Node
 node viewer/test/daylight.mjs   # day/night lighting (sun path, city lights)
 node viewer/test/placement.mjs  # placement previews (lot under the cursor, station ground)
+node viewer/test/parks.mjs      # a park's pond and clearing stay inside the park
 node viewer/scripts/open-report.mjs report.json out/   # open a bug report (see below)
 ```
 

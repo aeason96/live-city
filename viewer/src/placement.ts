@@ -8,8 +8,8 @@
 
 type Point = [number, number];
 
-/** Floats per lot record in `Sim.lots`: x0, y0, x1, y1, depth, area, lane, public. */
-export const LOT_STRIDE = 8;
+/** Floats per lot record in `Sim.lots`: x0, y0, x1, y1, depth, area, lane, public, built. */
+export const LOT_STRIDE = 9;
 
 /** One laid-out lot, as `Sim.lots` reports it. */
 export interface LotInfo {
@@ -22,6 +22,8 @@ export interface LotInfo {
   lane: boolean;
   /** What the city keeps there: 0 nothing, 1 park, 2 school, 3 library, 4 clinic. */
   public: number;
+  /** Something stands there (a park too): an empty lot is false. */
+  built: boolean;
 }
 
 /** Corners of lot record `i`: the lot reaches back on the left of its front. */
@@ -41,6 +43,7 @@ export function lotInfo(lots: ArrayLike<number>, i: number): LotInfo {
     area: lots[r + 5],
     lane: lots[r + 6] === 1,
     public: lots[r + 7],
+    built: lots[r + 8] === 1,
   };
 }
 

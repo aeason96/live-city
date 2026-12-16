@@ -117,9 +117,13 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   streets and alleys people actually walk fill with shops, bars and
   eateries.
 - **Parks.** The player turns lots into parks with the Park tool (click a
-  lot, or drag across several; click a park to give it back). A park is
-  land the city keeps (`lc_land::Public::Park`): developers never buy or
-  replace it, and whatever stood there comes down. Homes within a short
+  lot, or drag across several; the Clear park tool gives one back). A
+  park is land the city keeps (`lc_land::Public::Park`): developers never
+  buy or replace it. Painting (a drag) only takes empty lots and open
+  ground (`City::paint_park`) and never knocks anything down; replacing a
+  building with a park, or a public building, is asked for lot by lot, a
+  second click in the viewer (scenario
+  `park_strokes_never_take_buildings_down`). Homes within a short
   walk earn more rent (`develop::PARK_RENT` per m² for a park scoring 1 in
   `Location::walk_parks`: a half-hectare park by the door, counting 37%
   at 6 generalised minutes' walk and nothing past 20), parks draw leisure
@@ -127,7 +131,8 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   (`Costs::park_m2_year`). Scenario `parks_lift_nearby_rents`. Park lots
   that touch are drawn as one park: one lawn, paths linking every lot
   and entering at the ends of each run, a clearing (a pond in a park of
-  2,500 m² or more). Dragging on from a park spreads it over open ground
+  2,500 m² or more) placed where it fits wholly inside the park, shore
+  path and benches included (`viewer/src/parkHeart.ts`). Dragging on from a park spreads it over open ground
   off the lots (`lc_land::ParkCell`, 5 m squares, a 3-square brush): across
   gaps between lots, back from any street, or on its own in a block's
   empty middle, as long as each square keeps clear of lots, streets and
@@ -139,7 +144,8 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   `parks_survive_a_street_drawn_through_them`). Later: freely drawn
   wooded parks of any shape with the same effects.
 - **Public buildings.** Schools, libraries and clinics go on a lot with
-  their own tools (click again to take one down). They are civic floor
+  their own tools (click again to take one down; on a built lot, the
+  first click asks for a second before anything comes down). They are civic floor
   space the city keeps (`Public::School`, `Library`, `Clinic`): pupils go
   to the school nearest their home, libraries and clinics take errands
   (libraries visitors too), their staff are jobs newcomers fill, homes
