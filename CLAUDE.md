@@ -38,6 +38,7 @@ cargo run --release -p lc-runner -- export-layout town.livecity town.json       
 cargo run --release -p lc-runner -- bench-routing   # routing benchmark, 100k-node grid
 cargo run --release -p lc-runner -- bench-day 43000 60   # ~100k people, fail if a day > 60 s
 viewer/scripts/build-wasm.sh nodejs && node viewer/test/smoke.mjs   # wasm build under Node
+node viewer/test/daylight.mjs   # day/night lighting (sun path, city lights)
 ```
 
 All of these must pass before you open a PR. CI runs the same.

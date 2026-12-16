@@ -160,6 +160,7 @@ function handle(m: FromWorker) {
       view.colorStreets(undefined);
       view.setMovers(new Float32Array(), new Float32Array());
       view.setTimeOfDay(86400);
+      showClock();
       setStat("congestion", "–");
     }
     view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
@@ -230,6 +231,7 @@ function applyState(m: State) {
   }
   if (openedNote) status.textContent = openedNote;
   openedNote = "";
+  showClock();
   setBusy(false);
   if (headStart) {
     continueHeadStart(m.day, m.households);
@@ -447,7 +449,12 @@ function showClock() {
   slider.value = String(Math.floor(clock));
   fill(slider);
   if (haveDay) view.setTimeOfDay(clock);
+  // Day and night follow the clock while a day runs; with no day to show
+  // (drawing a new town, growth only) the town stands in daylight.
+  view.setSkyTime(haveDay || waitingDay ? clock : NO_DAY_LIGHT);
 }
+/** The light shown when no day is running: late morning. */
+const NO_DAY_LIGHT = 10.5 * 3600;
 
 /**
  * At a fast clock, real speeds would flash people and cars across town in
