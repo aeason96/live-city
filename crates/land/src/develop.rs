@@ -9,7 +9,7 @@
 //! (demand versus supply of that use citywide). Mixed use is not a rule but
 //! an outcome: on a busy walkable street, ground-floor shops out-earn flats.
 
-use crate::parcels::{Building, Land, Use};
+use crate::parcels::{Building, Land, Use, LARGE_HOME_M2};
 use lc_network::rng::Rng;
 
 /// The limits policies place on what developers may build.
@@ -103,6 +103,18 @@ pub struct Market {
     /// of land keeps getting dearer until rebuilding taller pays.
     #[serde(default = "default_rent_level")]
     pub rent_level: [f32; 5],
+    /// Rent per m² of a large home (see [`LARGE_HOME_M2`]) as a multiple
+    /// of the ordinary housing rent on the same lot, worked out by
+    /// [`develop`] from [`Market::large_home_demand`] and the large homes
+    /// standing (see [`Stock::large_home_rent`]). 0 where nobody wants
+    /// one, so none are built.
+    #[serde(default)]
+    pub large_home_rent: f32,
+    /// Large homes wanted: households who can pay for space (see
+    /// `lc_sim::RICH_INCOME`). Ordinary housing demand in
+    /// [`Market::demand_m2`] leaves out those who have one.
+    #[serde(default)]
+    pub large_home_demand: f32,
 }
 
 fn default_rent_level() -> [f32; 5] {
@@ -177,6 +189,8 @@ impl Default for Market {
             walkup_floors: default_walkup_floors(),
             high_rise_cost_share: default_high_rise_cost_share(),
             rent_level: default_rent_level(),
+            large_home_rent: 0.0,
+            large_home_demand: 0.0,
         }
     }
 }
@@ -308,6 +322,9 @@ pub struct Template {
     /// A detached house: one or two homes standing in a yard (see
     /// [`DETACHED_COVERAGE`]), built cheaply in timber frame.
     pub detached: bool,
+    /// A large house: one home of up to [`LARGE_HOME_M2`] in its grounds,
+    /// let at the large-home rent (see [`Market::large_home_rent`]).
+    pub large: bool,
 }
 
 /// Share of its lot a detached house covers: the rest is front yard,
@@ -322,8 +339,20 @@ pub const DETACHED_MAX_M2: f32 = 180.0;
 /// a house can still pay; where rents are high, flats earn far more from
 /// the same lot. So houses fill the cheaper land at the edge of town.
 pub const DETACHED_COST_FACTOR: f32 = 0.9;
+/// Building cost of a large house relative to flats per m²: the same
+/// light frame as a house, with costlier finishes, more bathrooms and
+/// landscaped grounds.
+pub const LARGE_HOME_COST_FACTOR: f32 = 1.2;
+/// Rent per m² of a large home over an ordinary one on the same lot:
+/// what households who can pay for space pay for a whole house in its
+/// own grounds.
+pub const LARGE_HOME_PREMIUM: f32 = 1.2;
+/// What a m² of a large home's garden earns, as a share of a m² of its
+/// floor: households who can pay for space pay for land around the house
+/// too, so large houses go where land is plentiful and cheap.
+pub const YARD_RENT_SHARE: f32 = 0.05;
 
-pub const TEMPLATES: [Template; 8] = [
+pub const TEMPLATES: [Template; 9] = [
     // Flats.
     Template {
         ground: Use::Housing,
@@ -331,6 +360,7 @@ pub const TEMPLATES: [Template; 8] = [
         min_floors: 1,
         max_floors: 30,
         detached: false,
+        large: false,
     },
     // Shop with flats above: the classic main street building.
     Template {
@@ -339,6 +369,7 @@ pub const TEMPLATES: [Template; 8] = [
         min_floors: 2,
         max_floors: 30,
         detached: false,
+        large: false,
     },
     // A single-storey shop.
     Template {
@@ -347,6 +378,7 @@ pub const TEMPLATES: [Template; 8] = [
         min_floors: 1,
         max_floors: 1,
         detached: false,
+        large: false,
     },
     // Offices over shops.
     Template {
@@ -355,6 +387,7 @@ pub const TEMPLATES: [Template; 8] = [
         min_floors: 2,
         max_floors: 30,
         detached: false,
+        large: false,
     },
     // Office building.
     Template {
@@ -363,6 +396,7 @@ pub const TEMPLATES: [Template; 8] = [
         min_floors: 1,
         max_floors: 30,
         detached: false,
+        large: false,
     },
     // Workshop or light industry.
     Template {
@@ -371,6 +405,7 @@ pub const TEMPLATES: [Template; 8] = [
         min_floors: 1,
         max_floors: 2,
         detached: false,
+        large: false,
     },
     // Live-work: workshop below, homes above.
     Template {
@@ -379,6 +414,7 @@ pub const TEMPLATES: [Template; 8] = [
         min_floors: 2,
         max_floors: 4,
         detached: false,
+        large: false,
     },
     // A detached house in its yard.
     Template {
@@ -387,6 +423,16 @@ pub const TEMPLATES: [Template; 8] = [
         min_floors: 1,
         max_floors: 2,
         detached: true,
+        large: false,
+    },
+    // A large house in its grounds.
+    Template {
+        ground: Use::Housing,
+        upper: Use::Housing,
+        min_floors: 1,
+        max_floors: 2,
+        detached: true,
+        large: true,
     },
 ];
 
@@ -426,6 +472,64 @@ pub fn scarcity(market: &Market, supply_m2: &[f32; 5]) -> [f32; 5] {
     out
 }
 
+/// What stands in a town, as developers count it: floor area per use,
+/// with large homes counted apart from ordinary housing, since they are
+/// let to different households.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stock {
+    pub m2: [f32; 5],
+    pub large_homes: f32,
+}
+
+impl Stock {
+    pub fn of(land: &Land) -> Stock {
+        let mut stock = Stock::default();
+        for b in &land.buildings {
+            stock.add(b, 1.0);
+        }
+        stock
+    }
+
+    /// Adds (`sign` 1) or removes (`sign` -1) a building.
+    pub fn add(&mut self, b: &Building, sign: f32) {
+        let housing = Use::Housing.index();
+        for (u, a) in b.floor_m2.iter().enumerate() {
+            if !(u == housing && b.has_large_homes()) {
+                self.m2[u] += sign * a;
+            }
+        }
+        if b.has_large_homes() {
+            self.large_homes += sign * b.units(Use::Housing);
+        }
+    }
+
+    /// Large-home rent as a multiple of ordinary housing rent (see
+    /// [`Market::large_home_rent`]): [`LARGE_HOME_PREMIUM`] while rich
+    /// households want more large homes than stand, less once they are
+    /// oversupplied (by the same response to demand over supply as every
+    /// use). Rich households who find large homes too dear settle for
+    /// flats, so a shortage does not push the premium higher.
+    pub fn large_home_rent(&self, market: &Market) -> f32 {
+        if market.large_home_demand <= 0.0 {
+            return 0.0;
+        }
+        let ratio = market.large_home_demand / self.large_homes.max(1e-3);
+        let filled = ratio.powf(market.scarcity_elasticity) * ratio.min(1.0);
+        LARGE_HOME_PREMIUM * filled.min(1.0)
+    }
+
+    /// The market as a developer sees it now: scarcity per use, and the
+    /// large-home rent set from this stock.
+    pub fn pricing(&self, market: &Market) -> ([f32; 5], Market) {
+        let scarce = scarcity(market, &self.m2);
+        let priced = Market {
+            large_home_rent: self.large_home_rent(market),
+            ..market.clone()
+        };
+        (scarce, priced)
+    }
+}
+
 /// Prices one template at one height on a parcel. `None` if the rules
 /// make it impossible.
 pub fn price(
@@ -447,7 +551,9 @@ pub fn price(
         rules.max_lot_coverage
     };
     let mut max_fp = parcel_area * coverage;
-    if t.detached {
+    if t.large {
+        max_fp = max_fp.min(LARGE_HOME_M2 / floors as f32);
+    } else if t.detached {
         max_fp = max_fp.min(DETACHED_MAX_M2 / floors as f32);
     }
     let far_fp = parcel_area * rules.max_far / floors as f32;
@@ -461,7 +567,11 @@ pub fn price(
             let mut floor = [0.0f32; 5];
             floor[t.ground.index()] += ground;
             floor[t.upper.index()] += upper;
-            let homes = floor[Use::Housing.index()] / Use::Housing.m2_per_unit();
+            let homes = if t.large {
+                1.0
+            } else {
+                floor[Use::Housing.index()] / Use::Housing.m2_per_unit()
+            };
             let commercial = floor[Use::Retail.index()]
                 + floor[Use::Office.index()]
                 + floor[Use::Workshop.index()];
@@ -474,7 +584,7 @@ pub fn price(
             let free_land = parcel_area - spaces * 25.0;
             fp = fp.min(free_land.max(0.0)).min(max_fp).min(far_fp);
         }
-        if fp < 40.0 {
+        if fp < 40.0 || (t.large && fp * floors as f32 <= DETACHED_MAX_M2) {
             continue;
         }
         let mut floor = [0.0f32; 5];
@@ -483,11 +593,23 @@ pub fn price(
         // Sheds are far cheaper to build than flats or offices.
         let cost_factor = [1.0f32, 1.0, 1.1, 0.55, 1.0];
         let weighted: f32 = floor.iter().zip(cost_factor).map(|(a, f)| a * f).sum();
-        let income: f32 = floor.iter().zip(rent).map(|(a, r)| a * r).sum::<f32>() * 0.7;
+        let mut rent = *rent;
+        let mut yard = 0.0;
+        if t.large {
+            rent[Use::Housing.index()] *= market.large_home_rent;
+            // Households who pay for space pay for the garden too.
+            yard = (parcel_area - fp - spaces * 25.0).max(0.0)
+                * YARD_RENT_SHARE
+                * rent[Use::Housing.index()];
+        }
+        let income: f32 =
+            (floor.iter().zip(rent).map(|(a, r)| a * r).sum::<f32>() + yard) * 0.7;
         // A building tax is a yearly charge proportional to value, so it
         // works like a higher capitalisation rate.
         let value = income / (market.cap_rate + market.building_tax_rate);
-        let cost_m2 = if t.detached {
+        let cost_m2 = if t.large {
+            market.build_cost_m2 * LARGE_HOME_COST_FACTOR
+        } else if t.detached {
             market.build_cost_m2 * DETACHED_COST_FACTOR
         } else {
             market.cost_m2(floors)
@@ -506,6 +628,7 @@ pub fn price(
                 floor_m2: floor,
                 parking: spaces as u32,
                 built_day: 0,
+                home_m2: if t.large { fp * floors as f32 } else { 0.0 },
             },
             value,
             cost,
@@ -556,6 +679,10 @@ fn replacing_pays(
     market: &Market,
     need: f32,
 ) -> bool {
+    let mut rent = *rent;
+    if old.has_large_homes() {
+        rent[Use::Housing.index()] *= market.large_home_rent;
+    }
     let old_income: f32 = old
         .floor_m2
         .iter()
@@ -749,13 +876,8 @@ pub fn appraise(
     market: &Market,
     p: usize,
 ) -> Appraisal {
-    let mut supply = [0.0f32; 5];
-    for b in &land.buildings {
-        for (s, a) in supply.iter_mut().zip(b.floor_m2) {
-            *s += a;
-        }
-    }
-    let scarce = scarcity(market, &supply);
+    let (scarce, priced) = Stock::of(land).pricing(market);
+    let market = &priced;
     let rent = site_rent(loc, land, p, &scarce, market);
     let area = land.parcels[p].area_m2;
     let site_rules = rules_at(rules, loc, land.parcels[p].node as usize);
@@ -824,6 +946,7 @@ fn price_free_site(land: &Land, p: usize, market: &Market) -> f32 {
             floor_m2: [0.0; 5],
             parking: 0,
             built_day: 0,
+            home_m2: 0.0,
         },
         value: 0.0,
         cost: 1.0,
@@ -842,12 +965,7 @@ pub fn develop(
     seed: u64,
 ) -> RoundReport {
     let mut rng = Rng::new(seed);
-    let mut supply = [0.0f32; 5];
-    for b in &land.buildings {
-        for (s, a) in supply.iter_mut().zip(b.floor_m2) {
-            *s += a;
-        }
-    }
+    let mut stock = Stock::of(land);
     let mut order: Vec<usize> = (0..land.parcels.len()).collect();
     for i in (1..order.len()).rev() {
         let j = rng.below(i as u64 + 1) as usize;
@@ -880,10 +998,11 @@ pub fn develop(
     // so growth fills the most accessible streets lot by lot instead of
     // scattering. Ranked by what the best project leaves for the land, per
     // m² of it, at today's rents; ties keep the random order.
-    let scarce = scarcity(market, &supply);
+    let (scarce, priced) = stock.pricing(market);
     let mut ranked: Vec<(f32, usize)> = order
         .iter()
         .map(|&p| {
+            let market = &priced;
             let rent = site_rent(loc, land, p, &scarce, market);
             let area = land.parcels[p].area_m2;
             let rules = &rules_at(rules, loc, land.parcels[p].node as usize);
@@ -906,7 +1025,8 @@ pub fn develop(
     let mut report = RoundReport::default();
     for &(_, p) in &ranked {
         report.considered += 1;
-        let scarce = scarcity(market, &supply);
+        let (scarce, priced) = stock.pricing(market);
+        let market = &priced;
         // Location is measured at the node the parcel's front door opens onto.
         let rent = site_rent(loc, land, p, &scarce, market);
         let area = land.parcels[p].area_m2;
@@ -941,14 +1061,12 @@ pub fn develop(
             if !replacing_pays(&prop, &old, &rent, market, required_margin_at(market, p)) {
                 continue;
             }
-            for (s, a) in supply.iter_mut().zip(old.floor_m2) {
-                *s -= a;
-            }
+            stock.add(&old, -1.0);
         }
         prop.building.parcel = p as u32;
         prop.building.built_day = day;
-        for (u, (s, a)) in supply.iter_mut().zip(prop.building.floor_m2).enumerate() {
-            *s += a;
+        stock.add(&prop.building, 1.0);
+        for (u, a) in prop.building.floor_m2.iter().enumerate() {
             report.added_m2[u] += a;
         }
         land.build(prop.building);
@@ -1115,6 +1233,7 @@ mod tests {
                         floor_m2: demand.map(|d| d * supplied),
                         parking: 0,
                         built_day: 0,
+                        home_m2: 0.0,
                     });
                     let loc = flat_location(2, access);
                     let a = appraise(&land, &loc, &rules, &market, 0);

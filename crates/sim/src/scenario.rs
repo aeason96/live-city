@@ -266,6 +266,14 @@ fn people_move_into_finished_buildings() -> Scenario {
     }
 }
 
+/// A detached house in its yard, of one or two ordinary homes or one
+/// large one.
+fn is_house(b: &lc_land::Building) -> bool {
+    b.floors <= 2
+        && b.floor_m2[lc_land::Use::Housing.index()] == b.total_floor_m2()
+        && (b.has_large_homes() || b.total_floor_m2() <= lc_land::develop::DETACHED_MAX_M2 + 1.0)
+}
+
 fn houses_fill_the_edge() -> Scenario {
     Scenario {
         name: "detached_houses_fill_the_edge",
@@ -275,6 +283,7 @@ fn houses_fill_the_edge() -> Scenario {
         build: |seed| City::blank(seed, 0),
         measure: |city| {
             let mut c = sandbox_town(city.seed);
+            if let Ok(f) = std::env::var("LC_FAR") { c.policies.max_far = f.parse().unwrap(); }
             for _ in 0..80 {
                 c.grow_day(0.1);
             }
@@ -286,13 +295,15 @@ fn houses_fill_the_edge() -> Scenario {
                 .iter()
                 .map(|b| {
                     let p = c.land.parcels[b.parcel as usize].front[0];
-                    let house = b.floors <= 2
-                        && b.floor_m2[lc_land::Use::Housing.index()] == b.total_floor_m2()
-                        && b.total_floor_m2() <= lc_land::develop::DETACHED_MAX_M2 + 1.0;
+                    let house = is_house(b);
                     ((p[0] - centre).hypot(p[1] - centre), house, b.floors as f64)
                 })
                 .collect();
             by_distance.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if std::env::var("LC_MIX").is_ok() {
+                let large = c.land.buildings.iter().filter(|b| b.has_large_homes()).count();
+                eprintln!("large {large} of {} buildings; rich {} of {} households; large rent {}", c.land.buildings.len(), c.rich_households(), c.population.household_count(), c.market.large_home_rent);
+            }
             let fifth = by_distance.len() / 5;
             let summary = |part: &[(f32, bool, f64)]| {
                 let n = part.len().max(1) as f64;
@@ -414,15 +425,10 @@ fn short_land_rebuilds() -> Scenario {
         measure: |_| {
             let mut c = land_short_town(6);
             let houses = |c: &City| {
-                let housing = lc_land::Use::Housing.index();
                 c.land
                     .buildings
                     .iter()
-                    .filter(|b| {
-                        b.floors <= 2
-                            && b.floor_m2[housing] == b.total_floor_m2()
-                            && b.total_floor_m2() <= lc_land::develop::DETACHED_MAX_M2 + 1.0
-                    })
+                    .filter(|b| is_house(b))
                     .count() as f64
             };
             let mut m = Metrics::default();
@@ -652,7 +658,8 @@ fn settle_across(city: &mut City, households: u32) {
         .collect();
     let schools: Vec<(u32, f32)> = all.iter().copied().step_by(97).collect();
     let spec = PopulationSpec {
-        households,
+        min_income: 0.0,
+        max_income: 0.0,        households,
         homes: all.clone(),
         jobs: all.clone(),
         schools,
@@ -1976,10 +1983,7 @@ fn built_form(city: &City) -> (f64, f64, f64) {
         .buildings
         .iter()
         .filter(|b| {
-            let house = b.floors <= 2
-                && b.floor_m2[housing] == b.total_floor_m2()
-                && b.total_floor_m2() <= lc_land::develop::DETACHED_MAX_M2 + 1.0;
-            b.floor_m2[housing] > 0.0 && !house
+            b.floor_m2[housing] > 0.0 && !is_house(b)
         })
         .collect();
     let homes: f64 = flats
@@ -2384,7 +2388,8 @@ pub fn big_city(seed: u64, households: u32) -> City {
     };
     let all: Vec<u32> = (0..N * N).collect();
     let spec = PopulationSpec {
-        households,
+        min_income: 0.0,
+        max_income: 0.0,        households,
         homes: all.iter().map(|&n| (n, 0.3 + centrality(n))).collect(),
         jobs: all.iter().map(|&n| (n, centrality(n))).collect(),
         schools: all
@@ -2452,7 +2457,8 @@ fn grid_town(seed: u64, households: u32) -> City {
     };
     let all: Vec<u32> = (0..GRID * GRID).collect();
     let spec = PopulationSpec {
-        households,
+        min_income: 0.0,
+        max_income: 0.0,        households,
         homes: all.iter().map(|&n| (n, 0.5 + centrality(n))).collect(),
         jobs: all.iter().map(|&n| (n, centrality(n))).collect(),
         schools: vec![
@@ -2568,7 +2574,8 @@ fn river_town(seed: u64, households: u32) -> City {
     let mut city = grid_town(seed, 0);
     let all: Vec<u32> = (0..GRID * GRID).collect();
     let spec = PopulationSpec {
-        households,
+        min_income: 0.0,
+        max_income: 0.0,        households,
         homes: all
             .iter()
             .map(|&n| (n, if n / GRID < 20 { 1.0 } else { 0.15 }))
@@ -2734,7 +2741,8 @@ fn daily_plans() -> Scenario {
             let mut city = City::new(seed, network);
             // Homes everywhere, jobs concentrated in a central district.
             let spec = PopulationSpec {
-                households: 5_000,
+                min_income: 0.0,
+                max_income: 0.0,                households: 5_000,
                 homes: (0..900).map(|n| (n, 1.0)).collect(),
                 jobs: (0..900)
                     .map(|n| {

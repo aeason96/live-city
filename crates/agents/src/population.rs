@@ -102,6 +102,28 @@ impl Population {
     }
 
     /// Appends everyone in `other` (e.g. newly arrived households).
+    /// Moves households to new homes: each `(household, node)` pair. The
+    /// home stops of their members' plans move with them.
+    pub fn move_households(&mut self, moves: &[(HouseholdId, NodeId)]) {
+        if moves.is_empty() {
+            return;
+        }
+        let mut to = vec![None; self.hh_home.len()];
+        for &(h, node) in moves {
+            self.hh_home[h as usize] = node;
+            to[h as usize] = Some(node);
+        }
+        for (p, &h) in self.p_household.iter().enumerate() {
+            if let Some(node) = to[h as usize] {
+                for a in &mut self.p_plan[p].activities {
+                    if a.kind == crate::plan::ActivityKind::Home {
+                        a.location = Some(node);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn extend(&mut self, other: Population) {
         let offset = self.household_count() as HouseholdId;
         self.hh_home.extend(other.hh_home);
@@ -172,6 +194,11 @@ pub struct PopulationSpec {
     /// How much a household living at each node needs a car, 0..1 (see
     /// [`cars_for`]), indexed by node. Empty: 0.5 everywhere.
     pub car_need: Vec<f32>,
+    /// Lowest yearly income to draw: households are drawn from the usual
+    /// income spread, above this. 0 for everyone.
+    pub min_income: f32,
+    /// Yearly income to draw below, if above 0.
+    pub max_income: f32,
 }
 
 /// How strongly car need moves the odds of owning each car: from a place
@@ -246,8 +273,14 @@ pub fn generate(spec: &PopulationSpec, seed: u64) -> Population {
             _ => 5,
         };
         // Log-normal-ish income: median around 60k.
-        let z: f64 = (0..6).map(|_| rng.unit_f64()).sum::<f64>() - 3.0;
-        let income = (60_000.0 * (0.6 * z).exp()) as f32;
+        let mut income;
+        loop {
+            let z: f64 = (0..6).map(|_| rng.unit_f64()).sum::<f64>() - 3.0;
+            income = (60_000.0 * (0.6 * z).exp()) as f32;
+            if income >= spec.min_income && (spec.max_income <= 0.0 || income < spec.max_income) {
+                break;
+            }
+        }
         // Car ownership rises with income, household size and how much
         // the home's location needs a car.
         let home = homes.pick(&mut rng);
@@ -302,7 +335,8 @@ mod tests {
 
     fn spec(households: u32) -> PopulationSpec {
         PopulationSpec {
-            households,
+            min_income: 0.0,
+            max_income: 0.0,            households,
             homes: (0..50).map(|n| (n, 1.0)).collect(),
             jobs: (50..60).map(|n| (n, 2.0)).collect(),
             schools: vec![(60, 1.0)],
