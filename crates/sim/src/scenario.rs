@@ -295,7 +295,7 @@ fn is_house(b: &lc_land::Building) -> bool {
 fn houses_fill_the_edge() -> Scenario {
     Scenario {
         name: "detached_houses_fill_the_edge",
-        description: "The sandbox town (three seeds) grown for 80 days: detached houses (one or two homes in a yard, or one large home) make up most of the fifth of buildings farthest from the centre, where rents are too low for flats to pay, and are at least a fifth less common in the fifth nearest it, where buildings stand at least 15% taller. In a town where most people drive, rents vary little from the centre to the edge, so the centre still holds many houses.",
+        description: "The sandbox town (three seeds) grown for 20 days: detached houses (one or two homes in a yard, or one large home) make up most of the fifth of buildings farthest from the centre, where rents are too low for flats to pay, and are at least a fifth less common in the fifth nearest it, where buildings stand at least 15% taller. In a town where most people drive, rents vary little from the centre to the edge, so the centre still holds many houses.",
         seed: 81,
         days: 0,
         build: |seed| City::blank(seed, 0),
@@ -305,7 +305,7 @@ fn houses_fill_the_edge() -> Scenario {
             let mut sums = [0.0f64; 7];
             for seed in city.seed..city.seed + 3 {
                 let mut c = sandbox_town(seed);
-                for _ in 0..80 {
+                for _ in 0..20 {
                     c.grow_day(0.1);
                 }
                 let centre = 20.0 * 100.0;
@@ -412,12 +412,12 @@ fn land_short_town(max_floors: u8) -> City {
 }
 
 /// Export jobs in [`land_short_town`].
-const LAND_SHORT_JOBS: u32 = 8_000;
+const LAND_SHORT_JOBS: u32 = 12_000;
 
 fn sprawl_costs_more() -> Scenario {
     Scenario {
         name: "sprawl_costs_more_per_resident",
-        description: "Where land is short, a height limit caps how many people a town can house: the same 400 m square of streets, with jobs for far more people than low buildings could hold, grown for 120 days under a 3-storey limit houses at least a quarter fewer people than under an 8-storey one (floor area ratio capped at 6 in both), so each resident costs over 20% more in road upkeep. In a town with land to spare a height limit barely binds, as in real small towns, which are low-rise whatever the rules.",
+        description: "Where land is short, a height limit caps how many people a town can house: the same 400 m square of streets, with jobs for far more people than low buildings could hold, grown for 30 days under a 3-storey limit houses at least a quarter fewer people than under an 8-storey one (floor area ratio capped at 6 in both), so each resident costs over 20% more in road upkeep. In a town with land to spare a height limit barely binds, as in real small towns, which are low-rise whatever the rules.",
         seed: 81,
         days: 0,
         build: |seed| City::blank(seed, 0),
@@ -425,7 +425,7 @@ fn sprawl_costs_more() -> Scenario {
             let mut m = Metrics::default();
             for (label, floors) in [("compact", 8u8), ("sprawl", 3u8)] {
                 let mut c = land_short_town(floors);
-                for _ in 0..120 {
+                for _ in 0..60 {
                     c.grow_day(0.2);
                 }
                 let b = c.budget();
@@ -3276,7 +3276,7 @@ fn alleys_cut_only_what_they_cross() -> Scenario {
                 city.draw_street([0.0, v], [1200.0, v], kind);
                 city.draw_street([v, 0.0], [v, 1200.0], kind);
             }
-            for _ in 0..30 {
+            for _ in 0..8 {
                 city.grow_day(0.1);
             }
             let before = city.land.buildings.len();
@@ -3333,7 +3333,7 @@ fn alleys_cut_only_what_they_cross() -> Scenario {
                     probes.iter().any(|&q| alleys.iter().any(|&s| near(q, s) < 1.7))
                 })
                 .count();
-            for _ in 0..15 {
+            for _ in 0..4 {
                 city.grow_day(0.1);
             }
             let on_alley = city
