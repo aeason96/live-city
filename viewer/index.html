@@ -51,7 +51,10 @@
         <h2>New city</h2>
         <div class="buttons">
           <button id="new-blank" data-icon="blank" title="Start again on an empty map">New blank map</button>
-          <button id="new-demo" data-icon="town" title="Lay out a new town on the chosen land">Demo town</button>
+          <button id="new-demo" data-icon="town" title="Lay out a new town on the chosen land, already 50 days old">Demo town</button>
+        </div>
+        <div class="buttons">
+          <button id="open-start" data-icon="menu" title="Back to the start menu">Start menu</button>
         </div>
         <div class="land">
           <label>Land <select id="landform" title="The land for a new blank map or demo town">
@@ -143,6 +146,7 @@
             <button data-tool="road" data-kind="1" data-icon="street" title="Draw a local street (30 km/h)">Local street</button>
             <button data-tool="road" data-kind="2" data-icon="avenue" title="Draw an avenue (50 km/h, two lanes each way)">Avenue</button>
             <button data-tool="road" data-kind="0" data-icon="carfree" title="Draw a car-free street for walking and cycling">Car-free</button>
+            <button data-tool="road" data-kind="5" data-icon="alley" title="Draw a narrow alley between buildings: 4 m wall to wall, walking and slow cycling, lined with small bars and shops">Alley</button>
             <button data-tool="road" data-kind="3" data-icon="expressway" title="Draw an expressway (100 km/h, cars only)">Expressway</button>
             <button data-tool="bulldoze" data-icon="remove" title="Click a street to remove it">Remove</button>
             <button data-tool="signal" data-icon="signal" title="Click a junction to switch its traffic lights on or off">Lights</button>
@@ -183,6 +187,44 @@
         <div id="policy-list"></div>
       </section>
     </aside>
+    <!--
+      Start menu, shown on launch (not with ?demo or ?blank in the URL, which
+      tests use). The land chips set #landform; the map behind is a blank
+      map of that land. The demo city is grown to DEMO_START_DAY first, with
+      #loading showing how far it has got.
+    -->
+    <div id="start" class="overlay" role="dialog" aria-modal="true" aria-labelledby="start-title" hidden>
+      <div class="start-card">
+        <header>
+          <p class="kicker">A city simulation</p>
+          <h1 id="start-title">Live City</h1>
+          <p class="tagline">No zoning. Lay out streets and transit, set the rules, and watch homes, shops and workplaces grow wherever people want them.</p>
+        </header>
+        <div class="start-land">
+          <span class="start-label">Land</span>
+          <div id="land-chips" class="chips-row" role="radiogroup" aria-label="Land"></div>
+        </div>
+        <div class="start-choices">
+          <button id="start-blank" class="choice">
+            <span class="choice-art" data-art="blank"></span>
+            <span class="choice-text"><b>Blank map</b><span>Empty land and nothing else. Draw every street yourself, then watch people move in.</span></span>
+          </button>
+          <button id="start-demo" class="choice featured">
+            <span class="choice-art" data-art="town"></span>
+            <span class="choice-text"><b>Demo city</b><span id="start-demo-note">A town 50 days old: streets, transit and a few thousand people already living there.</span></span>
+          </button>
+        </div>
+        <p class="start-foot"><a href="./gallery.html" target="_blank">Every model, up close ↗</a></p>
+      </div>
+    </div>
+    <div id="loading" class="overlay" role="status" aria-live="polite" hidden>
+      <div class="loading-card">
+        <p class="kicker">Building your city</p>
+        <p class="loading-day">Day <b id="loading-day">0</b> of <span id="loading-of">50</span></p>
+        <div class="bar"><i id="loading-bar"></i></div>
+        <p id="loading-note" class="loading-note">Laying out streets…</p>
+      </div>
+    </div>
     <script type="module" src="./src/main.ts"></script>
   </body>
 </html>

@@ -101,6 +101,7 @@ pub fn all() -> Vec<Scenario> {
         signals_hold_traffic_and_walkers(),
         bus_lines_follow_the_streets(),
         vehicles_lay_over_at_termini(),
+        alleys_fill_with_small_shops(),
         leisure_trips_go_somewhere(),
     ]
 }
@@ -2372,6 +2373,148 @@ fn smoke_tiny_town() -> Scenario {
 
 pub fn find(name: &str) -> Option<Scenario> {
     all().into_iter().find(|s| s.name == name)
+}
+
+/// A town drawn on a blank map: local streets round 200 m blocks over
+/// 1.2 km square, an avenue across the middle each way and, with
+/// `alleys`, a narrow lane through the middle of every block both ways.
+/// Settled and grown for `days`, then one traffic day with everyone who
+/// walks or cycles recorded.
+fn alley_town(seed: u64, alleys: bool, days: u32) -> City {
+    use crate::StreetKind;
+    let mut city = City::blank(seed, 3_000);
+    for i in 0..=6 {
+        let v = i as f32 * 200.0;
+        let kind = if i == 3 {
+            StreetKind::Avenue
+        } else {
+            StreetKind::Local
+        };
+        city.draw_street([0.0, v], [1200.0, v], kind);
+        city.draw_street([v, 0.0], [v, 1200.0], kind);
+    }
+    if alleys {
+        for i in 0..6 {
+            let v = i as f32 * 200.0 + 100.0;
+            for j in 0..6 {
+                let (a, b) = (j as f32 * 200.0, j as f32 * 200.0 + 200.0);
+                city.draw_street([a, v], [b, v], StreetKind::Alley);
+                city.draw_street([v, a], [v, b], StreetKind::Alley);
+            }
+        }
+    }
+    city.lay_out_lots();
+    for _ in 0..days {
+        city.grow_day(0.1);
+    }
+    city.record_drives = true;
+    city.plan_trips();
+    city
+}
+
+fn alleys_fill_with_small_shops() -> Scenario {
+    Scenario {
+        name: "alleys_fill_with_small_shops",
+        description: "The same town with a narrow walking alley through every block: the alleys are lined with narrow lots that grow small buildings and many more, smaller shops; no workshop opens where no van can reach; and most walkers cut through the alleys.",
+        seed: 83,
+        days: 0,
+        build: |seed| alley_town(seed, false, 0),
+        measure: |city| {
+            use crate::StreetKind;
+            let mut m = Metrics::default();
+            for (label, alleys) in [("streets", false), ("alleys", true)] {
+                let city = alley_town(city.seed, alleys, 40);
+                let (land, g) = (&city.land, &city.network);
+                let is_alley = |a: u32, b: u32| {
+                    g.find_edge(a, b, lc_network::Profile::Walk, None)
+                        .is_some_and(|e| StreetKind::of_edge(g.edge(e)) == StreetKind::Alley)
+                };
+                let on_alley = |p: u32| {
+                    let s = land.parcels[p as usize].street;
+                    is_alley(s[0], s[1])
+                };
+                let floor: f32 = land.buildings.iter().map(|b| b.total_floor_m2()).sum();
+                // How far from the middle of town floor space stands, on average.
+                let spread = land
+                    .buildings
+                    .iter()
+                    .map(|b| {
+                        let f = land.parcels[b.parcel as usize].front[0];
+                        b.total_floor_m2() * (f[0] - 600.0).hypot(f[1] - 600.0)
+                    })
+                    .sum::<f32>()
+                    / floor.max(1.0);
+                let has = |b: &&lc_land::Building, u: Use| b.floor_m2[u.index()] > 0.0;
+                m.set(&format!("households_{label}"), city.population.household_count() as f64);
+                m.set(&format!("buildings_{label}"), land.buildings.len() as f64);
+                m.set(&format!("floor_m2_{label}"), floor as f64);
+                m.set(&format!("floor_mean_distance_from_centre_m_{label}"), spread as f64);
+                m.set(
+                    &format!("shop_buildings_{label}"),
+                    land.buildings.iter().filter(|b| has(b, Use::Retail)).count() as f64,
+                );
+                if !alleys {
+                    continue;
+                }
+                let mean = |v: Vec<f32>| (v.iter().sum::<f32>() / v.len().max(1) as f32) as f64;
+                for (side, want) in [("alley", true), ("street", false)] {
+                    let lots = (0..land.parcels.len() as u32).filter(|&p| on_alley(p) == want);
+                    let frontage = lots.map(|p| {
+                        let [a, b] = land.parcels[p as usize].front;
+                        (b[0] - a[0]).hypot(b[1] - a[1])
+                    });
+                    m.set(&format!("{side}_lot_frontage_m"), mean(frontage.collect()));
+                    let built: Vec<_> = land.buildings.iter().filter(|b| on_alley(b.parcel) == want).collect();
+                    m.set(&format!("{side}_buildings"), built.len() as f64);
+                    m.set(
+                        &format!("{side}_mean_footprint_m2"),
+                        mean(built.iter().map(|b| b.footprint_m2).collect()),
+                    );
+                    let shops = built.iter().filter(|b| has(b, Use::Retail)).count();
+                    m.set(&format!("{side}_shop_buildings"), shops as f64);
+                    let sheds = built.iter().filter(|b| has(b, Use::Workshop)).count();
+                    m.set(&format!("{side}_workshop_buildings"), sheds as f64);
+                }
+                let foot = city.last_foot.as_ref().expect("walkers recorded");
+                let via = (0..foot.len())
+                    .filter(|&i| foot.route(i).windows(2).any(|w| is_alley(w[0], w[1])))
+                    .count();
+                m.set("foot_trips", foot.len() as f64);
+                m.set("foot_trips_through_an_alley_share", via as f64 / foot.len().max(1) as f64);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let (hs, ha) = (g("households_streets"), g("households_alleys"));
+            if hs < 1_000.0 || (ha / hs - 1.0).abs() > 0.1 {
+                return Err(format!("{hs} households without alleys, {ha} with: the towns should be alike"));
+            }
+            let (wa, ws) = (g("alley_lot_frontage_m"), g("street_lot_frontage_m"));
+            if wa > 8.0 || wa > 0.6 * ws {
+                return Err(format!("alley lots are {wa:.1} m wide, street lots {ws:.1} m"));
+            }
+            let (fa, fs) = (g("alley_mean_footprint_m2"), g("street_mean_footprint_m2"));
+            if g("alley_buildings") < 100.0 || fa > 0.5 * fs {
+                return Err(format!("alley buildings cover {fa:.0} m², street ones {fs:.0} m²"));
+            }
+            let (sa, ss) = (g("shop_buildings_alleys"), g("shop_buildings_streets"));
+            if sa < 1.3 * ss || g("alley_shop_buildings") < 0.5 * sa {
+                return Err(format!(
+                    "{sa} shops with alleys ({} on them), {ss} without",
+                    g("alley_shop_buildings")
+                ));
+            }
+            if g("alley_workshop_buildings") > 0.0 {
+                return Err("a workshop opened on an alley no van can enter".into());
+            }
+            let via = g("foot_trips_through_an_alley_share");
+            if via < 0.5 {
+                return Err(format!("only {:.0}% of walks and rides use an alley", via * 100.0));
+            }
+            Ok(())
+        },
+    }
 }
 
 fn leisure_trips_go_somewhere() -> Scenario {

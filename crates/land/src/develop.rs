@@ -418,6 +418,21 @@ pub fn price(
     best
 }
 
+/// Expected rent per m² for each use on parcel `p`: location rent at its
+/// front door node times citywide scarcity. Workshop space earns nothing
+/// where no van can reach the door.
+fn site_rent(loc: &Location, land: &Land, p: usize, scarce: &[f32; 5]) -> [f32; 5] {
+    let base = location_rent(loc, land.parcels[p].node as usize);
+    let mut rent = [0.0; 5];
+    for u in 0..5 {
+        rent[u] = base[u] * scarce[u];
+    }
+    if !land.parcels[p].vehicle_access {
+        rent[Use::Workshop.index()] = 0.0;
+    }
+    rent
+}
+
 /// Adds the costs of the site: building on a slope, and the pioneer cost
 /// on a lot with no built neighbour. Parcels without a street layout have
 /// no neighbours and pay no pioneer cost.
@@ -527,11 +542,7 @@ pub fn develop(
     let mut ranked: Vec<(f32, usize)> = order
         .iter()
         .map(|&p| {
-            let base = location_rent(loc, land.parcels[p].node as usize);
-            let mut rent = [0.0; 5];
-            for u in 0..5 {
-                rent[u] = base[u] * scarce[u];
-            }
+            let rent = site_rent(loc, land, p, &scarce);
             let area = land.parcels[p].area_m2;
             let rules = &rules_at(rules, loc, land.parcels[p].node as usize);
             let best =
@@ -546,11 +557,7 @@ pub fn develop(
         report.considered += 1;
         let scarce = scarcity(market, &supply);
         // Location is measured at the node the parcel's front door opens onto.
-        let base = location_rent(loc, land.parcels[p].node as usize);
-        let mut rent = [0.0; 5];
-        for u in 0..5 {
-            rent[u] = base[u] * scarce[u];
-        }
+        let rent = site_rent(loc, land, p, &scarce);
         let area = land.parcels[p].area_m2;
         let site_rules = rules_at(rules, loc, land.parcels[p].node as usize);
         let Some(mut prop) =

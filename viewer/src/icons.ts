@@ -8,6 +8,8 @@ const ICONS: Record<string, string> = {
   street: `<path d="M8 3L6 21M16 3l2 18"/><path d="M12 4v3M12 10.5v3M12 17v3"/>`,
   avenue: `<path d="M5 3L2 21M19 3l3 18"/><path d="M12 3v18"/><path d="M8.5 5v2.5M8 11v2.5M7.5 17v2.5M15.5 5v2.5M16 11v2.5M16.5 17v2.5"/>`,
   carfree: `<circle cx="13" cy="4.5" r="1.8"/><path d="M11 21l2-6-3-3 1-4 3 3 3 1"/><path d="M10 12l-3 2v3"/><path d="M13 15l2 6"/>`,
+  // Two building walls close together, a lantern hung between them.
+  alley: `<path d="M3 21V5l5-2v18M21 21V5l-5-2v18"/><path d="M8 8h3.5M16 8h-3.5"/><rect x="10.5" y="9" width="3" height="4" rx="1.5"/><path d="M12 13.5V15M10 21l1-4M14 21l-1-4"/>`,
   expressway: `<path d="M4 3L1.5 21M20 3l2.5 18"/><path d="M9 21V9M6 12l3-3 3 3"/><path d="M15 3v12M12 12l3 3 3-3"/>`,
   remove: `<path d="M4 7h16M9 7V4.5h6V7"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/>`,
   tram: `<path d="M9 3h6M12 3v3"/><rect x="6" y="6" width="12" height="11" rx="2.5"/><path d="M6 12h12"/><path d="M8 20l2-3M16 20l-2-3"/><circle cx="9" cy="14.5" r=".6"/><circle cx="15" cy="14.5" r=".6"/>`,
@@ -24,6 +26,7 @@ const ICONS: Record<string, string> = {
   dice: `<rect x="4" y="4" width="16" height="16" rx="3.5"/><circle cx="9" cy="9" r=".9" fill="currentColor"/><circle cx="15" cy="15" r=".9" fill="currentColor"/><circle cx="15" cy="9" r=".9" fill="currentColor"/><circle cx="9" cy="15" r=".9" fill="currentColor"/>`,
   blank: `<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M12 9v6M9 12h6"/>`,
   town: `<path d="M3 20h18"/><path d="M4 20v-7l4-3 4 3v7"/><path d="M12 20V8l4-3 4 3v12"/><path d="M7 20v-3h2v3M15 11h2M15 14h2"/>`,
+  menu: `<path d="M4 7h16M4 12h16M4 17h10"/>`,
   close: `<path d="M6 6l12 12M18 6L6 18"/>`,
   check: `<path d="M5 12.5l4.5 4.5L19 7.5"/>`,
   stop: `<rect x="6" y="6" width="12" height="12" rx="2"/>`,

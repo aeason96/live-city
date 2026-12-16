@@ -193,8 +193,43 @@ function applyState(m: State) {
     if (m.day > 0) status.textContent = `Day ${m.day} grown in ${(m.ms / 1000).toFixed(1)} s`;
   }
   setBusy(false);
+  if (headStart) {
+    continueHeadStart(m.day, m.households);
+    return;
+  }
   if (playing && fast()) growOnly();
   else if (playing && !haveDay) nextDay();
+}
+
+/**
+ * The demo city starts this many days in, so there is a town to look at.
+ * The days are grown in small steps on the worker (growth only, no
+ * traffic) while a progress card shows how far it has got.
+ */
+const DEMO_START_DAY = 50;
+const HEAD_START_STEP = 2;
+/** Day the city is being grown to; 0 when not growing ahead. */
+let headStart = 0;
+const LOADING_NOTES = [
+  [0, "Laying out streets…"],
+  [5, "The first families move in…"],
+  [15, "Shops open where people walk past…"],
+  [25, "Offices and workshops follow the workers…"],
+  [38, "Land values rise near the busy corners…"],
+] as const;
+
+function continueHeadStart(day: number, households: number) {
+  $("loading-day").textContent = String(day);
+  $("loading-bar").style.width = `${(100 * day) / headStart}%`;
+  $("loading-note").textContent = [...LOADING_NOTES].reverse().find(([d]) => day >= d)![1];
+  if (day < headStart) {
+    setBusy(true);
+    send({ type: "grow", days: Math.min(HEAD_START_STEP, headStart - day) });
+    return;
+  }
+  headStart = 0;
+  showOverlay("loading", false);
+  status.textContent = `Day ${day}: ${fmt.format(households)} households live here. Press Run to watch the day unfold, or keep building.`;
 }
 
 /** "Growth only": days pass as fast as the worker can grow them. */
@@ -271,6 +306,7 @@ window.addEventListener("keydown", (e) => {
   const t = e.target;
   if (e.key !== " " || e.ctrlKey || e.metaKey || e.altKey) return;
   if (t instanceof HTMLButtonElement || t instanceof HTMLInputElement || t instanceof HTMLSelectElement) return;
+  if (!$("start").hidden || !$("loading").hidden) return;
   e.preventDefault();
   setPlaying(!playing);
 });
@@ -537,7 +573,7 @@ const LAND_HINTS = [
 type CityKind = "blank" | "demo" | "classic";
 let kind: CityKind = "blank";
 const LAND_NAMES = ["flat land", "rolling hills", "a river valley", "lakes", "highlands", "a coast"];
-function newCity(k: CityKind) {
+function newCity(k: CityKind, grown = k === "demo") {
   kind = k;
   playing = false;
   waitingDay = false;
@@ -561,7 +597,60 @@ function newCity(k: CityKind) {
         ? `A town laid out on ${LAND_NAMES[landform]}. Press Run to watch it fill up and come to life, or keep drawing streets.`
         : "The classic flat demo grid. Press Run to watch it fill up and come to life.";
   send({ type: "init", seed, kind: k, landform });
+  headStart = grown ? DEMO_START_DAY : 0;
+  if (grown) {
+    $("loading-of").textContent = String(DEMO_START_DAY);
+    $("loading-day").textContent = "0";
+    $("loading-bar").style.width = "0%";
+    $("loading-note").textContent = LOADING_NOTES[0][1];
+    showOverlay("loading", true);
+  }
 }
+
+// Start menu and loading card: full-screen layers over the map. While one
+// is up the HUD steps back.
+function showOverlay(id: "start" | "loading", on: boolean) {
+  $(id).hidden = !on;
+  document.body.classList.toggle(`${id}-open`, on);
+}
+const chips = $("land-chips");
+for (const o of landSelect.options) {
+  const b = document.createElement("button");
+  b.textContent = o.textContent;
+  b.dataset.land = o.value;
+  b.setAttribute("role", "radio");
+  b.onclick = () => {
+    landSelect.value = o.value;
+    showLandChips();
+    // The land behind the menu changes to match.
+    newCity("blank");
+  };
+  chips.appendChild(b);
+}
+function showLandChips() {
+  for (const b of chips.querySelectorAll<HTMLButtonElement>("button")) {
+    b.setAttribute("aria-checked", String(b.dataset.land === landSelect.value));
+  }
+}
+for (const el of document.querySelectorAll<HTMLElement>(".choice-art")) el.innerHTML = icon(el.dataset.art ?? "");
+function openStart() {
+  setPlaying(false);
+  showLandChips();
+  showOverlay("start", true);
+  $("start-demo").focus();
+}
+$("start-blank").onclick = () => {
+  showOverlay("start", false);
+  newCity("blank");
+};
+$("start-demo").onclick = () => {
+  showOverlay("start", false);
+  newCity("demo");
+};
+$("open-start").onclick = () => {
+  if (small.matches) openPanel();
+  openStart();
+};
 const reroll = () => (seed = (seed * 1103515245 + 12345) % 2147483647);
 $("new-blank").onclick = () => newCity("blank");
 // Every press lays out a different town.
@@ -574,9 +663,11 @@ $("reroll").onclick = () => {
   reroll();
   newCity(kind === "classic" ? "demo" : kind);
 };
-// ?demo opens a generated town; ?demo=classic the old flat grid (for tests).
+// ?demo opens a generated town on day 0 (?demo=classic the old flat grid)
+// and ?blank a blank map, both without the start menu (for tests).
 const demoParam = params.get("demo");
-newCity(demoParam === null ? "blank" : demoParam === "classic" ? "classic" : "demo");
+newCity(demoParam === null ? "blank" : demoParam === "classic" ? "classic" : "demo", false);
+if (demoParam === null && params.get("blank") === null) openStart();
 // Debug hook for automated screenshots: window.liveCity.grow(n).
 (window as unknown as { liveCity: object }).liveCity = {
   grow: (days: number) => {

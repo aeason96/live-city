@@ -55,6 +55,7 @@ pub const STREET_LOCAL: u32 = 1;
 pub const STREET_AVENUE: u32 = 2;
 pub const STREET_EXPRESSWAY: u32 = 3;
 pub const STREET_REMOVED: u32 = 4;
+pub const STREET_ALLEY: u32 = 5;
 
 /// A running city, owned by the viewer.
 #[wasm_bindgen]
@@ -867,6 +868,7 @@ impl Sim {
         for (i, e) in g.edges().iter().enumerate() {
             let half = match StreetKind::of_edge(e) {
                 StreetKind::CarFree => 3.0,
+                StreetKind::Alley => 2.0,
                 StreetKind::Local => 4.0,
                 StreetKind::Avenue => 7.0,
                 StreetKind::Expressway => 9.5,
@@ -963,6 +965,7 @@ fn street_code(kind: StreetKind) -> u32 {
     match kind {
         StreetKind::Removed => STREET_REMOVED,
         StreetKind::CarFree => STREET_CAR_FREE,
+        StreetKind::Alley => STREET_ALLEY,
         StreetKind::Expressway => STREET_EXPRESSWAY,
         StreetKind::Avenue => STREET_AVENUE,
         StreetKind::Local => STREET_LOCAL,
@@ -972,6 +975,7 @@ fn street_code(kind: StreetKind) -> u32 {
 fn street_kind(kind: u32) -> Option<StreetKind> {
     Some(match kind {
         STREET_CAR_FREE => StreetKind::CarFree,
+        STREET_ALLEY => StreetKind::Alley,
         STREET_LOCAL => StreetKind::Local,
         STREET_AVENUE => StreetKind::Avenue,
         STREET_EXPRESSWAY => StreetKind::Expressway,
@@ -1229,7 +1233,7 @@ mod tests {
         // Everyone is on a street people may use: never an expressway.
         assert!(walkers.chunks(PERSON_STRIDE).all(|p| {
             let k = p[PERSON_STRIDE - 1] as u32;
-            k == STREET_LOCAL || k == STREET_AVENUE || k == STREET_CAR_FREE
+            k == STREET_LOCAL || k == STREET_AVENUE || k == STREET_CAR_FREE || k == STREET_ALLEY
         }));
         assert!(people(&mut sim, 3.0 * 3.6e6, 1.0).len() < walkers.len());
         // Slow motion: trips last longer, so more are under way at once.
@@ -1274,6 +1278,8 @@ mod tests {
         assert_eq!(find(&sim, a, b), Some(STREET_REMOVED));
         assert!(sim.set_street(a, b, STREET_CAR_FREE));
         assert_eq!(find(&sim, a, b), Some(STREET_CAR_FREE));
+        assert!(sim.set_street(a, b, STREET_ALLEY));
+        assert_eq!(find(&sim, a, b), Some(STREET_ALLEY));
         assert!(!sim.set_street(a, b, 99));
         assert!(!sim.set_street(0, 1599, STREET_LOCAL));
     }

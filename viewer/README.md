@@ -33,11 +33,15 @@ npm run wasm      # build the simulation for the browser
 npm run dev       # open the printed localhost URL
 ```
 
-**Land** picks the ground for a new map: flat, rolling hills, a river
-valley, lakes, highlands or a coast; 🎲 makes new land of the same kind.
-**Demo town** lays out a new town fitted to that land each time it is
-pressed. `?demo` opens a generated town, `?demo=classic` the old flat grid
-town, and `?land=N` picks the land (0 flat to 5 coast).
+The **start menu** on launch picks the land (flat, rolling hills, a river
+valley, lakes, highlands or a coast) and how to begin: a **blank map**, or
+a **demo city** already grown to day 50 (a progress card shows the days
+being grown, which takes a few seconds). **Start menu** in the city panel
+brings it back. In the city panel, **New land** makes new land of the same
+kind and **Demo town** lays out a new town fitted to that land each time
+it is pressed. `?demo` opens a generated town on day 0, `?demo=classic`
+the old flat grid town, `?blank` a blank map (all three skip the menu),
+and `?land=N` picks the land (0 flat to 5 coast).
 
 **Drawing roads** on a blank map: pick a street kind, then a shape
 (keys 1 to 4): **Straight** streets one after another; **Curve** (start,
