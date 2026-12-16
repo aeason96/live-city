@@ -8,6 +8,7 @@ pub mod foot;
 pub mod layout;
 pub mod save;
 pub mod scenario;
+pub mod showcase;
 
 pub use editor::{LineSpec, Station};
 pub use lc_network::curve::Shape;
