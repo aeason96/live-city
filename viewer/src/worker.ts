@@ -98,9 +98,12 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         break;
       case "addLine":
         if (!sim?.add_line(m.vehicle, new Uint32Array(m.stops), m.headway)) {
-          throw new Error("a line needs at least two different stops");
+          throw new Error("a line needs two different stops its vehicles can reach along the streets");
         }
         sendNetwork(true);
+        break;
+      case "linePath":
+        post({ type: "linePath", key: m.key, path: Array.from(sim?.line_path(m.vehicle, new Uint32Array(m.stops)) ?? []) });
         break;
       case "removeLine":
         sim?.remove_line(m.index);
@@ -120,10 +123,12 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         break;
       case "movers": {
         if (!sim) break;
-        const cars = sim.cars_at(m.t, m.slow, m.day);
-        const transit = sim.transit_at(m.t, m.slow);
-        const people = sim.people_at(m.t, m.slow, m.day);
-        const lights = sim.signal_lights(m.t, m.slow, m.day);
+        // One pace for every mode, so relative speeds stay real.
+        sim.set_slow_motion(m.slow);
+        const cars = sim.cars_at(m.t, m.day);
+        const transit = sim.transit_at(m.t);
+        const people = sim.people_at(m.t, m.day);
+        const lights = sim.signal_lights(m.t, m.day);
         post({ type: "movers", t: m.t, cars, transit, people, lights }, [
           cars.buffer,
           transit.buffer,

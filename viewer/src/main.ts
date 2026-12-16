@@ -14,12 +14,17 @@ const playMini = $<HTMLButtonElement>("play-mini");
 const showTraffic = $<HTMLButtonElement>("show-traffic");
 const showLines = $<HTMLButtonElement>("show-lines");
 const status = $("status");
-const editor = new Editor(view, $<HTMLCanvasElement>("view"), (m) => {
-  if (busy || ahead) return false;
-  setBusy(true);
-  send(m);
-  return true;
-});
+const editor = new Editor(
+  view,
+  $<HTMLCanvasElement>("view"),
+  (m) => {
+    if (busy || ahead) return false;
+    setBusy(true);
+    send(m);
+    return true;
+  },
+  send,
+);
 const fmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
 let playing = false;
@@ -103,6 +108,10 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     setBusy(false);
     // Running when the streets changed: re-plan the rest of today on them.
     if (m.edit && playing && !fast()) replanToday();
+    return;
+  }
+  if (m.type === "linePath") {
+    editor.routePreview(m.key, m.path);
     return;
   }
   if (m.type === "policies") {
@@ -262,13 +271,15 @@ function showClock() {
 /**
  * At a fast clock, real speeds would flash people and cars across town in
  * a blink. Each trip is shown leaving on time but moving this many times
- * slower, so on screen things move at about 10 times real speed. Trips
- * are then under way for longer, so more of them are seen at once. Buses
- * and trams show one trip in this many, so lines keep their real number of
- * vehicles.
+ * slower, so on screen things move at about 5 times real speed. Every mode
+ * (walking, cycling, cars, buses, trams, metro) gets the same factor, set
+ * once in the simulation, so they keep their real speeds relative to one
+ * another. Trips are then under way for longer, so more of them are seen
+ * at once. Buses and trams show one trip in this many, so lines keep their
+ * real number of vehicles.
  */
-const MOTION_SPEED = 10;
-const MAX_SLOW = 60;
+const MOTION_SPEED = 5;
+const MAX_SLOW = 120;
 function slowMotion() {
   return Math.min(MAX_SLOW, Math.max(1, Number(speed.value) / MOTION_SPEED));
 }

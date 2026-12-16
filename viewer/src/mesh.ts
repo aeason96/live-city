@@ -119,6 +119,38 @@ export class MeshBuilder {
     return this.poly(corners, color);
   }
 
+  /**
+   * A flat sheet facing up, `rows` by `cols` quads sharing their corners:
+   * `at(r, c)` gives corner (r, c) at height `y`, for r in 0..rows and c
+   * in 0..cols, in either order round the sheet. Fine sheets bend over
+   * the ground when lifted; see `liftGeometry`.
+   */
+  sheet(rows: number, cols: number, at: (r: number, c: number) => [number, number], y: number, color: THREE.Color): number {
+    const first = this.vertexCount;
+    for (let r = 0; r <= rows; r++) {
+      for (let c = 0; c <= cols; c++) {
+        const [x, z] = at(r, c);
+        this.pos.push(x, y + this.lift, z);
+        this.nor.push(0, 1, 0);
+        this.uv.push(NO_UV[0], NO_UV[1]);
+        this.col.push(color.r, color.g, color.b);
+      }
+    }
+    // Wind the triangles to face up: (row step) x (column step) points
+    // down when rows run clockwise of columns seen from above.
+    const [p0, pr, pc] = [at(0, 0), at(1, 0), at(0, 1)];
+    const up = (pr[1] - p0[1]) * (pc[0] - p0[0]) - (pr[0] - p0[0]) * (pc[1] - p0[1]) > 0;
+    const w = cols + 1;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const v = first + r * w + c;
+        if (up) this.idx.push(v, v + w, v + 1, v + 1, v + w, v + w + 1);
+        else this.idx.push(v, v + 1, v + w, v + 1, v + w + 1, v + w);
+      }
+    }
+    return first;
+  }
+
   geometry(): THREE.BufferGeometry {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(this.pos), 3));

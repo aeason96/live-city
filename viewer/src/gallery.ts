@@ -6,16 +6,21 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { PALETTES, STRIDE, Site, buildBuildings } from "./buildings";
+import { CARRIAGEWAY_M, SIDEWALK_M, SURFACE_Y } from "./roads";
 import {
   CLOTHES,
   PAINT,
-  PERSON_SCALE,
-  SCALE,
+  PERSON_MAX_SCALE,
+  PERSON_LIFE_WITHIN_M,
   TRANSIT,
+  VEHICLE_LIFE_WITHIN_M,
+  VEHICLE_MAX_SCALE,
+  bikeOffsetM,
   carGeometry,
   personGeometry,
   transitGeometry,
   transitStyle,
+  walkOffsetM,
 } from "./vehicles";
 
 type Ground = (x: number, y: number) => number;
@@ -122,6 +127,55 @@ const transit = (kind: number) => (): Built => {
   transitStyle(kind, s, c);
   return tinted(transitGeometry(), c, s);
 };
+
+/**
+ * A scale check: flats over shops on a local street, with people on the
+ * sidewalk under the awnings, a cyclist, a car and a bus, all placed where
+ * the city view puts them and all life size.
+ */
+function streetScene(v: number): Built {
+  const [w, d] = [20, 14];
+  const group = new THREE.Group();
+  const shops = buildBuildings(record(w, d, 5, [0.75, 0.25, 0, 0, 0], v), lotScene(v), undefined, "block");
+  group.add(shops);
+  // The lot's front edge is at y = -d/2; the street's centre line 6.5 m
+  // in front of it (lots start behind the sidewalk). Scene z is minus y.
+  const c = -d / 2 - 6.5;
+  const half = CARRIAGEWAY_M[1] / 2;
+  const strip = (y0: number, y1: number, color: number, top: number) => {
+    const m = new THREE.Mesh(
+      new THREE.BoxGeometry(w + 12, top + 0.04, y1 - y0).translate(0, top / 2 - 0.02, -(y0 + y1) / 2),
+      new THREE.MeshLambertMaterial({ color }),
+    );
+    m.receiveShadow = true;
+    group.add(m);
+  };
+  strip(c - half, c + half, 0x55595e, SURFACE_Y.road);
+  strip(c + half, c + half + SIDEWALK_M[1], 0xbdbab2, SURFACE_Y.side);
+  strip(c - half - SIDEWALK_M[1], c - half, 0xbdbab2, SURFACE_Y.side);
+  const add = (geo: THREE.BufferGeometry, color: THREE.Color, x: number, y: number, west: boolean, scale?: THREE.Vector3) => {
+    const m = new THREE.Mesh(geo, vehicleMat(color));
+    // Walkers stand on the sidewalk, wheels on the road.
+    m.position.set(x, Math.abs(y - c) > half ? SURFACE_Y.side : SURFACE_Y.road, -y);
+    m.rotation.y = west ? Math.PI : 0;
+    if (scale) m.scale.copy(scale);
+    m.castShadow = true;
+    group.add(m);
+  };
+  // Everyone keeps right: westbound on the shop side, eastbound across.
+  for (let i = 0; i < 10; i++) {
+    const west = i % 3 !== 2;
+    const right = walkOffsetM(1, (i * 0.37) % 1);
+    add(personGeometry(false), CLOTHES[(i * 3 + v) % CLOTHES.length], -9 + i * 2.1, west ? c + right : c - right, west);
+  }
+  add(personGeometry(true), CLOTHES[(v + 5) % CLOTHES.length], 1, c - bikeOffsetM(1), false);
+  add(carGeometry(), PAINT[(v * 5 + 3) % PAINT.length], 4, c + 2.2, true);
+  const bs = new THREE.Vector3();
+  const bc = new THREE.Color();
+  transitStyle(0, bs, bc);
+  add(transitGeometry(), bc, -9, c - 2.2, false, bs);
+  return { object: group, pad: w / 2 + 8, dispose: () => disposeMeshes(group) };
+}
 
 const H: Mix = [1, 0, 0, 0, 0];
 const R: Mix = [0, 1, 0, 0, 0];
@@ -230,7 +284,7 @@ const CATEGORIES: Category[] = [
   {
     key: "vehicles",
     title: "Vehicles",
-    blurb: `Drawn ${SCALE} times life size so they show from a city-wide view. Transit vehicles are one box stretched to each kind's size.`,
+    blurb: `Life size, to the same scale as buildings and streets. In the city view they grow up to ${VEHICLE_MAX_SCALE} times life size only when the camera is over ${VEHICLE_LIFE_WITHIN_M} m away, so they still show from a city-wide view. Transit vehicles are one box stretched to each kind's size.`,
     models: [
       {
         id: "V1",
@@ -248,10 +302,17 @@ const CATEGORIES: Category[] = [
   {
     key: "people",
     title: "People",
-    blurb: `Drawn ${PERSON_SCALE} times life size. Each person keeps one top colour all day.`,
+    blurb: `Life size: 1.75 m tall, about half a storey. In the city view they grow up to ${PERSON_MAX_SCALE} times life size only when the camera is over ${PERSON_LIFE_WITHIN_M} m away. Each person keeps one top colour all day.`,
     models: [
       { id: "P1", name: "Walker", note: "1.75 m tall.", make: (v) => tinted(personGeometry(false), CLOTHES[v % CLOTHES.length]), variants: CLOTHES.length },
       { id: "P2", name: "Cyclist", note: "Seated on a bicycle.", make: (v) => tinted(personGeometry(true), CLOTHES[v % CLOTHES.length]), variants: CLOTHES.length },
+      {
+        id: "P3",
+        name: "Scale check: high street",
+        note: "Flats over shops on a local street, with walkers under the awnings, a cyclist, a car and a bus, placed as the city view places them.",
+        make: streetScene,
+        variants: 6,
+      },
     ],
   },
 ];

@@ -12,6 +12,8 @@ import { Fleet } from "./vehicles";
 
 /** Most device pixels drawn per CSS pixel. */
 const MAX_PIXEL_RATIO = 2;
+/** On hills, street surfaces are built from pieces this long, to follow the ground. */
+const DRAPE_STEP_M = 4;
 
 /** Converts simulation metres (x east, y north) to scene coordinates. */
 function toScene(x: number, y: number, centre: THREE.Vector2): [number, number] {
@@ -54,7 +56,7 @@ export class CityScene {
     this.scene.background = new THREE.Color(0xcfd8dc);
     this.scene.fog = new THREE.Fog(0xcfd8dc, 6000, 14000);
 
-    this.camera = new THREE.PerspectiveCamera(45, 1, 20, 30000);
+    this.camera = new THREE.PerspectiveCamera(45, 1, 5, 30000);
     this.camera.position.set(700, 1100, 1500);
     // A mouse drag stops the moment its button is released; only touch
     // keeps a short glide after the finger lifts, as phone maps do. This
@@ -64,7 +66,8 @@ export class CityScene {
     });
     this.controls = new MapControls(this.camera, canvas);
     this.controls.maxPolarAngle = Math.PI * 0.45;
-    this.controls.minDistance = 100;
+    // Close enough to see people on the sidewalk at life size.
+    this.controls.minDistance = 40;
     this.controls.maxDistance = 12000;
     this.controls.screenSpacePanning = false; // pan along the ground
     this.setBuilding(false);
@@ -90,6 +93,17 @@ export class CityScene {
     // looked around costs nothing.
     this.renderer.setAnimationLoop(() => {
       const moved = this.controls.update();
+      if (moved) {
+        const dist = this.camera.position.distanceTo(this.controls.target);
+        // People and vehicles grow only when seen from far away.
+        this.fleet.setViewDistance(dist);
+        // Keep the near plane as far out as the view allows, for depth precision.
+        const near = THREE.MathUtils.clamp(dist * 0.1, 2, 20);
+        if (Math.abs(near - this.camera.near) > 0.5) {
+          this.camera.near = near;
+          this.camera.updateProjectionMatrix();
+        }
+      }
       if (!moved && !this.dirty) return;
       this.dirty = false;
       this.renderer.render(this.scene, this.camera);
@@ -206,9 +220,20 @@ export class CityScene {
     return this.land?.height(x, y) ?? 0;
   }
 
-  /** Where traffic runs at a point: the nearest street, else the ground. */
+  /**
+   * Where traffic runs at a point: the surface of the nearest street,
+   * else the ground. Never below the ground as drawn, so that a street
+   * draped by this never has the ground showing through it.
+   */
   streetHeight(x: number, y: number): number {
-    return this.levels.nearest(x, y, 30)?.h ?? this.groundHeight(x, y);
+    const ground = this.groundHeight(x, y);
+    const street = this.levels.nearest(x, y, 30);
+    return street ? Math.max(street.h, ground) : ground;
+  }
+
+  /** Longest piece of a street surface: short on hills, to follow the ground. */
+  private get drapeStep(): number {
+    return this.land?.hilly && this.land.relief > 0.5 ? DRAPE_STEP_M : Infinity;
   }
 
   /** `streetHeight` at a scene point. */
@@ -238,13 +263,14 @@ export class CityScene {
     for (const line of lines) {
       if (seen.has(line.name)) continue;
       seen.add(line.name);
-      const n = line.nodes.length;
+      // Along the streets the vehicles take, not straight from stop to stop.
+      const way = line.path?.length ? line.path : line.nodes;
       const color = lineColor(line.name, line.vehicle);
-      const geo = ribbons(n - 1, (i) => {
-        const [ax, az] = pos(line.nodes[i]);
-        const [bx, bz] = pos(line.nodes[i + 1]);
+      const geo = ribbons(way.length - 1, (i) => {
+        const [ax, az] = pos(way[i]);
+        const [bx, bz] = pos(way[i + 1]);
         return { ax, az, bx, bz, width: 2.4, y: 0.35 };
-      });
+      }, this.drapeStep);
       // A coloured track down the street, drawn over the road markings.
       const mat = new THREE.MeshLambertMaterial({
         color,
@@ -287,7 +313,7 @@ export class CityScene {
         const [ax, az] = toScene(points[i][0], points[i][1], this.centre);
         const [bx, bz] = toScene(points[i + 1][0], points[i + 1][1], this.centre);
         return { ax, az, bx, bz, width, y: 1.5 };
-      });
+      }, this.drapeStep);
       liftGeometry(geo, this.sceneLift);
       this.preview.add(new THREE.Mesh(geo, mat));
     }
@@ -317,6 +343,7 @@ export class CityScene {
       this.sceneLift,
       bridges,
       (sx, sz) => this.groundHeight(sx + this.centre.x, -sz + this.centre.y),
+      this.drapeStep,
     );
     this.scene.add(this.roads.group);
     this.colorStreets(this.volume);
@@ -355,7 +382,7 @@ export class CityScene {
 
   /**
    * Places cars (5 floats each), transit vehicles (5 floats each) and
-   * people walking or cycling (6 floats each).
+   * people walking or cycling (7 floats each).
    */
   setMovers(cars: Float32Array, transit: Float32Array, people: Float32Array = new Float32Array(), lights?: Uint8Array) {
     this.invalidate();
@@ -458,31 +485,36 @@ interface Segment {
   y: number;
 }
 
-/** One flat quad per segment, with a colour attribute for recolouring. */
-function ribbons(count: number, segment: (i: number) => Segment): THREE.BufferGeometry {
-  const pos = new Float32Array(count * 12);
+/**
+ * A flat strip per segment, with a colour attribute for recolouring. Each
+ * strip is cut into pieces no longer than `step` metres, so that it bends
+ * over hills when lifted.
+ */
+function ribbons(count: number, segment: (i: number) => Segment, step = Infinity): THREE.BufferGeometry {
+  const pos: number[] = [];
   const index: number[] = [];
   for (let i = 0; i < count; i++) {
     const { ax, az, bx, bz, width, y } = segment(i);
     const len = Math.hypot(bx - ax, bz - az) || 1;
+    const [dx, dz] = [(bx - ax) / len, (bz - az) / len];
     // Perpendicular, half width; extend ends so joints overlap.
-    const nx = (-(bz - az) / len) * (width / 2);
-    const nz = ((bx - ax) / len) * (width / 2);
-    const ex = ((bx - ax) / len) * (width / 2);
-    const ez = ((bz - az) / len) * (width / 2);
-    const quad = [
-      ax - ex + nx, y, az - ez + nz,
-      ax - ex - nx, y, az - ez - nz,
-      bx + ex - nx, y, bz + ez - nz,
-      bx + ex + nx, y, bz + ez + nz,
-    ];
-    pos.set(quad, i * 12);
-    const v = i * 4;
-    index.push(v, v + 2, v + 1, v, v + 3, v + 2);
+    const [nx, nz] = [-dz * (width / 2), dx * (width / 2)];
+    const ext = width / 2;
+    const pieces = Math.max(1, Math.ceil((len + 2 * ext) / step));
+    const first = pos.length / 3;
+    for (let k = 0; k <= pieces; k++) {
+      const t = -ext + ((len + 2 * ext) * k) / pieces;
+      const [x, z] = [ax + dx * t, az + dz * t];
+      pos.push(x + nx, y, z + nz, x - nx, y, z - nz);
+    }
+    for (let k = 0; k < pieces; k++) {
+      const v = first + 2 * k;
+      index.push(v, v + 3, v + 1, v, v + 2, v + 3);
+    }
   }
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(count * 12).fill(1), 3));
+  geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(pos.length).fill(1), 3));
   geo.setIndex(index);
   geo.computeVertexNormals();
   return geo;

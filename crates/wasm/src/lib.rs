@@ -6,6 +6,7 @@
 //! GPU buffers without per-item objects.
 
 use lc_land::parcels::USES;
+use lc_network::Profile;
 use lc_sim::foot::FootMode;
 use lc_sim::scenario::sandbox_town;
 use lc_sim::{City, Landform, Shape, StreetKind, Terrain};
@@ -25,8 +26,9 @@ pub const MOVER_STRIDE: usize = 4;
 /// Floats per car record in [`Sim::cars_at`]: a mover plus the car's id.
 pub const CAR_STRIDE: usize = MOVER_STRIDE + 1;
 /// Floats per person record in [`Sim::people_at`]: a mover, how they
-/// travel (0 walking, 1 cycling) and the trip's id.
-pub const PERSON_STRIDE: usize = MOVER_STRIDE + 2;
+/// travel (0 walking, 1 cycling), the trip's id and the kind of street
+/// they are on (`STREET_*`), so the viewer can put them on its sidewalk.
+pub const PERSON_STRIDE: usize = MOVER_STRIDE + 3;
 /// Values per street record in [`Sim::streets`].
 pub const STREET_STRIDE: usize = 4;
 
@@ -72,6 +74,9 @@ pub struct Sim {
     /// at midnight carry on into the next day, and so a viewer can keep
     /// showing a day while the next one is being worked out.
     earlier: Option<Recorded>,
+    /// How many times slower than real everything on the streets moves,
+    /// see [`Sim::set_slow_motion`].
+    slow: u32,
 }
 
 /// One traffic day's trips, as recorded for replay.
@@ -268,11 +273,8 @@ impl Sim {
     /// leaving each end every `headway_min` minutes. `vehicle`: 0 bus,
     /// 1 tram, 2 metro. Returns false if the line is not valid.
     pub fn add_line(&mut self, vehicle: u32, stops: Vec<u32>, headway_min: u32) -> bool {
-        let vehicle = match vehicle {
-            0 => Vehicle::Bus,
-            1 => Vehicle::Tram,
-            2 => Vehicle::Metro,
-            _ => return false,
+        let Some(vehicle) = vehicle_of(vehicle) else {
+            return false;
         };
         let label = match vehicle {
             Vehicle::Bus => "Bus",
@@ -288,6 +290,25 @@ impl Sim {
         });
         self.refresh();
         ok
+    }
+
+    /// The way a line of `vehicle` (0 bus, 1 tram, 2 metro) through `stops`
+    /// would run, as the nodes it passes, stops included: buses and trams
+    /// follow the streets. Empty if it cannot run, e.g. a stop no bus can
+    /// reach. For the preview while a line is drawn.
+    pub fn line_path(&self, vehicle: u32, stops: Vec<u32>) -> Vec<u32> {
+        let Some(vehicle) = vehicle_of(vehicle) else {
+            return Vec::new();
+        };
+        let mut stops = stops;
+        stops.dedup();
+        match self.city.line_hops(vehicle, &stops) {
+            Some(hops) => join_hops(
+                hops.iter().map(|h| h.nodes.as_slice()),
+                stops.first().copied(),
+            ),
+            None => Vec::new(),
+        }
     }
 
     /// Removes the drawn line at `index` (its position in `drawn_lines_json`).
@@ -365,14 +386,7 @@ impl Sim {
                 if a >= e.to {
                     continue;
                 }
-                let kind = match StreetKind::of_edge(e) {
-                    StreetKind::Removed => STREET_REMOVED,
-                    StreetKind::CarFree => STREET_CAR_FREE,
-                    StreetKind::Expressway => STREET_EXPRESSWAY,
-                    StreetKind::Avenue => STREET_AVENUE,
-                    StreetKind::Local => STREET_LOCAL,
-                };
-                out.extend_from_slice(&[a, e.to, kind, i as u32]);
+                out.extend_from_slice(&[a, e.to, street_code(StreetKind::of_edge(e)), i as u32]);
             }
         }
         out
@@ -400,8 +414,9 @@ impl Sim {
         out
     }
 
-    /// Transit lines as JSON:
-    /// `[{"name": "Tram 1", "vehicle": "tram", "nodes": [..]}, ...]`.
+    /// Transit lines as JSON: `[{"name": "Tram 1", "vehicle": "tram",
+    /// "nodes": [..], "path": [..]}, ...]`: `nodes` are the stops, `path`
+    /// every node the vehicles pass along the streets, stops included.
     pub fn lines_json(&self) -> String {
         let tt = &self.city.timetable;
         let items: Vec<String> = tt
@@ -415,9 +430,10 @@ impl Sim {
                     .map(|&s| tt.stops[s as usize].node.to_string())
                     .collect();
                 format!(
-                    "{{\"name\":{},\"vehicle\":\"{vehicle}\",\"nodes\":[{}]}}",
+                    "{{\"name\":{},\"vehicle\":\"{vehicle}\",\"nodes\":[{}],\"path\":[{}]}}",
                     json_string(&r.name),
-                    nodes.join(",")
+                    nodes.join(","),
+                    route_path(r, tt).join(",")
                 )
             })
             .collect();
@@ -481,18 +497,33 @@ impl Sim {
             .unwrap_or_default()
     }
 
+    /// Shows everything on the streets `slow` times slower than real:
+    /// walkers, cyclists, cars, buses, trams, metro and rail alike, so
+    /// they keep their real speeds relative to one another at any clock
+    /// speed. Each trip still leaves at its real time; only its pace is
+    /// stretched. Whole numbers only, at least 1 (real speed).
+    pub fn set_slow_motion(&mut self, slow: f64) {
+        self.slow = slow.round().clamp(1.0, 10_000.0) as u32;
+    }
+
+    /// The pace set with [`Sim::set_slow_motion`].
+    pub fn slow_motion(&self) -> u32 {
+        self.slow
+    }
+
     /// Cars on the road at `t_ms` (ms since midnight) during the last
     /// traffic `day` (or the day before it, see [`Sim::live_day`]),
     /// [`CAR_STRIDE`] floats each: `[x, y, dir_x, dir_y, id]`,
     /// where `dir` is the unit direction of travel and `id` stays the same
-    /// for one car all day. Empty before the first traffic day. With
-    /// `slow` above 1, every car drives that many times slower from its
-    /// real departure, so a fast clock stays easy to follow.
-    pub fn cars_at(&self, t_ms: f64, slow: f64, day: u32) -> Vec<f32> {
+    /// for one car all day. Empty before the first traffic day. Cars move
+    /// at the pace set by [`Sim::set_slow_motion`]; queues stack up behind
+    /// the first car, and a car facing a red light stops before the
+    /// crossing.
+    pub fn cars_at(&self, t_ms: f64, day: u32) -> Vec<f32> {
         let mut cars = Vec::new();
         for (drive, _, t) in self.replay(t_ms, day) {
             let Some(drive) = drive else { continue };
-            cars.extend(drive.cars_detailed(t, slow));
+            cars.extend(drive.cars_detailed(t, self.slow as f64));
         }
         // Front to back along each link, so queues stack up behind the
         // first car instead of piling onto one spot.
@@ -552,14 +583,16 @@ impl Sim {
     }
 
     /// What each approach of [`Sim::signals`] shows at `t_ms` on `day`, as
-    /// shown with [`Sim::cars_at`]: 0 green, 1 amber, 2 red.
+    /// shown with [`Sim::cars_at`] at the pace set by
+    /// [`Sim::set_slow_motion`]: 0 green, 1 amber, 2 red.
     ///
     /// In slow motion every car runs on its own clock, so no single moment
     /// fits them all. Each junction is shown at the moment of the car
     /// closest to getting through it, so that car always obeys its light,
     /// and any approach where a car is held shows red (or amber) for it.
     /// A junction with no car near shows the clock slowed like the cars.
-    pub fn signal_lights(&self, t_ms: f64, slow: f64, day: u32) -> Vec<u8> {
+    pub fn signal_lights(&self, t_ms: f64, day: u32) -> Vec<u8> {
+        let slow = self.slow as f64;
         let n = self.city.network.node_count();
         let mut reference: Vec<Option<(f32, u32, u64)>> = vec![None; n];
         let mut held: Vec<Option<lc_movement::Light>> = vec![None; self.city.network.edge_count()];
@@ -627,14 +660,16 @@ impl Sim {
 
     /// People walking or cycling at `t_ms` (ms since midnight) during the
     /// last traffic day, [`PERSON_STRIDE`] floats each:
-    /// `[x, y, dir_x, dir_y, mode, id]` with mode 0 walking, 1 cycling.
-    /// Empty before the first traffic day. `slow` stretches each trip's
-    /// pace as in [`Sim::cars_at`].
-    pub fn people_at(&self, t_ms: f64, slow: f64, day: u32) -> Vec<f32> {
+    /// `[x, y, dir_x, dir_y, mode, id, street]` with mode 0 walking,
+    /// 1 cycling, and street the `STREET_*` kind of the street they are on.
+    /// Empty before the first traffic day. People move at the pace set by
+    /// [`Sim::set_slow_motion`].
+    pub fn people_at(&self, t_ms: f64, day: u32) -> Vec<f32> {
         let mut out = Vec::new();
+        let g = &self.city.network;
         for (_, foot, t) in self.replay(t_ms, day) {
             let Some(foot) = foot else { continue };
-            for p in foot.slowed(t, slow) {
+            for p in foot.slowed(t, self.slow as f64) {
                 let mut frac = p.frac;
                 if frac >= 1.0 && self.signals.at(p.to).is_some() {
                     // Waiting at the kerb for the walk signal.
@@ -645,11 +680,16 @@ impl Sim {
                     frac = ((len - back) / len).max(0.0);
                 }
                 self.push_mover(&mut out, p.from, p.to, frac);
-                let mode = match p.mode {
-                    FootMode::Walk => 0.0,
-                    FootMode::Bike => 1.0,
+                let (mode, profile) = match p.mode {
+                    FootMode::Walk => (0.0, Profile::Walk),
+                    FootMode::Bike => (1.0, Profile::Bike),
                 };
-                out.extend_from_slice(&[mode, p.trip as f32]);
+                let street = g
+                    .find_edge(p.from, p.to, profile, None)
+                    .map_or(STREET_LOCAL, |e| {
+                        street_code(StreetKind::of_edge(g.edge(e)))
+                    });
+                out.extend_from_slice(&[mode, p.trip as f32, street as f32]);
             }
         }
         out
@@ -657,13 +697,14 @@ impl Sim {
 
     /// Transit vehicles in service at `t_ms` by their timetable,
     /// [`MOVER_STRIDE`] + 1 floats each: `[x, y, dir_x, dir_y, kind]` with
-    /// kind 0 bus, 1 tram, 2 metro, 3 rail. With `slow` above 1, every
-    /// `slow`-th trip is shown running that many times slower, so lines
-    /// keep their true number of vehicles but stay easy to follow.
-    pub fn transit_at(&self, t_ms: f64, slow: f64) -> Vec<f32> {
+    /// kind 0 bus, 1 tram, 2 metro, 3 rail. At the pace set by
+    /// [`Sim::set_slow_motion`], one trip in that many is shown running
+    /// that many times slower, so lines keep their true number of
+    /// vehicles.
+    pub fn transit_at(&self, t_ms: f64) -> Vec<f32> {
         let tt = &self.city.timetable;
         let mut out = Vec::new();
-        let slow = slow.round().max(1.0) as u32;
+        let slow = self.slow;
         // Every day runs the same timetable: yesterday's late trips are the
         // ones still under way a day later.
         let t = t_ms.max(0.0) as u64;
@@ -672,9 +713,16 @@ impl Sim {
         for v in today.into_iter().chain(yesterday) {
             let route = &tt.routes[v.route as usize];
             let i = v.stop_index as usize;
-            let a = tt.stops[route.stops[i] as usize].node;
-            let b = tt.stops[route.stops[(i + 1).min(route.stops.len() - 1)] as usize].node;
-            self.push_mover(&mut out, a, b, v.fraction);
+            match route.path.get(i) {
+                // Along the streets between the stops, at the same share of
+                // the way as of the run time.
+                Some(hop) => self.push_along(&mut out, hop, v.fraction),
+                None => {
+                    let a = tt.stops[route.stops[i] as usize].node;
+                    let b = tt.stops[route.stops[(i + 1).min(route.stops.len() - 1)] as usize].node;
+                    self.push_mover(&mut out, a, b, v.fraction);
+                }
+            }
             out.push(match route.vehicle {
                 Vehicle::Bus => 0.0,
                 Vehicle::Tram => 1.0,
@@ -757,6 +805,7 @@ impl Sim {
             approaches: Vec::new(),
             stop_back_m: Vec::new(),
             earlier: None,
+            slow: 1,
         };
         sim.refresh();
         sim
@@ -843,12 +892,41 @@ impl Sim {
             .filter(|&l| l != lc_movement::Light::Green)
     }
 
+    /// A vehicle `frac` of the way along `nodes` by length.
+    fn push_along(&self, out: &mut Vec<f32>, nodes: &[u32], frac: f32) {
+        let pos = self.city.network.positions();
+        let seg = |w: &[u32]| {
+            let (p, q) = (pos[w[0] as usize], pos[w[1] as usize]);
+            (q[0] - p[0]).hypot(q[1] - p[1])
+        };
+        let total: f32 = nodes.windows(2).map(seg).sum();
+        let mut left = frac.clamp(0.0, 1.0) * total;
+        let last = nodes.len().saturating_sub(2);
+        for (k, w) in nodes.windows(2).enumerate() {
+            let len = seg(w);
+            if left <= len || k == last {
+                return self.push_mover(out, w[0], w[1], (left / len.max(1e-6)).min(1.0));
+            }
+            left -= len;
+        }
+    }
+
     fn push_mover(&self, out: &mut Vec<f32>, a: u32, b: u32, frac: f32) {
         let pos = self.city.network.positions();
         let ([ax, ay], [bx, by]) = (pos[a as usize], pos[b as usize]);
         let (dx, dy) = (bx - ax, by - ay);
         let len = (dx * dx + dy * dy).sqrt().max(1e-6);
         out.extend_from_slice(&[ax + dx * frac, ay + dy * frac, dx / len, dy / len]);
+    }
+}
+
+fn street_code(kind: StreetKind) -> u32 {
+    match kind {
+        StreetKind::Removed => STREET_REMOVED,
+        StreetKind::CarFree => STREET_CAR_FREE,
+        StreetKind::Expressway => STREET_EXPRESSWAY,
+        StreetKind::Avenue => STREET_AVENUE,
+        StreetKind::Local => STREET_LOCAL,
     }
 }
 
@@ -861,6 +939,36 @@ fn street_kind(kind: u32) -> Option<StreetKind> {
         STREET_REMOVED => StreetKind::Removed,
         _ => return None,
     })
+}
+
+/// A line vehicle by its number from the viewer: 0 bus, 1 tram, 2 metro.
+fn vehicle_of(n: u32) -> Option<Vehicle> {
+    match n {
+        0 => Some(Vehicle::Bus),
+        1 => Some(Vehicle::Tram),
+        2 => Some(Vehicle::Metro),
+        _ => None,
+    }
+}
+
+/// Hops joined into one run of nodes, each shared stop once.
+fn join_hops<'a>(hops: impl Iterator<Item = &'a [u32]>, first: Option<u32>) -> Vec<u32> {
+    let mut out: Vec<u32> = first.into_iter().collect();
+    for hop in hops {
+        out.extend_from_slice(&hop[1..]);
+    }
+    out
+}
+
+/// Every node route `r` passes, stops included, as strings for JSON.
+fn route_path(r: &lc_transit::Route, tt: &lc_transit::Timetable) -> Vec<String> {
+    let first = r.stops.first().map(|&s| tt.stops[s as usize].node);
+    let nodes = if r.path.is_empty() {
+        r.stops.iter().map(|&s| tt.stops[s as usize].node).collect()
+    } else {
+        join_hops(r.path.iter().map(|h| h.as_slice()), first)
+    };
+    nodes.iter().map(|n| n.to_string()).collect()
 }
 
 fn vehicle_name(v: Vehicle) -> &'static str {
@@ -889,6 +997,28 @@ fn json_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The movers at `t_ms` with everything `slow` times slower.
+    fn cars(sim: &mut Sim, t_ms: f64, slow: f64) -> Vec<f32> {
+        let day = sim.day();
+        cars_on(sim, t_ms, slow, day)
+    }
+    fn cars_on(sim: &mut Sim, t_ms: f64, slow: f64, day: u32) -> Vec<f32> {
+        sim.set_slow_motion(slow);
+        sim.cars_at(t_ms, day)
+    }
+    fn people(sim: &mut Sim, t_ms: f64, slow: f64) -> Vec<f32> {
+        let day = sim.day();
+        people_on(sim, t_ms, slow, day)
+    }
+    fn people_on(sim: &mut Sim, t_ms: f64, slow: f64, day: u32) -> Vec<f32> {
+        sim.set_slow_motion(slow);
+        sim.people_at(t_ms, day)
+    }
+    fn transit(sim: &mut Sim, t_ms: f64, slow: f64) -> Vec<f32> {
+        sim.set_slow_motion(slow);
+        sim.transit_at(t_ms)
+    }
 
     #[test]
     fn sandbox_starts_empty_with_streets_and_lines() {
@@ -948,7 +1078,7 @@ mod tests {
         let mut stopped = 0;
         for m in 0..120 {
             let t = 7.5 * 3.6e6 + m as f64 * 7_000.0;
-            let lights = sim.signal_lights(t, 1.0, sim.day());
+            let lights = sim.signal_lights(t, sim.day());
             assert_eq!(lights.len(), approaches.len() / 3);
             // At real pace everyone shares one clock: the two phases of a
             // junction are never open together.
@@ -962,7 +1092,7 @@ mod tests {
                 assert!(open.len() <= 1, "junction {n} open both ways at {t}");
             }
             // Nobody is shown in a junction box on the approach facing red.
-            let cars = sim.cars_at(t, 1.0, sim.day());
+            let cars = sim.cars_at(t, sim.day());
             for c in cars.chunks(CAR_STRIDE) {
                 for (a, &l) in approaches.chunks(3).zip(&lights) {
                     if l != 2 {
@@ -1031,7 +1161,7 @@ mod tests {
         for _ in 0..10 {
             sim.grow_day();
         }
-        assert!(sim.cars_at(8.0 * 3.6e6, 1.0, sim.day()).is_empty());
+        assert!(cars(&mut sim, 8.0 * 3.6e6, 1.0).is_empty());
         sim.traffic_day();
         let max = 39.0 * 100.0;
         let on_map = |v: &[f32], stride: usize| {
@@ -1044,10 +1174,10 @@ mod tests {
         // The morning peak (any minute 7 to 9 am) has more cars than 3 am.
         // A young town is compact and mostly walks, so few drive at once.
         let peak = (0..120)
-            .map(|m| sim.cars_at(7.0 * 3.6e6 + m as f64 * 60_000.0, 1.0, sim.day()))
+            .map(|m| cars(&mut sim, 7.0 * 3.6e6 + m as f64 * 60_000.0, 1.0))
             .max_by_key(|c| c.len())
             .unwrap();
-        let night = sim.cars_at(3.0 * 3.6e6, 1.0, sim.day());
+        let night = cars(&mut sim, 3.0 * 3.6e6, 1.0);
         assert!(
             !peak.is_empty() && peak.len() > night.len(),
             "{} vs {}",
@@ -1055,25 +1185,27 @@ mod tests {
             night.len()
         );
         assert!(on_map(&peak, CAR_STRIDE));
-        let walkers = sim.people_at(8.0 * 3.6e6, 1.0, sim.day());
+        let walkers = people(&mut sim, 8.0 * 3.6e6, 1.0);
         assert!(!walkers.is_empty() && on_map(&walkers, PERSON_STRIDE));
-        assert!(sim.people_at(3.0 * 3.6e6, 1.0, sim.day()).len() < walkers.len());
+        // Everyone is on a street people may use: never an expressway.
+        assert!(walkers.chunks(PERSON_STRIDE).all(|p| {
+            let k = p[PERSON_STRIDE - 1] as u32;
+            k == STREET_LOCAL || k == STREET_AVENUE || k == STREET_CAR_FREE
+        }));
+        assert!(people(&mut sim, 3.0 * 3.6e6, 1.0).len() < walkers.len());
         // Slow motion: trips last longer, so more are under way at once.
-        assert!(sim.people_at(8.0 * 3.6e6, 30.0, sim.day()).len() > walkers.len());
+        assert!(people(&mut sim, 8.0 * 3.6e6, 30.0).len() > walkers.len());
+        assert!(cars(&mut sim, 8.0 * 3.6e6, 30.0).len() > cars(&mut sim, 8.0 * 3.6e6, 1.0).len());
+        let running = transit(&mut sim, 8.0 * 3.6e6, 1.0);
+        assert!(!running.is_empty() && on_map(&running, MOVER_STRIDE + 1));
         assert!(
-            sim.cars_at(8.0 * 3.6e6, 30.0, sim.day()).len()
-                > sim.cars_at(8.0 * 3.6e6, 1.0, sim.day()).len()
-        );
-        let transit = sim.transit_at(8.0 * 3.6e6, 1.0);
-        assert!(!transit.is_empty() && on_map(&transit, MOVER_STRIDE + 1));
-        assert!(
-            sim.transit_at(2.0 * 3.6e6, 1.0).is_empty(),
+            transit(&mut sim, 2.0 * 3.6e6, 1.0).is_empty(),
             "no service at 2 am"
         );
         // Slowed, lines keep about as many vehicles as really run (once the
         // first slowed trips of the morning are all under way).
-        let slowed = sim.transit_at(18.0 * 3.6e6, 30.0).len() as f32;
-        let real = sim.transit_at(18.0 * 3.6e6, 1.0).len() as f32;
+        let slowed = transit(&mut sim, 18.0 * 3.6e6, 30.0).len() as f32;
+        let real = transit(&mut sim, 18.0 * 3.6e6, 1.0).len() as f32;
         assert!(
             slowed > 0.5 * real && slowed < 1.5 * real,
             "{slowed} vs {real}"
@@ -1173,19 +1305,117 @@ mod tests {
         assert!(sim.households() > 0);
         sim.traffic_day();
         // Some car is on the road at some point in the day if any drove.
-        let driving = (0..96).any(|q| {
-            !sim.cars_at(q as f64 * 15.0 * 60_000.0, 1.0, sim.day())
-                .is_empty()
-        });
+        let driving = (0..96).any(|q| !cars(&mut sim, q as f64 * 15.0 * 60_000.0, 1.0).is_empty());
         assert!(driving || sim.link_volume().iter().all(|&v| v == 0));
         // Editing after a traffic day drops the stale replay.
         assert!(sim.draw_street(0.0, 900.0, 800.0, 900.0, STREET_AVENUE));
-        assert!(
-            sim.cars_at(8.0 * 3.6e6, 1.0, sim.day()).is_empty() && sim.link_volume().is_empty()
-        );
+        assert!(cars(&mut sim, 8.0 * 3.6e6, 1.0).is_empty() && sim.link_volume().is_empty());
         assert!(sim.undo() && sim.undo());
         assert!(sim.drawn_lines_json() == "[]");
         assert!(!sim.remove_line(0));
+    }
+
+    /// Movers at a time and pace, as the helpers above give them.
+    type Movers = fn(&mut Sim, f64, f64) -> Vec<f32>;
+
+    /// Mean speed on screen, metres per second of clock, of the movers
+    /// `at` returns: each one followed over 4 clock seconds, by its id, or
+    /// without one (buses and trams) by the nearest one 4 seconds on.
+    fn speed_on_screen(
+        sim: &mut Sim,
+        slow: f64,
+        stride: usize,
+        id: Option<usize>,
+        at: Movers,
+    ) -> f64 {
+        const DT: f64 = 4000.0;
+        let (mut dist, mut n) = (0.0, 0);
+        for q in 0..72 {
+            let t = 7.0 * 3.6e6 + q as f64 * 600_000.0;
+            let (a, b) = (at(sim, t, slow), at(sim, t + DT, slow));
+            for m in a.chunks(stride) {
+                let d = b
+                    .chunks(stride)
+                    .filter(|o| id.is_none_or(|i| o[i] == m[i]))
+                    .map(|o| ((o[0] - m[0]).hypot(o[1] - m[1])) as f64)
+                    .fold(f64::INFINITY, f64::min);
+                if d < 300.0 {
+                    dist += d;
+                    n += 1;
+                }
+            }
+        }
+        assert!(n > 20, "too few movers to measure ({n})");
+        dist / n as f64 / (DT / 1000.0)
+    }
+
+    #[test]
+    fn every_mode_slows_by_the_same_factor() {
+        let mut sim = Sim::new(7);
+        for _ in 0..10 {
+            sim.grow_day();
+        }
+        sim.traffic_day();
+        let modes: [(&str, usize, Option<usize>, Movers); 3] = [
+            ("cars", CAR_STRIDE, Some(CAR_STRIDE - 1), cars),
+            ("people", PERSON_STRIDE, Some(PERSON_STRIDE - 1), people),
+            ("buses and trams", MOVER_STRIDE + 1, None, transit),
+        ];
+        let mut real = Vec::new();
+        for (name, stride, id, at) in modes {
+            let fast = speed_on_screen(&mut sim, 1.0, stride, id, at);
+            let slowed = speed_on_screen(&mut sim, 5.0, stride, id, at);
+            let factor = fast / slowed;
+            assert!(
+                (4.0..6.0).contains(&factor),
+                "{name} slowed {factor:.2}× instead of 5×"
+            );
+            real.push(fast);
+        }
+        // Cars outpace people at any pace, as on real streets.
+        assert!(
+            real[0] > 2.0 * real[1],
+            "cars {:.1} m/s, people {:.1} m/s",
+            real[0],
+            real[1]
+        );
+    }
+
+    #[test]
+    fn buses_run_and_show_along_the_streets_between_stops() {
+        let mut sim = Sim::blank(9);
+        sim.set_slow_motion(1.0);
+        for i in 0..=3 {
+            let v = i as f32 * 100.0;
+            assert!(sim.draw_street(0.0, v, 300.0, v, STREET_LOCAL));
+            assert!(sim.draw_street(v, 0.0, v, 300.0, STREET_LOCAL));
+        }
+        // Opposite corners of the whole grid: 424 m across, 600 m by road.
+        let a = sim.nearest_node(0.0, 0.0, 5.0) as u32;
+        let b = sim.nearest_node(300.0, 300.0, 5.0) as u32;
+        let preview = sim.line_path(0, vec![a, b]);
+        assert_eq!(preview.len(), 7, "six blocks along the streets");
+        assert!(sim.add_line(0, vec![a, b], 5));
+        let lines = sim.lines_json();
+        let want = preview
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(lines.contains(&format!("\"path\":[{want}]")), "{lines}");
+        assert!(lines.contains(&format!("\"nodes\":[{a},{b}]")));
+        // Every bus in service is on a street (x or y a multiple of 100),
+        // never cutting across a block.
+        let mut seen = 0;
+        for q in 0..600 {
+            let t = 5.0 * 3.6e6 + q as f64 * 1_000.0;
+            for v in sim.transit_at(t).chunks(MOVER_STRIDE + 1) {
+                let on = |c: f32| (c / 100.0 - (c / 100.0).round()).abs() < 1e-3;
+                assert!(on(v[0]) || on(v[1]), "bus off the street at {v:?}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 100);
     }
 
     #[test]
@@ -1198,21 +1428,21 @@ mod tests {
         let before = sim.day();
         let h = 3.6e6;
         // Slowed down, the evening's trips are still under way after midnight.
-        let late_people = sim.people_at(24.5 * h, 30.0, before);
-        let late_cars = sim.cars_at(24.5 * h, 30.0, before);
+        let late_people = people_on(&mut sim, 24.5 * h, 30.0, before);
+        let late_cars = cars_on(&mut sim, 24.5 * h, 30.0, before);
         assert!(!late_people.is_empty() || !late_cars.is_empty());
-        let evening = sim.people_at(21.0 * h, 30.0, before);
+        let evening = people_on(&mut sim, 21.0 * h, 30.0, before);
         sim.live_day();
         let today = sim.day();
         assert_eq!(today, before + 1);
         // The day before can still be shown until the viewer's clock gets
         // to midnight, exactly as it was.
-        assert_eq!(sim.people_at(21.0 * h, 30.0, before), evening);
+        assert_eq!(people_on(&mut sim, 21.0 * h, 30.0, before), evening);
         // Its late trips carry on into the new day.
-        assert!(sim.people_at(0.5 * h, 30.0, today).len() >= late_people.len());
-        assert!(sim.cars_at(0.5 * h, 30.0, today).len() >= late_cars.len());
+        assert!(people_on(&mut sim, 0.5 * h, 30.0, today).len() >= late_people.len());
+        assert!(cars_on(&mut sim, 0.5 * h, 30.0, today).len() >= late_cars.len());
         // Older days are gone.
-        assert!(sim.people_at(12.0 * h, 1.0, before - 1).is_empty());
+        assert!(people_on(&mut sim, 12.0 * h, 1.0, before - 1).is_empty());
     }
 
     #[test]

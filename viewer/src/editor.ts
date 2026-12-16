@@ -48,6 +48,10 @@ export class Editor {
   private tangent?: Point;
   /** Line being drawn: chosen stop nodes. */
   private stops: number[] = [];
+  /** The way the simulation says the line being drawn runs, by stops key. */
+  private routed = { key: "", path: [] as number[] };
+  /** Key of the last way asked for. */
+  private asked = "";
   private cursor?: Point;
   private positions: Float32Array = new Float32Array();
   /** [a, b, kind, edge] per street, as the simulation reports them. */
@@ -68,6 +72,8 @@ export class Editor {
     canvas: HTMLCanvasElement,
     /** Sends an edit; false if the simulation is busy. */
     private send: (m: ToWorker) => boolean,
+    /** Sends a question that changes nothing, such as a line's way. */
+    private ask: (m: ToWorker) => void = () => {},
   ) {
     for (const b of document.querySelectorAll<HTMLButtonElement>("#tools button[data-tool]")) {
       b.onclick = () => this.choose(b);
@@ -523,8 +529,8 @@ export class Editor {
     } else if (this.tool === "line" && this.stops.length) {
       const pts = this.stops.map((n) => this.node(n));
       const hover = this.cursor ? this.nearestNode(this.cursor, STOP_PICK_M) : -1;
-      const trail: Point[] = hover >= 0 ? [...pts, this.node(hover)] : pts;
-      this.view.setPreview(trail, pts, lineColor(`x ${10 + this.vehicle}`, VEHICLE_NAMES[this.vehicle]), 5);
+      const way = hover >= 0 && hover !== this.stops[this.stops.length - 1] ? [...this.stops, hover] : this.stops;
+      this.view.setPreview(this.wayOf(way), pts, lineColor(`x ${10 + this.vehicle}`, VEHICLE_NAMES[this.vehicle]), 5);
     } else if (this.tool === "road" && this.cursor && this.editable) {
       this.view.setPreview([], [this.snapPoint(this.cursor)], ROAD_COLOR[this.kind], 6);
     } else if (this.tool === "signal" && this.cursor) {
@@ -537,6 +543,28 @@ export class Editor {
     } else {
       this.view.setPreview([], [], 0, 0);
     }
+  }
+
+  /**
+   * The preview of a line through `stops`: along the streets, as the
+   * simulation routes it once it has answered; straight until then. Empty
+   * if no vehicle of this kind can run it.
+   */
+  private wayOf(stops: number[]): Point[] {
+    if (stops.length < 2) return stops.map((n) => this.node(n));
+    const key = `${this.vehicle}:${stops.join(",")}`;
+    if (this.routed.key === key) return this.routed.path.map((n) => this.node(n));
+    if (this.asked !== key) {
+      this.asked = key;
+      this.ask({ type: "linePath", vehicle: this.vehicle, stops, key });
+    }
+    return stops.map((n) => this.node(n));
+  }
+
+  /** The simulation's answer to a `linePath` question. */
+  routePreview(key: string, path: number[]) {
+    this.routed = { key, path };
+    if (this.tool === "line" && this.stops.length) this.showPreview();
   }
 
   private showLines(drawn: DrawnLine[]) {
