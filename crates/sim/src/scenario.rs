@@ -5099,7 +5099,7 @@ fn local_recut_town(seed: u64) -> Metrics {
 fn an_edit_recuts_only_the_land_near_it() -> Scenario {
     Scenario {
         name: "an_edit_recuts_only_the_land_near_it",
-        description: "A town on a 200 m grid grows for 10 days, then the player draws a 200 m street across one block. Lots are cut afresh only within reach of the edit (a lot's depth plus a courtyard behind the changed frontage), the way a real subdivision touches only the land it crosses: every lot more than 300 m from the new street keeps its exact shape, no building away from it is lost, the new street gains lots of its own, and the town loses no more buildings than re-cutting all of it would (which re-cuts some 1,600 empty lots far from the edit). On Harbour Point this makes a street edit about 45 times faster (18 ms instead of 820 ms).",
+        description: "A town on a 200 m grid grows for 10 days, then the player draws a 200 m street across one block. Lots are cut afresh only within reach of the edit (a lot's depth plus a courtyard behind the changed frontage), the way a real subdivision touches only the land it crosses: every lot more than 300 m from the new street keeps its exact shape, no building away from it is lost, the new street gains lots of its own, and the town loses no more buildings than re-cutting all of it would (which re-cuts over a thousand empty lots far from the edit). On Harbour Point this makes a street edit about 14 times faster (60 ms instead of 850 ms).",
         seed: 5,
         seeds: 1,
         days: 0,

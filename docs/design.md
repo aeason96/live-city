@@ -193,7 +193,9 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   change (a lot's greatest depth plus a courtyard behind the changed
   frontage) is cut again; every lot beyond keeps its exact shape, and the
   sides of re-cut lots are re-laid whole so frontage is covered as fully as a
-  city-wide cut (`lc_land::lots::frontage_lots_where`, oracle tests in
+  city-wide cut; empty lots further off that a new street closed a block
+  behind reach as deep as a fresh cut would make them
+  (`lc_land::lots::frontage_lots_where`, oracle tests in
   `local_layout_tests`). A new terrain re-cuts everything. Scenario
   `an_edit_recuts_only_the_land_near_it`.
 
