@@ -5,10 +5,13 @@
 //! on dry land. The player points at a street; the station goes on the
 //! side of the street they point at, facing along it, at the nearest spot
 //! where it fits, and the street gets a node there for its stop. The lots
-//! under it are not built on.
+//! under it are not built on. It takes empty and privately built lots, but
+//! never a park, a public building or another station (see
+//! [`lc_land::ground::rule`]).
 
 use crate::editor::street_modes;
 use crate::{City, Station, StreetKind};
+use lc_land::ground::Claim;
 use lc_network::NodeId;
 use lc_transit::Vehicle;
 
@@ -98,45 +101,7 @@ pub fn footprint(at: [f32; 2], siting: Siting, e: Extent) -> [[f32; 2]; 4] {
     ]
 }
 
-/// Whether two convex quadrilaterals overlap by more than a sliver
-/// (separating axes; touching edges do not count).
-pub fn quads_overlap(a: &[[f32; 2]; 4], b: &[[f32; 2]; 4]) -> bool {
-    const SLIVER_M: f32 = 0.05;
-    for quad in [a, b] {
-        for i in 0..4 {
-            let (p, q) = (quad[i], quad[(i + 1) % 4]);
-            let len = (q[0] - p[0]).hypot(q[1] - p[1]);
-            if len < 1e-6 {
-                continue;
-            }
-            let n = [-(q[1] - p[1]) / len, (q[0] - p[0]) / len];
-            let span = |c: &[[f32; 2]; 4]| {
-                c.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| {
-                    let d = v[0] * n[0] + v[1] * n[1];
-                    (lo.min(d), hi.max(d))
-                })
-            };
-            let (a0, a1) = span(a);
-            let (b0, b1) = span(b);
-            if a1 - b0 <= SLIVER_M || b1 - a0 <= SLIVER_M {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// The paved band of a street from `p` to `q`, `half` metres each side.
-fn band(p: [f32; 2], q: [f32; 2], half: f32) -> [[f32; 2]; 4] {
-    let len = (q[0] - p[0]).hypot(q[1] - p[1]).max(1e-6);
-    let (nx, ny) = (-(q[1] - p[1]) / len * half, (q[0] - p[0]) / len * half);
-    [
-        [p[0] + nx, p[1] + ny],
-        [q[0] + nx, q[1] + ny],
-        [q[0] - nx, q[1] - ny],
-        [p[0] - nx, p[1] - ny],
-    ]
-}
+pub use lc_land::ground::{band, quads_overlap};
 
 /// A street of the map, once per pair of nodes.
 #[derive(Clone, Copy)]
@@ -311,9 +276,16 @@ impl City {
             )
             .filter(|q| near(q))
             .collect();
-        // Clear of every other street, every other station and the water.
+        // Ground the city keeps for itself (parks, public buildings, other
+        // stations) is never taken: see [`lc_land::ground::rule`]. The
+        // streets are checked above, all but the stretch it stands on.
+        let ground = self.ground_with(false);
+        let ground_ok = |fp: &[[f32; 2]; 4]| ground.verdict(fp, Claim::Station, &[]).fits();
+        // Clear of every other street, every other station, the city's
+        // own ground and the water.
         let clear_at = |fp: &[[f32; 2]; 4]| {
             !obstacles.iter().any(|q| quads_overlap(fp, q))
+                && ground_ok(fp)
                 && self.terrain.as_ref().is_none_or(|t| {
                     let mid = [(fp[0][0] + fp[2][0]) / 2.0, (fp[0][1] + fp[2][1]) / 2.0];
                     !fp.iter().copied().chain([mid]).any(|c| t.is_water(c))

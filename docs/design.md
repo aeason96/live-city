@@ -177,6 +177,16 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   triggers building.
 - **Third spaces** (plazas, parks, cafes, libraries, markets) are destinations
   in activity chains; their use raises land value and happiness.
+- **One record of the ground.** Streets, stations, lots (empty, built, or kept
+  by the city as a park or public building) and park on open ground each
+  claim ground. `lc_land::ground` holds every claim in one spatial index, and
+  one table (`lc_land::ground::rule`) says for every pair whether a new claim
+  takes the ground or is blocked: a street can be drawn through anything (lots
+  are cut afresh, the city's parks and public buildings move onto what is
+  left), a station buys out empty and built lots but never takes a park, a
+  public building or another station, and park only goes on open ground. A
+  new tool adds its claim to the record and a row to the table, not checks of
+  its own. Scenario `the_city_keeps_its_own_ground`.
 
 ## Economy and policies
 
