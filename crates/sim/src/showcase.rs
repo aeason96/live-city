@@ -34,6 +34,11 @@ pub struct Showcase {
     pub style: TownStyle,
     /// Tallest buildings allowed, floors.
     pub max_floors: u8,
+    /// Densest building allowed, floor area over lot area; `None` keeps
+    /// the default.
+    pub max_far: Option<f32>,
+    /// Most of a lot a building may cover; `None` keeps the default.
+    pub max_lot_coverage: Option<f32>,
     /// Parking charge per car trip, dollars.
     pub parking_price: f64,
     /// Transit fare, dollars.
@@ -54,6 +59,12 @@ impl Showcase {
         let mut city = town_styled(self.seed, terrain, 6_000.0, &self.style);
         city.base_jobs = self.base_jobs;
         city.policies.max_floors = self.max_floors;
+        if let Some(far) = self.max_far {
+            city.policies.max_far = far;
+        }
+        if let Some(cover) = self.max_lot_coverage {
+            city.policies.max_lot_coverage = cover;
+        }
         city.policies.parking_price = self.parking_price;
         city.policies.transit_fare = self.transit_fare;
         city
@@ -73,6 +84,8 @@ pub fn all() -> Vec<Showcase> {
             days: 120,
             base_jobs: 6_000,
             style: TownStyle { spokes: Some(6), reach_m: 1_250.0, ..radial.clone() },
+            max_far: None,
+            max_lot_coverage: None,
             max_floors: 8,
             parking_price: 1.0,
             transit_fare: 2.0,
@@ -86,6 +99,8 @@ pub fn all() -> Vec<Showcase> {
             days: 120,
             base_jobs: 6_000,
             style: TownStyle { shore: true, spokes: Some(7), reach_m: 1_250.0, ..radial.clone() },
+            max_far: None,
+            max_lot_coverage: None,
             max_floors: 10,
             parking_price: 1.0,
             transit_fare: 2.0,
@@ -105,6 +120,8 @@ pub fn all() -> Vec<Showcase> {
                 metro: true,
                 ..radial.clone()
             },
+            max_far: None,
+            max_lot_coverage: None,
             max_floors: 16,
             parking_price: 3.0,
             transit_fare: 1.5,
@@ -118,6 +135,8 @@ pub fn all() -> Vec<Showcase> {
             days: 120,
             base_jobs: 5_000,
             style: TownStyle { spokes: Some(5), reach_m: 1_300.0, ..radial.clone() },
+            max_far: None,
+            max_lot_coverage: None,
             max_floors: 6,
             parking_price: 1.0,
             transit_fare: 2.0,
@@ -130,8 +149,30 @@ pub fn all() -> Vec<Showcase> {
             seed: 44,
             days: 140,
             base_jobs: 9_000,
-            style: TownStyle { shore: true, spokes: Some(7), reach_m: 1_300.0, metro: true, ..radial },
+            style: TownStyle { shore: true, spokes: Some(7), reach_m: 1_300.0, metro: true, ..radial.clone() },
+            max_far: None,
+            max_lot_coverage: None,
             max_floors: 14,
+            parking_price: 4.0,
+            transit_fare: 1.0,
+        },
+        Showcase {
+            id: "lanes",
+            name: "Laneside Heights",
+            blurb: "Towers as tall and dense as the rules allow, with a maze of narrow shopping lanes between them.",
+            landform: Landform::Flat,
+            seed: 31,
+            days: 150,
+            base_jobs: 20_000,
+            style: TownStyle {
+                pattern: Pattern::Superblocks,
+                reach_m: 900.0,
+                metro: true,
+                ..TownStyle::default()
+            },
+            max_floors: 30,
+            max_far: Some(12.0),
+            max_lot_coverage: Some(0.9),
             parking_price: 4.0,
             transit_fare: 1.0,
         },
