@@ -14,5 +14,6 @@ pub use accessibility::{accessibility, reach, AccessGraph, AccessParams, NO_PLAC
 pub use develop::{develop, BuildRules, Location, Market, RoundReport};
 pub use lots::{frontage_lots, Lot, LotParams, StreetSide};
 pub use parcels::{
-    Building, BuildingId, Land, Parcel, ParcelId, Public, Use, LARGE_HOME_M2, PUBLICS, USES,
+    Building, BuildingId, Land, Parcel, ParcelId, ParkCell, Public, Use, LARGE_HOME_M2,
+    PARK_CELL_M, PUBLICS, USES,
 };
