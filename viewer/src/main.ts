@@ -60,7 +60,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     return;
   }
   if (m.type === "movers") {
-    view.setMovers(m.cars, m.transit, m.people);
+    view.setMovers(m.cars, m.transit, m.people, m.lights);
     let cycling = 0;
     for (let i = 4; i < m.people.length; i += PERSON_STRIDE) cycling += m.people[i];
     const walking = m.people.length / PERSON_STRIDE - cycling;
@@ -82,8 +82,8 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       // again on the new ones and carry on to midnight.
       pending = undefined;
       view.setMovers(new Float32Array(), new Float32Array());
-      view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges);
-      editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable);
+      view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals);
+      editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.signals);
       setBusy(false);
       ahead = true;
       send({ type: "traffic" });
@@ -98,8 +98,8 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       view.setTimeOfDay(86400);
       $("congestion").textContent = "–";
     }
-    view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges);
-    editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable);
+    view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals);
+    editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.signals);
     setBusy(false);
     // Running when the streets changed: re-plan the rest of today on them.
     if (m.edit && playing && !fast()) replanToday();

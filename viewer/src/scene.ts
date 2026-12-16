@@ -6,6 +6,7 @@ import { BUILT_DAY, STRIDE as BUILDING_STRIDE, Site, buildBuildings } from "./bu
 import { hash01, liftGeometry } from "./mesh";
 import type { Line } from "./protocol";
 import { Roads } from "./roads";
+import { SignalHeads } from "./signals";
 import { Land, StreetLevels, type TerrainData } from "./terrain";
 import { Fleet } from "./vehicles";
 
@@ -39,6 +40,7 @@ export class CityScene {
   private lines = new THREE.Group();
   private preview = new THREE.Group();
   private fleet = new Fleet(20000, 400);
+  private signalHeads = new SignalHeads();
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -78,7 +80,7 @@ export class CityScene {
     s.far = 8000;
     this.scene.add(sun);
 
-    this.scene.add(this.fleet.cars, this.fleet.transit, this.fleet.walkers, this.fleet.cyclists, this.lines, this.preview);
+    this.scene.add(this.fleet.cars, this.fleet.transit, this.fleet.walkers, this.fleet.cyclists, this.lines, this.preview, this.signalHeads.group);
 
     window.addEventListener("resize", () => this.resize());
     this.resize();
@@ -213,7 +215,14 @@ export class CityScene {
   private sceneLift = (sx: number, sz: number) => this.streetHeight(sx + this.centre.x, -sz + this.centre.y);
 
   /** Redraws streets and transit lines, e.g. after an edit. */
-  setNetwork(positions: Float32Array, streets: Uint32Array, lines: Line[], heights: Float32Array = new Float32Array(), bridges?: Uint8Array) {
+  setNetwork(
+    positions: Float32Array,
+    streets: Uint32Array,
+    lines: Line[],
+    heights: Float32Array = new Float32Array(),
+    bridges?: Uint8Array,
+    signals: Uint32Array = new Uint32Array(),
+  ) {
     this.invalidate();
     this.positions = positions;
     this.bridges = bridges;
@@ -221,6 +230,7 @@ export class CityScene {
     this.land?.conform(streets, this.levels);
     this.setStreets(streets);
     const pos = (n: number) => toScene(positions[2 * n], positions[2 * n + 1], this.centre);
+    this.signalHeads.set(signals, streets, positions, pos, this.sceneLift);
     clearGroup(this.lines);
     // Each frequency line is one route per direction: draw each name once.
     const seen = new Set<string>();
@@ -347,8 +357,10 @@ export class CityScene {
    * Places cars (5 floats each), transit vehicles (5 floats each) and
    * people walking or cycling (6 floats each).
    */
-  setMovers(cars: Float32Array, transit: Float32Array, people: Float32Array = new Float32Array()) {
+  setMovers(cars: Float32Array, transit: Float32Array, people: Float32Array = new Float32Array(), lights?: Uint8Array) {
     this.invalidate();
+    // No traffic day to show: lights stay as they were (all green at first).
+    if (lights) this.signalHeads.show(lights);
     const toS = (x: number, y: number) => toScene(x, y, this.centre);
     const level = (x: number, y: number) => this.streetHeight(x, y);
     this.fleet.set(cars, transit, toS, level);

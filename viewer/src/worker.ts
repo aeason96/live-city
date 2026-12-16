@@ -15,9 +15,10 @@ function sendNetwork(edit: boolean) {
   const streets = sim.streets();
   const heights = sim.node_heights();
   const bridges = sim.street_bridges();
+  const signals = sim.signals();
   const info = sim.terrain_info();
   const terrain = !edit && info.length ? { info, ground: sim.terrain_ground(), water: sim.terrain_water() } : undefined;
-  const transfer: Transferable[] = [positions.buffer, streets.buffer, heights.buffer, bridges.buffer];
+  const transfer: Transferable[] = [positions.buffer, streets.buffer, heights.buffer, bridges.buffer, signals.buffer];
   if (terrain) transfer.push(terrain.ground.buffer, terrain.water.buffer);
   post(
     {
@@ -26,6 +27,7 @@ function sendNetwork(edit: boolean) {
       streets,
       heights,
       bridges,
+      signals,
       terrain,
       lines: JSON.parse(sim.lines_json()),
       drawn: JSON.parse(sim.drawn_lines_json()),
@@ -84,6 +86,12 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         sim?.set_street(m.a, m.b, m.kind);
         sendNetwork(true);
         break;
+      case "signal":
+        // A junction that cannot hold lights (fewer than three streets) is
+        // left as it was.
+        sim?.toggle_signal(m.node);
+        sendNetwork(true);
+        break;
       case "undo":
         sim?.undo();
         sendNetwork(true);
@@ -115,7 +123,13 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         const cars = sim.cars_at(m.t, m.slow, m.day);
         const transit = sim.transit_at(m.t, m.slow);
         const people = sim.people_at(m.t, m.slow, m.day);
-        post({ type: "movers", t: m.t, cars, transit, people }, [cars.buffer, transit.buffer, people.buffer]);
+        const lights = sim.signal_lights(m.t, m.slow, m.day);
+        post({ type: "movers", t: m.t, cars, transit, people, lights }, [
+          cars.buffer,
+          transit.buffer,
+          people.buffer,
+          lights.buffer,
+        ]);
         break;
       }
       case "policy":
