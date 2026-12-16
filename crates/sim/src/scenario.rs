@@ -112,6 +112,7 @@ pub fn all() -> Vec<Scenario> {
         saved_city_resumes_exactly(),
         layout_files_build_towns(),
         developers_respond_gradually(),
+        growth_follows_the_streets(),
     ]
 }
 
@@ -343,7 +344,7 @@ fn land_value_tax() -> Scenario {
 fn city_grows() -> Scenario {
     Scenario {
         name: "city_grows_from_its_economy",
-        description: "Empty land and 3,000 export jobs: over 120 days developers build, people move in, and the town settles where jobs, homes and workers balance.",
+        description: "Empty land and 3,000 export jobs: over 120 days developers build and people move in while jobs, homes and workers stay in balance (at least 75% of homes lived in and of jobs filled). Once the jobs are filled, export firms expand, so the town is still growing between days 80 and 120 instead of stalling at the size its first jobs support.",
         seed: 71,
         days: 0,
         build: |seed| grid_town(seed, 0),
@@ -381,9 +382,9 @@ fn city_grows() -> Scenario {
             if h40 < 500.0 || h120 <= h40 {
                 return Err(format!("town did not grow: {h40} households on day 40, {h120} on day 120"));
             }
-            // Growth should slow as the economy's jobs fill up.
-            if h120 - h80 >= h80 - h40 {
-                return Err(format!("growth is not levelling off: +{} then +{}", h80 - h40, h120 - h80));
+            // Filled jobs let export firms expand, so growth goes on.
+            if h120 <= 1.05 * h80 {
+                return Err(format!("growth stalled: {h80} households on day 80, {h120} on day 120"));
             }
             let occ = m.get("home_occupancy").unwrap();
             if occ < 0.75 {
@@ -3318,6 +3319,77 @@ fn developers_respond_gradually() -> Scenario {
                         return Err(format!("{label}: {what} {v:.0} against {base:.0}"));
                     }
                 }
+            }
+            Ok(())
+        },
+    }
+}
+
+/// The hand-written layout with its streets replaced: `spacing` metres
+/// between local streets over the same 2 km square, or none but the two
+/// avenues.
+fn street_plan(spacing: Option<u32>) -> City {
+    let mut v: serde_json::Value =
+        serde_json::from_str(HAND_WRITTEN_LAYOUT).expect("the hand-written layout parses");
+    let roads = v["roads"].as_array_mut().expect("roads");
+    roads.truncate(2);
+    if let Some(step) = spacing {
+        for at in (2000..=4000).step_by(step as usize) {
+            for (from, to) in [([2000, at], [4000, at]), ([at, 2000], [at, 4000])] {
+                roads.push(serde_json::json!({"kind": "Local", "shape": "straight", "from": from, "to": to}));
+            }
+        }
+    }
+    crate::layout::build_json(&v.to_string()).expect("the street plan builds")
+}
+
+fn growth_follows_the_streets() -> Scenario {
+    Scenario {
+        name: "growth_follows_the_streets",
+        description: "Two towns with the same seed, land and 3,000 starting export jobs but different streets grow differently, as real towns do. One with a local street every 200 m reaches people on many more lots: by day 110 it has more than 8,000 households (3,000 export jobs alone support under 5,000), because once its jobs are filled its export firms expand (at least 5% by day 110) and it is still growing (at least 10% more households from day 90 to 110). One with only two avenues fills its few lots and stays under two thirds of the gridded town's size.",
+        seed: 5,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |_| {
+            let mut m = Metrics::default();
+            for (name, plan) in [("avenues_only", None), ("grid", Some(200))] {
+                let mut c = street_plan(plan);
+                let base = c.base_jobs;
+                for day in 0..110 {
+                    if day == 90 {
+                        m.set(&format!("{name}_households_day_90"), c.population.household_count() as f64);
+                    }
+                    c.live_day(0.1);
+                }
+                m.set(&format!("{name}_households"), c.population.household_count() as f64);
+                m.set(&format!("{name}_buildings"), c.land.buildings.len() as f64);
+                m.set(&format!("{name}_base_job_growth"), c.base_jobs as f64 / base.max(1) as f64);
+                m.set(&format!("{name}_appeal"), c.appeal as f64);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let (few, many) = (g("avenues_only_households"), g("grid_households"));
+            if many < 1.5 * few {
+                return Err(format!(
+                    "the gridded town has {many} households and the avenue town {few}: streets barely matter"
+                ));
+            }
+            if many < 8_000.0 {
+                return Err(format!("the gridded town stopped at {many} households"));
+            }
+            if many < 1.1 * g("grid_households_day_90") {
+                return Err(format!(
+                    "the gridded town stalled: {} households on day 90, {many} on day 110",
+                    g("grid_households_day_90")
+                ));
+            }
+            if g("grid_base_job_growth") < 1.05 {
+                return Err(format!(
+                    "the gridded town's export jobs grew only {:.0}%",
+                    100.0 * (g("grid_base_job_growth") - 1.0)
+                ));
             }
             Ok(())
         },
