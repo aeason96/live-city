@@ -42,6 +42,8 @@ body.building #view { cursor: crosshair; }
 #tools .segmented[hidden] { display: none; }
 #tools #snap-box { display: inline-flex; gap: 10px; align-items: center; }
 #tools #snap-box[hidden] { display: none; }
+#tools #hint.bad { color: #c0392b; font-weight: 600; }
+#tools #hint.good { color: #1e8449; }
 #tools #measure { color: #1b4f72; font-weight: 600; font-variant-numeric: tabular-nums; }
 #tools #finish { background: #1e8449; border-color: #1e8449; color: #fff; }
 #hint { color: #555; }

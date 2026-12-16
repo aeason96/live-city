@@ -90,6 +90,8 @@ export type FromWorker =
       worldSize: number;
       /** True when this follows an edit (not a new city). */
       edit: boolean;
+      /** For an edit: false if it changed nothing (e.g. a road whose ends snapped together). */
+      ok?: boolean;
     }
   | {
       type: "state";

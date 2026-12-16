@@ -14,17 +14,22 @@ const playMini = $<HTMLButtonElement>("play-mini");
 const showTraffic = $<HTMLButtonElement>("show-traffic");
 const showLines = $<HTMLButtonElement>("show-lines");
 const status = $("status");
+/** Edits made while the simulation was busy, sent in order as soon as it is free. */
+const edits: ToWorker[] = [];
 const editor = new Editor(
   view,
   $<HTMLCanvasElement>("view"),
   (m) => {
-    if (busy || ahead) return false;
-    setBusy(true);
-    send(m);
-    return true;
+    edits.push(m);
+    flushEdits();
   },
   send,
 );
+function flushEdits() {
+  if (busy || ahead || !edits.length) return;
+  setBusy(true);
+  send(edits.shift()!);
+}
 const fmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
 let playing = false;
@@ -53,7 +58,12 @@ function setBusy(b: boolean) {
 }
 
 worker.onmessage = (e: MessageEvent<FromWorker>) => {
-  const m = e.data;
+  handle(e.data);
+  // Whatever just finished, a waiting edit may go now.
+  flushEdits();
+};
+
+function handle(m: FromWorker) {
   if (m.type === "error") {
     status.textContent = `Error: ${m.message}`;
     playing = false;
@@ -88,7 +98,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       pending = undefined;
       view.setMovers(new Float32Array(), new Float32Array());
       view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals);
-      editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.signals);
+      editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals);
       setBusy(false);
       ahead = true;
       send({ type: "traffic" });
@@ -104,7 +114,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       $("congestion").textContent = "–";
     }
     view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals);
-    editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.signals);
+    editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals);
     setBusy(false);
     // Running when the streets changed: re-plan the rest of today on them.
     if (m.edit && playing && !fast()) replanToday();
@@ -133,7 +143,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     clock = 0;
   }
   applyState(m);
-};
+}
 
 function applyState(m: State) {
   $("day").textContent = String(m.day);
@@ -453,6 +463,7 @@ function newCity(k: CityKind) {
   showClock();
   showPlaying();
   setBusy(true);
+  edits.length = 0;
   editor.reset();
   const landform = Number(landSelect.value);
   status.textContent =

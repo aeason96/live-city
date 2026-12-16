@@ -713,14 +713,21 @@ impl Sim {
         for v in today.into_iter().chain(yesterday) {
             let route = &tt.routes[v.route as usize];
             let i = v.stop_index as usize;
-            match route.path.get(i) {
-                // Along the streets between the stops, at the same share of
-                // the way as of the run time.
-                Some(hop) => self.push_along(&mut out, hop, v.fraction),
-                None => {
-                    let a = tt.stops[route.stops[i] as usize].node;
-                    let b = tt.stops[route.stops[(i + 1).min(route.stops.len() - 1)] as usize].node;
-                    self.push_mover(&mut out, a, b, v.fraction);
+            if let Some(bay) = v.bay {
+                // Standing at the terminus, facing the way it will leave,
+                // queued one behind the other.
+                self.push_at_terminus(&mut out, route, tt, bay);
+            } else {
+                match route.path.get(i) {
+                    // Along the streets between the stops, at the same share of
+                    // the way as of the run time.
+                    Some(hop) => self.push_along(&mut out, hop, v.fraction),
+                    None => {
+                        let a = tt.stops[route.stops[i] as usize].node;
+                        let b =
+                            tt.stops[route.stops[(i + 1).min(route.stops.len() - 1)] as usize].node;
+                        self.push_mover(&mut out, a, b, v.fraction);
+                    }
                 }
             }
             out.push(match route.vehicle {
@@ -890,6 +897,38 @@ impl Sim {
         self.signals
             .link_light(c.link as usize, c.at)
             .filter(|&l| l != lc_movement::Light::Green)
+    }
+
+    /// A vehicle standing in `bay` at `route`'s first stop: at the stop for
+    /// bay 0, each further bay one vehicle length (and a gap) behind,
+    /// facing the way the route leaves.
+    fn push_at_terminus(
+        &self,
+        out: &mut Vec<f32>,
+        route: &lc_transit::Route,
+        tt: &lc_transit::Timetable,
+        bay: u32,
+    ) {
+        let pos = self.city.network.positions();
+        let (a, b) = match route.path.first() {
+            Some(hop) => (hop[0], hop[1]),
+            None => (
+                tt.stops[route.stops[0] as usize].node,
+                tt.stops[route.stops[1] as usize].node,
+            ),
+        };
+        let ([ax, ay], [bx, by]) = (pos[a as usize], pos[b as usize]);
+        let len = (bx - ax).hypot(by - ay).max(1e-6);
+        let (dx, dy) = ((bx - ax) / len, (by - ay) / len);
+        // Vehicle length plus 3 m, as the viewer draws them.
+        let spacing = match route.vehicle {
+            Vehicle::Bus => 15.0,
+            Vehicle::Tram => 35.0,
+            Vehicle::Metro => 63.0,
+            Vehicle::Rail => 83.0,
+        };
+        let back = bay as f32 * spacing;
+        out.extend_from_slice(&[ax - dx * back, ay - dy * back, dx, dy]);
     }
 
     /// A vehicle `frac` of the way along `nodes` by length.

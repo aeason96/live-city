@@ -20,6 +20,58 @@ function toScene(x: number, y: number, centre: THREE.Vector2): [number, number] 
   return [x - centre.x, -(y - centre.y)];
 }
 
+/** Vehicle length plus a gap, metres: the spacing of bays at a terminus (as in crates/wasm). */
+const BAY_M: Record<string, number> = { bus: 15, tram: 35, metro: 63, rail: 83 };
+
+/**
+ * A line's terminus at scene point `end`, whose line leaves towards `next`:
+ * a paved stand reaching back from the last stop with room for three
+ * vehicles in a row (where they wait between trips), a platform along it
+ * with a shelter in the line's colour, and for metro an entrance pavilion.
+ */
+function terminus(
+  end: [number, number],
+  next: [number, number],
+  vehicle: string,
+  color: number,
+  lift: (x: number, z: number) => number,
+): THREE.Group {
+  const g = new THREE.Group();
+  const [ex, ez] = end;
+  const len0 = Math.hypot(ex - next[0], ez - next[1]) || 1;
+  // Unit vector pointing back, away from the line.
+  const bx = (ex - next[0]) / len0;
+  const bz = (ez - next[1]) / len0;
+  const bay = BAY_M[vehicle] ?? 15;
+  const length = 3 * bay;
+  const y = lift(ex, ez);
+  const yaw = Math.atan2(-bz, bx);
+  const concrete = new THREE.MeshLambertMaterial({ color: 0xb9b4aa, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+  const kerb = new THREE.MeshLambertMaterial({ color: 0xdedad2 });
+  const tint = new THREE.MeshLambertMaterial({ color });
+  const at = (along: number, side: number, h: number, w: number, l: number, height: number, mat: THREE.Material) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(l, height, w), mat);
+    // `along` back from the last stop, `side` metres to the right of the way out.
+    const rx = -bz;
+    const rz = bx;
+    m.position.set(ex + bx * along - rx * side, y + h + height / 2, ez + bz * along - rz * side);
+    m.rotation.y = yaw;
+    return m;
+  };
+  // The stand the vehicles wait on, centred on their lane (3 m right of the centre line).
+  g.add(at(length / 2 - bay / 2, 3, 0.05, 7, length + 4, 0.12, concrete));
+  // Platform and shelter beside it, on the passengers' side.
+  g.add(at(length / 2 - bay / 2, 8, 0.05, 3, length, 0.3, kerb));
+  g.add(at(length / 2 - bay / 2, 8.6, 3.1, 2.6, Math.min(length * 0.6, 30), 0.25, tint));
+  for (const k of [-1, 1]) g.add(at(length / 2 - bay / 2 + k * Math.min(length * 0.25, 12), 9.5, 0.35, 0.25, 0.25, 2.8, kerb));
+  if (vehicle === "metro") {
+    // Stairs down: a glass-roofed pavilion at the platform's end.
+    g.add(at(-bay / 2 + 4, 10, 0.3, 6, 8, 3.2, new THREE.MeshLambertMaterial({ color: 0x9fb8c8 })));
+    g.add(at(-bay / 2 + 4, 10, 3.5, 6.6, 8.6, 0.3, tint));
+  }
+  return g;
+}
+
 export class CityScene {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -286,6 +338,14 @@ export class CityScene {
         stop.position.set(x, 0.5 + this.sceneLift(x, z), z);
         this.lines.add(stop);
       }
+      // A terminus at each end, where vehicles lay over between trips.
+      if (way.length >= 2) {
+        const ends: [number, number][] = [
+          [way[0], way[1]],
+          [way[way.length - 1], way[way.length - 2]],
+        ];
+        for (const [end, next] of ends) this.lines.add(terminus(pos(end), pos(next), line.vehicle, color, this.sceneLift));
+      }
     }
   }
 
@@ -305,26 +365,58 @@ export class CityScene {
    * a dot on each of `dots`.
    */
   setPreview(points: [number, number][], dots: [number, number][], color: number, width: number) {
+    this.setPreviewLayers([{ line: points, width, dots, dot: Math.max(8, width), color }]);
+  }
+
+  /** Ground metres one screen pixel covers at the centre of the view, for markers of a steady size on screen. */
+  metresPerPixel(): number {
+    const d = this.camera.position.distanceTo(this.controls.target);
+    return (2 * d * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(1, window.innerHeight);
+  }
+
+  /** Shows a drawing in progress as layers drawn in order, over everything else. */
+  setPreviewLayers(layers: PreviewLayer[]) {
     this.invalidate();
     clearGroup(this.preview);
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.75, depthTest: false });
-    if (points.length >= 2) {
-      const geo = ribbons(points.length - 1, (i) => {
-        const [ax, az] = toScene(points[i][0], points[i][1], this.centre);
-        const [bx, bz] = toScene(points[i + 1][0], points[i + 1][1], this.centre);
-        return { ax, az, bx, bz, width, y: 1.5 };
-      }, this.drapeStep);
-      liftGeometry(geo, this.sceneLift);
-      this.preview.add(new THREE.Mesh(geo, mat));
+    let order = 10;
+    for (const l of layers) {
+      const mat = new THREE.MeshBasicMaterial({ color: l.color, transparent: true, opacity: l.opacity ?? 0.75, depthTest: false });
+      const add = (m: THREE.Mesh) => {
+        m.renderOrder = order;
+        this.preview.add(m);
+      };
+      if (l.line && l.line.length >= 2) {
+        const pts = l.line;
+        const geo = ribbons(pts.length - 1, (i) => {
+          const [ax, az] = toScene(pts[i][0], pts[i][1], this.centre);
+          const [bx, bz] = toScene(pts[i + 1][0], pts[i + 1][1], this.centre);
+          return { ax, az, bx, bz, width: l.width ?? 4, y: 1.5 };
+        }, this.drapeStep);
+        liftGeometry(geo, this.sceneLift);
+        add(new THREE.Mesh(geo, mat));
+      }
+      if (l.dots?.length) {
+        const r = l.dot ?? 8;
+        const geo = new THREE.CylinderGeometry(r, r, 3, 24);
+        for (const [x, y] of l.dots) {
+          const dot = new THREE.Mesh(geo, mat);
+          const [sx, sz] = toScene(x, y, this.centre);
+          dot.position.set(sx, 2 + this.streetHeight(x, y), sz);
+          add(dot);
+        }
+      }
+      if (l.rings?.length) {
+        const r = l.ring ?? 10;
+        const geo = new THREE.RingGeometry(r * 0.62, r, 40).rotateX(-Math.PI / 2);
+        for (const [x, y] of l.rings) {
+          const ring = new THREE.Mesh(geo, mat);
+          const [sx, sz] = toScene(x, y, this.centre);
+          ring.position.set(sx, 3 + this.streetHeight(x, y), sz);
+          add(ring);
+        }
+      }
+      order++;
     }
-    const dotGeo = new THREE.CylinderGeometry(Math.max(8, width), Math.max(8, width), 3, 20);
-    for (const [x, y] of dots) {
-      const dot = new THREE.Mesh(dotGeo, mat);
-      const [sx, sz] = toScene(x, y, this.centre);
-      dot.position.set(sx, 2 + this.streetHeight(x, y), sz);
-      this.preview.add(dot);
-    }
-    for (const child of this.preview.children) child.renderOrder = 10;
   }
 
   /** Rebuilds the street surfaces, e.g. after a street was changed. */
@@ -464,6 +556,21 @@ const LINE_PALETTE: Record<string, number[]> = {
 };
 
 /** A colour per line: by vehicle, varied by the number in its name. */
+/** One layer of a drawing preview: a ribbon, solid dots and flat rings, all in one colour. */
+export interface PreviewLayer {
+  line?: [number, number][];
+  /** Ribbon width, metres. */
+  width?: number;
+  dots?: [number, number][];
+  /** Dot radius, metres. */
+  dot?: number;
+  rings?: [number, number][];
+  /** Ring outer radius, metres. */
+  ring?: number;
+  color: number;
+  opacity?: number;
+}
+
 export function lineColor(name: string, vehicle: string): number {
   const palette = LINE_PALETTE[vehicle] ?? LINE_PALETTE.rail;
   const n = Number(name.match(/\d+/)?.[0] ?? 0);

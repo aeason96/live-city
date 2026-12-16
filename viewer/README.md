@@ -43,9 +43,15 @@ town, and `?land=N` picks the land (0 flat to 5 coast).
 (keys 1 to 4): **Straight** streets one after another; **Curve** (start,
 bend point, end; the next curve carries on smoothly from the last);
 **Freeform** (click points, then Enter, Build road or click the last
-point again); **Circle** (centre, then radius). Clicks snap to junctions,
-then to points on streets, then to 15° guides from the street you start
-on, then to the grid. The length or radius shows beside the hint.
+point again); **Circle** (centre, then radius). Dragging works too: drag
+a straight street from start to end, drag out a circle from its centre,
+or paint a freeform road. A ghost of the road follows the cursor, and
+the ring under it shows what the click snaps to: green joins a junction
+or street, blue sits on a 15° angle guide (drawn as a line), white is
+free or on the grid. A road that can't be built turns red and the hint
+says why. Backspace or Ctrl+Z takes back the last point. Edits made
+while the simulation is busy wait their turn (shown as grey ghosts and
+"building…") instead of being dropped.
 
 Move the map with WASD or the arrow keys, or drag (right-drag while a build tool is active). Q/E or middle-drag turn it; scroll or R/F zoom. **Grow** advances one
 day at a time (developers build, people move in). **Run a traffic day** plans
