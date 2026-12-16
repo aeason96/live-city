@@ -60,6 +60,13 @@ pub struct City {
     /// Export-sector jobs (the city's economic base): firms that sell
     /// outside the city. Shops and services then grow with population.
     pub base_jobs: u32,
+    /// How well the town connects people to jobs, as newcomers and firms
+    /// see it: 1 where its homes reach a typical share of its jobs (see
+    /// [`City::measure_appeal`]), clamped to 0.2..2. Measured each
+    /// morning of [`City::grow_day`]; it scales how many households move
+    /// in and how fast export firms expand.
+    #[serde(default = "neutral_appeal")]
+    pub appeal: f32,
     /// Share of newly arrived workers with a car in the household who
     /// take a job in another town and drive out each morning. Each frees
     /// a job in town, which someone from another town drives in to take,
@@ -151,6 +158,28 @@ impl std::fmt::Debug for StaticRouters {
 /// owning a car, roughly three workers in ten work in another town, as in
 /// many small towns.
 pub const REGIONAL_SHARE: f64 = 0.5;
+
+/// Daily growth of the export base at an appeal of 1, while firms find
+/// the workers they need (see [`City::grow_economy`]).
+pub const BASE_GROWTH_PER_DAY: f32 = 0.01;
+/// Share of the jobs firms want that may stand open before they stop
+/// expanding.
+pub const MAX_JOB_VACANCY: f32 = 0.05;
+/// Workers a household brings before the town has enough residents to
+/// measure it: about what newcomers bring.
+pub const WORKERS_PER_HOUSEHOLD: f32 = 0.9;
+/// [`City::appeal`] of a town not yet measured (and of older saves).
+fn neutral_appeal() -> f32 {
+    1.0
+}
+
+/// Share of a town's jobs that its homes typically reach, weighted by
+/// travel time (see [`City::measure_appeal`]): an appeal of 1. Demo towns
+/// on every landform measure 0.56 to 0.66 in their first 60 days.
+pub const TYPICAL_JOB_REACH: f32 = 0.6;
+/// Bounds of [`City::appeal`].
+pub const MIN_APPEAL: f32 = 0.2;
+pub const MAX_APPEAL: f32 = 2.0;
 
 /// Directions around town in which [`City::gateways`] finds a road out.
 const GATEWAY_SECTORS: usize = 8;
@@ -265,6 +294,7 @@ impl City {
             policies: Policies::default(),
             costs: Costs::default(),
             base_jobs: 0,
+            appeal: 1.0,
             regional_share: REGIONAL_SHARE,
             incommuters: Vec::new(),
             opportunities: Opportunities::default(),
@@ -646,11 +676,71 @@ impl City {
 
     /// Households the city can take in per day (see [`City::grow_day`]).
     pub fn arrivals_per_day(&self) -> f32 {
-        0.02 * self.population.household_count() as f32 + 40.0
+        (0.02 * self.population.household_count() as f32 + 40.0) * self.appeal
+    }
+
+    /// Workers per household among the town's residents (those who work
+    /// in other towns too), or [`WORKERS_PER_HOUSEHOLD`] until enough have
+    /// moved in to tell. Housing is planned for the jobs at this rate: an
+    /// assumed 1.15 where households really brought 0.92 workers left a
+    /// fifth of the jobs open with no homes built for their workers, and
+    /// growth stopped.
+    pub fn workers_per_household(&self) -> f32 {
+        let households = self.population.household_count();
+        if households < 100 {
+            return WORKERS_PER_HOUSEHOLD;
+        }
+        let workers = self
+            .population
+            .p_work
+            .iter()
+            .filter(|w| w.is_some())
+            .count();
+        (workers as f32 / households as f32).max(0.3)
+    }
+
+    /// The town's appeal (see [`City::appeal`]): the share of the town's
+    /// jobs its homes reach (after the decay with generalised travel time
+    /// in [`access`]), averaged over its housing units and relative to
+    /// [`TYPICAL_JOB_REACH`]. A share, not a count, so a town is not more
+    /// appealing merely for being big: it is for connecting the people it
+    /// has to the jobs it has, by short distances, fast streets and good
+    /// transit. A town with no homes yet has an appeal of 1.
+    pub fn measure_appeal(&self, loc: &Location) -> f32 {
+        let n = self.network.node_count();
+        let homes = self.land.units_by_node(Use::Housing, n);
+        let units: f32 = homes.iter().sum();
+        let jobs: f32 = self.opportunity_counts().0.iter().sum();
+        if units <= 0.0 || jobs <= 0.0 {
+            return neutral_appeal();
+        }
+        // Back from the log score to jobs reached.
+        let reach =
+            |score: f32| access::REF_JOBS * (score.exp() - 1.0) / (std::f32::consts::E - 1.0);
+        let sum: f32 = homes
+            .iter()
+            .enumerate()
+            .filter(|(_, &h)| h > 0.0)
+            .map(|(node, &h)| h * reach(loc.household_jobs(node)))
+            .sum();
+        let share = sum / units / jobs;
+        (share / TYPICAL_JOB_REACH).clamp(MIN_APPEAL, MAX_APPEAL)
+    }
+
+    /// Export firms expand where they can hire: when nearly every job in
+    /// town is filled, the base grows by [`BASE_GROWTH_PER_DAY`] times
+    /// the town's appeal. Where jobs stand open, firms wait for workers.
+    fn grow_economy(&mut self, openings: f32) {
+        let wanted: f32 = self.job_demand().iter().sum();
+        if self.base_jobs == 0 || openings > MAX_JOB_VACANCY * wanted {
+            return;
+        }
+        let more = (self.base_jobs as f32 * BASE_GROWTH_PER_DAY * self.appeal).round();
+        self.base_jobs += (more as u32).max(1);
     }
 
     /// Floor space developers build for, per use. Housing anticipates the
-    /// workforce the jobs will draw (1.15 workers per household) plus 5%
+    /// workforce the jobs will draw (see [`City::workers_per_household`]) plus 5%
     /// vacancy, but only as far as newcomers can fill it within
     /// [`LEASE_UP_DAYS`] at today's pace: nobody builds a town for
     /// thousands that will stand empty for months. Export firms take space
@@ -659,7 +749,7 @@ impl City {
         let full = self.job_demand();
         let total_jobs: f32 = full.iter().sum();
         let have = self.population.household_count() as f32;
-        let target = have.max(total_jobs / 1.15);
+        let target = have.max(total_jobs / self.workers_per_household());
         let households = target.min(have + self.arrivals_per_day() * LEASE_UP_DAYS);
         let share = if target > 0.0 {
             households / target
@@ -885,12 +975,16 @@ impl City {
     /// One day of growth: developers build, destinations follow the new
     /// buildings, and households move in where there are both vacant homes
     /// and vacant jobs. Arrivals are capped at 2% of the population + 40
-    /// households per day. Returns households that arrived.
+    /// households per day, scaled by the town's appeal (its access to
+    /// jobs). While nearly every job is filled, the town's export trade
+    /// grows by up to 1% a day, faster where access is better (see
+    /// [`City::grow_economy`]). Returns households that arrived.
     pub fn grow_day(&mut self, develop_share: f64) -> u32 {
         // Measured once a day: developers and newcomers both read the
         // morning's accessibility.
         self.apply_policies();
         let loc = self.location();
+        self.appeal = self.measure_appeal(&loc);
         self.develop_at(&loc, develop_share);
         self.refresh_opportunities();
         let homes = self.vacant_homes();
@@ -907,13 +1001,17 @@ impl City {
             .filter(|w| w.is_some())
             .count() as f32;
         let openings = self.job_demand().iter().sum::<f32>() - workers;
+        self.grow_economy(openings);
         let free_jobs: f32 = jobs
             .iter()
             .map(|j| j.max(0.0).floor())
             .sum::<f32>()
             .min(openings.max(0.0));
         let cap = self.arrivals_per_day();
-        let arrivals = free_homes.min(free_jobs / 1.15).min(cap).floor() as u32;
+        let arrivals = free_homes
+            .min(free_jobs / self.workers_per_household())
+            .min(cap)
+            .floor() as u32;
         if arrivals == 0 {
             return 0;
         }
