@@ -79,11 +79,20 @@ pub struct Building {
     pub floor_m2: [f32; 5],
     /// Parking spaces provided on site.
     pub parking: u32,
-    /// Simulated day it was completed.
+    /// Simulated day whose night it went up in. Crews build it through
+    /// the next day, and it takes residents and workers from the night
+    /// after that (see [`Building::is_open`]).
     pub built_day: u32,
 }
 
 impl Building {
+    /// Is it finished and taking people on `day`? A building put up on
+    /// night `d` is a construction site through day `d + 1`, so people
+    /// move in and firms hire from day `d + 2`.
+    pub fn is_open(&self, day: u64) -> bool {
+        self.built_day as u64 + 1 < day
+    }
+
     pub fn total_floor_m2(&self) -> f32 {
         self.floor_m2.iter().sum()
     }
@@ -308,6 +317,27 @@ impl Land {
             .collect()
     }
 
+    /// Floor area of one use at each network node, in finished buildings
+    /// only (see [`Building::is_open`]): what people can live, work and
+    /// shop in on `day`.
+    pub fn open_floor_by_node(&self, u: Use, node_count: usize, day: u64) -> Vec<f32> {
+        let mut out = vec![0.0; node_count];
+        for b in self.buildings.iter().filter(|b| b.is_open(day)) {
+            let node = self.parcels[b.parcel as usize].node as usize;
+            out[node] += b.floor_m2[u.index()];
+        }
+        out
+    }
+
+    /// Homes or jobs of one use at each network node, in finished
+    /// buildings only.
+    pub fn open_units_by_node(&self, u: Use, node_count: usize, day: u64) -> Vec<f32> {
+        self.open_floor_by_node(u, node_count, day)
+            .into_iter()
+            .map(|a| a / u.m2_per_unit())
+            .collect()
+    }
+
     /// Share of buildings with more than one use.
     pub fn mixed_use_share(&self) -> f64 {
         if self.buildings.is_empty() {
@@ -391,6 +421,30 @@ mod tests {
         assert_eq!(land.buildings.len(), 1);
         assert!(land.buildings[0].is_mixed_use());
         assert_eq!(land.mixed_use_share(), 1.0);
+    }
+
+    #[test]
+    fn homes_open_only_once_built() {
+        let mut land = Land::one_parcel_per_node(2, 100.0);
+        let mut floor = [0.0; 5];
+        floor[Use::Housing.index()] = 750.0;
+        land.build(Building {
+            parcel: 1,
+            footprint_m2: 250.0,
+            floors: 3,
+            floor_m2: floor,
+            parking: 0,
+            built_day: 5,
+        });
+        // Put up on night 5, built through day 6, lived in from day 7.
+        for (day, homes) in [(5, 0.0), (6, 0.0), (7, 10.0), (30, 10.0)] {
+            assert_eq!(
+                land.open_units_by_node(Use::Housing, 2, day)[1],
+                homes,
+                "day {day}"
+            );
+        }
+        assert_eq!(land.units_by_node(Use::Housing, 2)[1], 10.0);
     }
 
     #[test]
