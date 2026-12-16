@@ -93,6 +93,11 @@ pub enum Pattern {
     /// boulevards cutting across it and a tree-lined car-free promenade
     /// down the middle.
     Grand,
+    /// A grid of superblocks: avenues lined with towers round each one, a
+    /// lane running round inside them, and a mesh of narrow lanes in the
+    /// middle, like the old lane quarters left standing between the towers
+    /// of a fast-grown city.
+    Superblocks,
 }
 
 impl Default for TownStyle {
@@ -400,6 +405,9 @@ pub fn town_on(seed: u64, terrain: Terrain, size_m: f32) -> City {
 
 /// A town laid out in `style` on `terrain`, within `[0, size_m]²`.
 pub fn town_styled(seed: u64, terrain: Terrain, size_m: f32, style: &TownStyle) -> City {
+    if style.pattern == Pattern::Superblocks {
+        return superblock_town(seed, terrain, size_m, style);
+    }
     let plan = Plan::styled(seed, &terrain, size_m, style);
     let grand = style.pattern == Pattern::Grand;
     let mut rng = Rng::new(seed ^ 0x0A1D_70E1_57AE_E75A);
@@ -595,12 +603,22 @@ pub fn town_styled(seed: u64, terrain: Terrain, size_m: f32, style: &TownStyle) 
 
     promenades(&mut lay, &plan);
 
+    let mut city = lay_streets(seed, &terrain, lay.roads, &roundabouts);
+    transit(&mut city, &plan, style.metro);
+    // The ready-made town is the starting point: nothing to undo.
+    city.history.clear();
+    city
+}
+
+/// Draws `roads` as the town's street map on `terrain`, leaving out any
+/// street the land does not allow, and switches off the signals round
+/// the `roundabouts` (centres).
+fn lay_streets(seed: u64, terrain: &Terrain, roads: Vec<Road>, roundabouts: &[P]) -> City {
     // Lay the streets.
     let mut city = City::blank(seed, BASE_JOBS);
     city.set_terrain(Some(terrain.clone()));
     let mut map = city.street_map.take().expect("a blank city has a map");
-    let roads: Vec<(Vec<P>, bool, StreetKind)> = lay
-        .roads
+    let roads: Vec<(Vec<P>, bool, StreetKind)> = roads
         .into_iter()
         .map(|r| (r.points, r.closed, r.kind))
         .collect();
@@ -611,7 +629,7 @@ pub fn town_styled(seed: u64, terrain: Terrain, size_m: f32, style: &TownStyle) 
     let nodes = map.nodes.clone();
     map.streets.retain(|s| {
         let (p, q) = (nodes[s.a as usize], nodes[s.b as usize]);
-        if crosses_water(&terrain, p, q) {
+        if crosses_water(terrain, p, q) {
             return s.kind == StreetKind::Avenue;
         }
         let rise = (terrain.ground_at(q) - terrain.ground_at(p)).abs();
@@ -642,8 +660,143 @@ pub fn town_styled(seed: u64, terrain: Terrain, size_m: f32, style: &TownStyle) 
         city.signal_overrides.insert(node, false);
     }
 
-    transit(&mut city, &plan, style.metro);
-    // The ready-made town is the starting point: nothing to undo.
+    city
+}
+
+/// Side of a superblock, between the centre lines of its avenues, metres.
+const SUPERBLOCK_M: f32 = 300.0;
+
+/// A town of [`Pattern::Superblocks`]: a square grid of avenues
+/// [`SUPERBLOCK_M`] apart, as far as `style.reach_m` either way from the
+/// centre, with a local street through the middle of each superblock both
+/// ways. Every block between them is lined with streets for towers, and
+/// lanes thread through its middle: one across, and one from each side
+/// meeting it at T-junctions, so between the towers runs a maze of lanes
+/// for small shops. Metro lines run under the two avenues through the
+/// centre, trams and buses along avenues further out.
+fn superblock_town(seed: u64, terrain: Terrain, size_m: f32, style: &TownStyle) -> City {
+    let plan = Plan::styled(seed, &terrain, size_m, style);
+    let mut rng = Rng::new(seed ^ 0x5B10_C4ED_1A4E_5EED);
+    let mut lay = Layout {
+        terrain: &terrain,
+        size_m,
+        roads: Vec::new(),
+    };
+    // Lined up with the land's first boulevard direction, so the seed
+    // turns the grid.
+    let angle = plan.spokes[0];
+    let (u, v) = ([angle.cos(), angle.sin()], [-angle.sin(), angle.cos()]);
+    let n = ((style.reach_m / SUPERBLOCK_M).round() as i32).max(1);
+    let half = n as f32 * SUPERBLOCK_M;
+    let at = |a: f32, b: f32| -> P {
+        [
+            plan.centre[0] + u[0] * a + v[0] * b,
+            plan.centre[1] + u[1] * a + v[1] * b,
+        ]
+    };
+    // The avenues, edge to edge.
+    for i in -n..=n {
+        let o = i as f32 * SUPERBLOCK_M;
+        lay.add(
+            &line(at(-half, o), at(half, o), 50.0),
+            false,
+            StreetKind::Avenue,
+        );
+        lay.add(
+            &line(at(o, -half), at(o, half), 50.0),
+            false,
+            StreetKind::Avenue,
+        );
+    }
+    // A local street down the middle of each superblock both ways, so
+    // it is four blocks, each with streets on all four sides for towers.
+    for i in -n..n {
+        let o = (i as f32 + 0.5) * SUPERBLOCK_M;
+        lay.add(
+            &line(at(-half, o), at(half, o), 50.0),
+            false,
+            StreetKind::Local,
+        );
+        lay.add(
+            &line(at(o, -half), at(o, half), 50.0),
+            false,
+            StreetKind::Local,
+        );
+    }
+    // Lanes through each block, in its own frame: (a, b) from its corner,
+    // a along u. One lane crosses it one way, a little off the middle;
+    // on either side of it a lane crosses the other way, the two never
+    // in line, so they meet it at T-junctions like old lane quarters.
+    let side = SUPERBLOCK_M / 2.0;
+    let jitter = |rng: &mut Rng, lo: f32, hi: f32| lo + (hi - lo) * rng.unit_f64() as f32;
+    for i in -2 * n..2 * n {
+        for j in -2 * n..2 * n {
+            let (a0, b0) = (i as f32 * side, j as f32 * side);
+            let p = |a: f32, b: f32| at(a0 + a, b0 + b);
+            // Alternate blocks turn the pattern a quarter, so the lanes
+            // do not run on in line from block to block.
+            let turn = (i + j).rem_euclid(2) == 1;
+            let q = |a: f32, b: f32| if turn { p(b, a) } else { p(a, b) };
+            let mid = jitter(&mut rng, 0.4, 0.6) * side;
+            lay.add(
+                &line(q(0.0, mid), q(side, mid), 25.0),
+                false,
+                StreetKind::Alley,
+            );
+            let lo = jitter(&mut rng, 0.3, 0.45) * side;
+            let hi = jitter(&mut rng, 0.55, 0.7) * side;
+            lay.add(
+                &line(q(lo, 0.0), q(lo, mid), 25.0),
+                false,
+                StreetKind::Alley,
+            );
+            lay.add(
+                &line(q(hi, mid), q(hi, side), 25.0),
+                false,
+                StreetKind::Alley,
+            );
+        }
+    }
+    let mut city = lay_streets(seed, &terrain, lay.roads, &[]);
+
+    // Metro under the two avenues through the centre, a stop at every
+    // other junction; trams along avenues further out, a stop at each.
+    let along = |o: f32, first: bool, every: i32| -> Vec<P> {
+        (-n..=n)
+            .filter(|k| k.rem_euclid(every) == 0)
+            .map(|k| {
+                let t = k as f32 * SUPERBLOCK_M;
+                if first {
+                    at(t, o)
+                } else {
+                    at(o, t)
+                }
+            })
+            .collect()
+    };
+    let far = ((n + 1) / 2) as f32 * SUPERBLOCK_M;
+    let mut lines = vec![
+        ("Tram 1", Vehicle::Tram, along(far, true, 1), 6u32),
+        ("Tram 2", Vehicle::Tram, along(-far, false, 1), 6),
+        ("Bus 3", Vehicle::Bus, along(-far, true, 1), 8),
+        ("Bus 4", Vehicle::Bus, along(far, false, 1), 8),
+    ];
+    if style.metro {
+        lines.push(("Metro A", Vehicle::Metro, along(0.0, true, 2), 4));
+        lines.push(("Metro B", Vehicle::Metro, along(0.0, false, 2), 4));
+    }
+    for (name, vehicle, waypoints, headway_min) in lines {
+        let stops = good_stretch(&city, vehicle, &waypoints);
+        if stops.len() >= 3 {
+            city.place_station(stops[0], vehicle);
+            city.add_line(LineSpec {
+                name: name.into(),
+                vehicle,
+                stops,
+                headway_min,
+            });
+        }
+    }
     city.history.clear();
     city
 }
@@ -1362,6 +1515,50 @@ mod tests {
             assert!(map.streets.iter().all(|s| reach[s.a as usize].is_some()));
             assert!(city.land.parcels.iter().all(|p| !t.is_water(p.front[0])));
         }
+    }
+
+    /// A superblock town threads lanes through every block: a good share
+    /// of its street length is lane, they all join the rest (nothing was
+    /// cut off and pruned), and the metro runs under the centre.
+    #[test]
+    fn superblocks_are_threaded_with_lanes() {
+        let terrain = Terrain::generate(31, Landform::Flat, [0.0, 0.0], 6_000.0, 25.0);
+        let style = TownStyle {
+            pattern: Pattern::Superblocks,
+            reach_m: 900.0,
+            metro: true,
+            ..TownStyle::default()
+        };
+        let city = town_styled(31, terrain, 6_000.0, &style);
+        let map = city.street_map.as_ref().unwrap();
+        let length = |kind: StreetKind| -> f32 {
+            map.streets
+                .iter()
+                .filter(|s| s.kind == kind)
+                .map(|s| dist(map.nodes[s.a as usize], map.nodes[s.b as usize]))
+                .sum()
+        };
+        let (lanes, avenues) = (length(StreetKind::Alley), length(StreetKind::Avenue));
+        // 6 x 6 superblocks of 4 blocks, each with about 300 m of lanes.
+        assert!(lanes > 30_000.0, "{lanes} m of lanes");
+        assert!(avenues > 20_000.0, "{avenues} m of avenues");
+        // A lane never ends in the middle of a block.
+        let mut degree = vec![0u32; map.nodes.len()];
+        for s in &map.streets {
+            degree[s.a as usize] += 1;
+            degree[s.b as usize] += 1;
+        }
+        let used = degree.iter().filter(|&&d| d > 0).count();
+        let dead = degree.iter().filter(|&&d| d == 1).count();
+        assert!(dead * 50 < used, "{dead} dead ends of {used} junctions");
+        assert!(
+            city.lines
+                .iter()
+                .filter(|l| l.vehicle == Vehicle::Metro)
+                .count()
+                == 2
+        );
+        assert!(city.lines.len() >= 5);
     }
 
     #[test]

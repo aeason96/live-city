@@ -99,12 +99,25 @@ pub fn showcases(from: &Path, to: &Path, only: Option<&str>) -> Result<(), Strin
             let size = std::fs::metadata(to.join(&file))
                 .map(|m| m.len())
                 .unwrap_or(0);
+            // How much of the floor space stands in buildings 10 floors
+            // or more: how much of a tower town it grew into.
+            let (mut total, mut tall) = (0f32, 0f32);
+            for b in &city.land.buildings {
+                let m2: f32 = b.floor_m2.iter().sum();
+                total += m2;
+                if b.floors >= 10 {
+                    tall += m2;
+                }
+            }
+            let tallest = city.land.buildings.iter().map(|b| b.floors).max();
             println!(
-                "{}: day {}, {} people, {} buildings, {} KB",
+                "{}: day {}, {} people, {} buildings (tallest {} floors, {:.0}% of floor space 10+ floors), {} KB",
                 s.id,
                 city.day(),
                 city.population.person_count(),
                 city.land.buildings.len(),
+                tallest.unwrap_or(0),
+                100.0 * tall / total.max(1.0),
                 size / 1024
             );
         }

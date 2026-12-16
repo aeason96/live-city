@@ -38,7 +38,7 @@ jobs:
       - name: Grow showcase cities
         run: |
           cargo build --release -p lc-runner
-          for id in riverside harbour grand-grid hill-town lakeside; do
+          for id in riverside harbour grand-grid hill-town lakeside lanes; do
             target/release/live-city showcase-saves docs/layouts/showcase viewer/public/showcase "$id" &
           done
           wait
