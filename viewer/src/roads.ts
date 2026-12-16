@@ -75,12 +75,19 @@ export class Roads {
   private road: THREE.Mesh;
   /** First vertex and vertex count of each street's asphalt, in `road`. */
   private streetVerts: Int32Array;
+  /**
+   * The record drawn for each street record: two-way streets are listed
+   * once per direction but drawn once, by the first record.
+   */
+  private drawnAs: Int32Array;
   /** First vertex, vertex count and the incident streets of each junction disc. */
   private discs: { first: number; count: number; streets: number[]; paved: boolean }[] = [];
 
   /**
    * `lift(x, z)` is the street's height at a scene point (zero on flat
-   * land); `bridges` flags each street record that crosses water.
+   * land); `bridges` flags each street record that crosses water. On
+   * hills, surfaces are built from pieces no longer than `step` metres so
+   * that they bend with the ground under them.
    */
   constructor(
     private readonly streets: Uint32Array,
@@ -88,6 +95,7 @@ export class Roads {
     lift: (x: number, z: number) => number = () => 0,
     bridges?: Uint8Array,
     bed: (x: number, z: number) => number = () => 0,
+    step = Infinity,
   ) {
     const count = streets.length / 4;
     const live = (i: number) =>
@@ -124,20 +132,47 @@ export class Roads {
     const barrier = new MeshBuilder();
     const trees: [number, number, number][] = [];
     this.streetVerts = new Int32Array(count * 2);
+    this.drawnAs = new Int32Array(count).fill(-1);
+    const firstRecord = new Map<number, number>();
+    // A band along a segment between two offsets from its centre line.
+    const band = (m: MeshBuilder, px: number, pz: number, qx: number, qz: number, off0: number, off1: number, y: number, color: THREE.Color) => {
+      const len = Math.hypot(qx - px, qz - pz) || 1;
+      const [dx, dz] = [(qx - px) / len, (qz - pz) / len];
+      const rows = Math.max(1, Math.ceil(len / step));
+      const cols = Math.max(1, Math.ceil((off1 - off0) / step));
+      return m.sheet(rows, cols, (r, c) => {
+        const [t, o] = [(len * r) / rows, off0 + ((off1 - off0) * c) / cols];
+        return [px + dx * t - dz * o, pz + dz * t + dx * o];
+      }, y, color);
+    };
+    const line = (m: MeshBuilder, px: number, pz: number, qx: number, qz: number, width: number, y: number, color: THREE.Color) =>
+      band(m, px, pz, qx, qz, -width / 2, width / 2, y, color);
 
     for (let i = 0; i < count; i++) {
       this.streetVerts[2 * i] = road.vertexCount;
       if (!live(i)) continue;
       const [a, b, kind] = [streets[4 * i], streets[4 * i + 1], streets[4 * i + 2]];
+      const pair = Math.min(a, b) * 4294967296 + Math.max(a, b);
+      const drawn = firstRecord.get(pair);
+      if (drawn !== undefined) {
+        this.drawnAs[i] = drawn;
+        continue;
+      }
+      firstRecord.set(pair, i);
+      this.drawnAs[i] = i;
       const [ax, az] = pos(a);
       const [bx, bz] = pos(b);
       const len = Math.hypot(bx - ax, bz - az);
       if (len < 0.01) continue;
       const half = CARRIAGEWAY_M[kind] / 2;
       const sw = SIDEWALK_M[kind];
-      if (sw > 0) side.strip(ax, az, bx, bz, 2 * (half + sw), Y.side, SIDE_COLOR[kind]);
-      road.strip(ax, az, bx, bz, 2 * half, Y.road, kind === CAR_FREE ? PAVING : ASPHALT);
-      this.streetVerts[2 * i + 1] = 4;
+      // Sidewalks either side, tucked a little under the carriageway.
+      if (sw > 0) {
+        band(side, ax, az, bx, bz, half - 0.5, half + sw, Y.side, SIDE_COLOR[kind]);
+        band(side, ax, az, bx, bz, -half - sw, -half + 0.5, Y.side, SIDE_COLOR[kind]);
+      }
+      band(road, ax, az, bx, bz, -half, half, Y.road, kind === CAR_FREE ? PAVING : ASPHALT);
+      this.streetVerts[2 * i + 1] = road.vertexCount - this.streetVerts[2 * i];
 
       const [dx, dz] = [(bx - ax) / len, (bz - az) / len];
       const [nx, nz] = [-dz, dx];
@@ -154,13 +189,13 @@ export class Roads {
           for (let t = t0; t < t1; t += step) {
             const [px, pz] = at(t, m.offset);
             const [qx, qz] = at(Math.min(t + on, t1), m.offset);
-            mark.strip(px, pz, qx, qz, m.width, Y.mark, m.color);
+            line(mark, px, pz, qx, qz, m.width, Y.mark, m.color);
           }
         }
         if (kind === EXPRESSWAY) {
           const [px, pz] = at(t0, 0);
           const [qx, qz] = at(t1, 0);
-          barrier.strip(px, pz, qx, qz, 1.2, Y.barrier, BARRIER);
+          line(barrier, px, pz, qx, qz, 1.2, Y.barrier, BARRIER);
         }
         // Zebra crossings where streets meet, on local streets and avenues.
         if (kind === LOCAL || kind === AVENUE) {
@@ -169,15 +204,14 @@ export class Roads {
             for (let off = -half + 0.9; off <= half - 0.6; off += 1.2) {
               const [px, pz] = at(from + dir * 0.5, off);
               const [qx, qz] = at(from + dir * 3.5, off);
-              mark.strip(px, pz, qx, qz, 0.6, Y.mark, WHITE);
+              line(mark, px, pz, qx, qz, 0.6, Y.mark, WHITE);
             }
           }
         }
       }
 
       // Street trees: along both sides of car-free streets and avenues.
-      // Two-way streets are listed twice; plant only from the lower id.
-      if ((kind === CAR_FREE || kind === AVENUE) && a < b && !bridges?.[i]) {
+      if ((kind === CAR_FREE || kind === AVENUE) && !bridges?.[i]) {
         const off = kind === CAR_FREE ? half + 2 : half + sw - 1;
         const treeInset = (n: number) => (degree(n) === 2 ? 4 : (sideRadius.get(n) ?? 0) + 4);
         const s0 = treeInset(a);
@@ -191,16 +225,27 @@ export class Roads {
       }
     }
 
-    // Junction discs round off corners and fill the gaps between streets.
-    for (const [n, list] of incident) {
+    // Junction discs round off corners and fill the gaps between streets:
+    // rings from `r1` in to `r0`, fine enough to follow the ground.
+    const SIDES = 20;
+    const disc = (m: MeshBuilder, x: number, z: number, r0: number, r1: number, y: number, color: THREE.Color) =>
+      m.sheet(Math.max(1, Math.ceil((r1 - r0) / step)), SIDES, (r, c) => {
+        const rows = Math.max(1, Math.ceil((r1 - r0) / step));
+        const rad = r1 - ((r1 - r0) * r) / rows;
+        const ang = (-c / SIDES) * Math.PI * 2;
+        return [x + rad * Math.cos(ang), z + rad * Math.sin(ang)];
+      }, y, color);
+    // Nodes in ascending order, so the mesh never depends on map order.
+    for (const n of [...incident.keys()].sort((p, q) => p - q)) {
+      const list = incident.get(n)!;
       const [x, z] = pos(n);
       const paved = list.every((i) => streets[4 * i + 2] === CAR_FREE);
       const sr = sideRadius.get(n)!;
       const r = radius.get(n)!;
-      if (sr > r) side.disc(x, z, sr, Y.side, paved ? PAVING : CONCRETE, 20);
+      if (sr > r) disc(side, x, z, Math.max(0, r - 0.5), sr, Y.side, paved ? PAVING : CONCRETE);
       const first = road.vertexCount;
-      road.disc(x, z, r, Y.road, paved ? PAVING : ASPHALT, 20);
-      this.discs.push({ first, count: 20, streets: list, paved });
+      disc(road, x, z, 0, r, Y.road, paved ? PAVING : ASPHALT);
+      this.discs.push({ first, count: road.vertexCount - first, streets: list, paved });
     }
 
     // Bridges: a deck slab with parapets, on piers down to the bed.
@@ -216,7 +261,10 @@ export class Roads {
     const add = (b: MeshBuilder, mat: THREE.Material, shadows = true, draped = true) => {
       if (b.vertexCount === 0) return undefined;
       const geo = b.geometry();
-      if (draped) liftGeometry(geo, lift);
+      if (draped) {
+        liftGeometry(geo, lift);
+        geo.computeVertexNormals();
+      }
       const mesh = new THREE.Mesh(geo, mat);
       mesh.receiveShadow = shadows;
       this.group.add(mesh);
@@ -227,6 +275,7 @@ export class Roads {
     if (deckMesh) deckMesh.castShadow = true;
     const roadGeo = road.geometry();
     liftGeometry(roadGeo, lift);
+    roadGeo.computeVertexNormals();
     this.road = new THREE.Mesh(roadGeo, surface(2));
     this.road.receiveShadow = true;
     this.group.add(this.road);
@@ -260,9 +309,17 @@ export class Roads {
     const fill = (first: number, n: number) => {
       for (let v = first; v < first + n; v++) colors.setXYZ(v, c.r, c.g, c.b);
     };
+    // A two-way street takes the colour of its busier direction.
+    const busiest = new Int32Array(count).fill(-1);
     for (let i = 0; i < count; i++) {
-      if (this.streetVerts[2 * i + 1] === 0) continue;
-      streetColor(i, c);
+      const d = this.drawnAs[i];
+      if (d < 0) continue;
+      const cur = busiest[d];
+      if (cur < 0 || (volume && (volume[recs[4 * i + 3]] ?? 0) > (volume[recs[4 * cur + 3]] ?? 0))) busiest[d] = i;
+    }
+    for (let i = 0; i < count; i++) {
+      if (this.streetVerts[2 * i + 1] === 0 || busiest[i] < 0) continue;
+      streetColor(busiest[i], c);
       fill(this.streetVerts[2 * i], this.streetVerts[2 * i + 1]);
     }
     // A junction takes the colour of its busiest street.
