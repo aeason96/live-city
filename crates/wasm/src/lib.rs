@@ -1296,20 +1296,23 @@ mod tests {
         }));
         assert!(people(&mut sim, 3.0 * 3.6e6, 1.0).len() < walkers.len());
         // Slow motion shows as many people and cars as really are about:
-        // trips last 30 times as long, but only one in 30 is shown.
-        let hours = (7..20).map(|h| h as f64 * 3.6e6);
+        // trips last 5 times as long, but only one in 5 is shown.
+        // Every 5 minutes from 07:00 to 20:00 at 5x: with one trip in 5
+        // shown, the few cars of this small town still give a fair sample
+        // (at 30x the handful shown made the count a matter of luck).
+        let times = (0..156).map(|q| 7.0 * 3.6e6 + q as f64 * 300_000.0);
         let (mut real, mut slowed) = ([0.0; 2], [0.0; 2]);
-        for t in hours {
+        for t in times {
             real[0] += people(&mut sim, t, 1.0).len() as f64 / PERSON_STRIDE as f64;
             real[1] += cars(&mut sim, t, 1.0).len() as f64 / CAR_STRIDE as f64;
-            let p = people(&mut sim, t, 30.0).len() / PERSON_STRIDE;
+            let p = people(&mut sim, t, 5.0).len() / PERSON_STRIDE;
             assert!(
                 p as u32 <= sim.people(),
                 "{p} on foot of {} people",
                 sim.people()
             );
             slowed[0] += p as f64;
-            slowed[1] += cars(&mut sim, t, 30.0).len() as f64 / CAR_STRIDE as f64;
+            slowed[1] += cars(&mut sim, t, 5.0).len() as f64 / CAR_STRIDE as f64;
         }
         for (what, real, slowed) in [("people", real[0], slowed[0]), ("cars", real[1], slowed[1])] {
             let ratio = slowed / real;
