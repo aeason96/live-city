@@ -17,7 +17,7 @@ pub use lc_network::terrain::{Landform, Terrain};
 
 use lc_agents::{ChoiceParams, Network, Opportunities, Population, StopAccess, Trip};
 use lc_economy::{BudgetInputs, Costs, DailyBudget, Policies};
-use lc_land::{BuildRules, Building, Land, Location, Market, RoundReport, Use};
+use lc_land::{BuildRules, Building, Land, Location, Market, Public, RoundReport, Use};
 use lc_movement::{CarJourney, Links, Signals};
 use lc_network::ChQuery;
 use lc_network::{ContractionHierarchy, EdgeSpec, Graph, Modes, NodeId, Profile};
@@ -477,6 +477,13 @@ impl City {
                 .filter(|b| b.is_park())
                 .map(|b| self.land.parcels[b.parcel as usize].area_m2 as f64)
                 .sum(),
+            civic_m2: self
+                .land
+                .buildings
+                .iter()
+                .filter(|b| b.public.is_some())
+                .map(|b| b.floor_m2[Use::Civic.index()] as f64)
+                .sum(),
         };
         lc_economy::daily_budget(&self.policies, &self.costs, &inputs)
     }
@@ -666,6 +673,7 @@ impl City {
             cars_per_household: self.cars_per_household(),
             passers: self.passers(),
             walk_parks: self.walk_parks(),
+            walk_services: self.walk_services(),
         }
         .with_margin(self.land.parcels.iter().map(|p| p.node as usize))
     }
@@ -683,27 +691,99 @@ impl City {
             .collect()
     }
 
+    /// Civic floor space of the city's schools, libraries and clinics
+    /// within a short walk of every node, scored (see
+    /// [`access::services_on_foot`]); empty when the city has none.
+    pub fn walk_services(&self) -> Vec<f32> {
+        let n = self.network.node_count();
+        let mut floor = vec![0f32; n];
+        for kind in [Public::School, Public::Library, Public::Clinic] {
+            for (f, a) in floor
+                .iter_mut()
+                .zip(self.land.public_floor_by_node(kind, n))
+            {
+                *f += a;
+            }
+        }
+        if floor.iter().all(|&a| a <= 0.0) {
+            return Vec::new();
+        }
+        access::services_on_foot(&self.network, &self.trip_costs(), &floor)
+            .into_iter()
+            .map(|a| access::score(a, access::REF_SERVICE_M2))
+            .collect()
+    }
+
     /// Lays out lot `parcel` as a park (`on`), taking down whatever stood
     /// on it, or gives a park back to developers as an empty lot. Returns
     /// whether anything changed: false for an unknown lot, or one that
     /// already is (or is not) a park.
     pub fn set_park(&mut self, parcel: usize, on: bool) -> bool {
+        if !on && self.land.public_use(parcel) != Some(Public::Park) {
+            return false;
+        }
+        self.set_public(parcel, on.then_some(Public::Park))
+    }
+
+    /// Puts the city's `kind` (a park, school, library or clinic) on lot
+    /// `parcel`, taking down whatever stood there; with `None`, gives
+    /// whatever the city kept there back to developers as an empty lot.
+    /// Returns whether anything changed: false for an unknown lot, one
+    /// that already holds `kind`, or (for `None`) a lot the city does not
+    /// keep. Pupils go to the school now nearest them.
+    pub fn set_public(&mut self, parcel: usize, kind: Option<Public>) -> bool {
         if parcel >= self.land.parcels.len() {
             return false;
         }
-        let is_park = self.land.public_use(parcel) == Some(lc_land::Public::Park);
-        if is_park == on {
+        let was = self.land.public_use(parcel);
+        if was == kind || (kind.is_none() && was.is_none()) {
             return false;
         }
         // As when a new street runs through a building, its residents and
         // workers stay on at the street corner until they find space.
         self.land.clear(parcel);
-        if on {
+        if let Some(kind) = kind {
             let area = self.land.parcels[parcel].area_m2;
             let day = self.day().saturating_sub(1) as u32;
-            self.land.build(Building::park(parcel as u32, area, day));
+            self.land
+                .build(Building::public(kind, parcel as u32, area, day));
+        }
+        if was == Some(Public::School) || kind == Some(Public::School) {
+            self.assign_schools();
         }
         true
+    }
+
+    /// Sends every pupil to the city's school nearest their home, as the
+    /// crow flies. Does nothing while the city has built no schools.
+    pub fn assign_schools(&mut self) {
+        let pos = self.network.positions();
+        let schools: Vec<(NodeId, [f32; 2])> = self
+            .land
+            .buildings
+            .iter()
+            .filter(|b| b.public == Some(Public::School))
+            .map(|b| {
+                let node = self.land.parcels[b.parcel as usize].node;
+                (node, pos[node as usize])
+            })
+            .collect();
+        if schools.is_empty() {
+            return;
+        }
+        let pop = &mut self.population;
+        for p in 0..pop.p_school.len() {
+            if pop.p_school[p].is_none() {
+                continue;
+            }
+            let home = pos[pop.hh_home[pop.p_household[p] as usize] as usize];
+            let d = |s: &[f32; 2]| (s[0] - home[0]).hypot(s[1] - home[1]);
+            let nearest = schools
+                .iter()
+                .min_by(|a, b| d(&a.1).total_cmp(&d(&b.1)).then(a.0.cmp(&b.0)))
+                .map(|s| s.0);
+            pop.p_school[p] = nearest;
+        }
     }
 
     /// Jobs the city's economy supports: the export base plus local
@@ -719,6 +799,15 @@ impl City {
         jobs[Use::Retail.index()] = 0.10 * residents;
         jobs[Use::Office.index()] = 0.6 * base + 0.12 * residents;
         jobs[Use::Workshop.index()] = 0.4 * base;
+        // Teachers, librarians, doctors and nurses: as many as the city's
+        // own buildings have room for.
+        jobs[Use::Civic.index()] = self
+            .land
+            .buildings
+            .iter()
+            .filter(|b| b.public.is_some())
+            .map(|b| b.units(Use::Civic))
+            .sum();
         if self.base_jobs == 0 {
             // A city without an explicit economic base employs its workers
             // in the classic 20 / 50 / 30 split.
@@ -879,7 +968,16 @@ impl City {
             self.opportunities.eat = to_list(retail);
         }
         let office = self.land.open_floor_by_node(Use::Office, n, day);
-        let civic = self.land.open_floor_by_node(Use::Civic, n, day);
+        // Schools take pupils, not errands or visitors; libraries, clinics
+        // and halls take both.
+        let schools = self.land.public_floor_by_node(Public::School, n);
+        let civic: Vec<f32> = self
+            .land
+            .open_floor_by_node(Use::Civic, n, day)
+            .into_iter()
+            .zip(schools)
+            .map(|(c, s)| (c - s).max(0.0))
+            .collect();
         let errand: Vec<f32> = office
             .iter()
             .zip(&civic)
@@ -1139,6 +1237,7 @@ impl City {
         let first = self.population.person_count();
         self.population.extend(newcomers);
         self.trade_commuters(first);
+        self.assign_schools();
         arrivals
     }
 

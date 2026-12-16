@@ -208,6 +208,10 @@ pub struct Location {
     /// reference park right by the door, see `lc_sim::access`); empty
     /// where the city has no parks.
     pub walk_parks: Vec<f32>,
+    /// Schools, libraries and clinics within a walk, scored like the
+    /// other measures (see `lc_sim::access`); empty where the city has
+    /// none.
+    pub walk_services: Vec<f32>,
 }
 
 impl Location {
@@ -251,6 +255,11 @@ pub const MAX_COMMERCIAL_PARKING: f32 = 3.5;
 /// line with the 8 to 20% that homes facing a park fetch.
 pub const PARK_RENT: f32 = 40.0;
 
+/// What schools, libraries and clinics scoring 1 in
+/// [`Location::walk_services`] add to the yearly rent of a m² of home
+/// nearby: families pay for a good school within a walk.
+pub const SERVICE_RENT: f32 = 30.0;
+
 /// Rent every location earns whatever its access: what the use is worth
 /// on the least accessible land the city would still build on.
 pub const BASE_RENT: [f32; 5] = [100.0, 60.0, 100.0, 90.0, 0.0];
@@ -265,7 +274,10 @@ pub fn location_premium(loc: &Location, node: usize) -> [f32; 5] {
     // A park a short walk away is worth paying for: green outlook, a
     // place for children and dogs, quiet.
     let parks = loc.walk_parks.get(node).copied().unwrap_or(0.0);
-    let housing = 80.0 * loc.household_jobs(node) + 60.0 * wr + PARK_RENT * parks;
+    // So is a school, library and doctor within a walk.
+    let services = loc.walk_services.get(node).copied().unwrap_or(0.0);
+    let housing =
+        80.0 * loc.household_jobs(node) + 60.0 * wr + PARK_RENT * parks + SERVICE_RENT * services;
     // Shops live on foot traffic.
     let retail = 300.0 * wp;
     // Offices want access to a large labour pool and to each other.
@@ -992,6 +1004,7 @@ mod tests {
             cars_per_household: 0.0,
             passers: Vec::new(),
             walk_parks: Vec::new(),
+            walk_services: Vec::new(),
         }
     }
 

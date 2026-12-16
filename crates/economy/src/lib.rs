@@ -75,6 +75,14 @@ pub struct Costs {
     /// Upkeep per m² of park per year: mowing, planting, paths, benches.
     #[serde(default = "default_park_m2_year")]
     pub park_m2_year: f64,
+    /// Running cost per m² of the city's schools, libraries and clinics
+    /// per year: staff, heating, books and medicines.
+    #[serde(default = "default_civic_m2_year")]
+    pub civic_m2_year: f64,
+}
+
+fn default_civic_m2_year() -> f64 {
+    150.0
 }
 
 fn default_park_m2_year() -> f64 {
@@ -90,6 +98,7 @@ impl Default for Costs {
             services_per_resident_year: 1_500.0,
             public_parking_share: 0.5,
             park_m2_year: default_park_m2_year(),
+            civic_m2_year: default_civic_m2_year(),
         }
     }
 }
@@ -106,6 +115,8 @@ pub struct DailyBudget {
     pub transit: f64,
     pub services: f64,
     pub parks: f64,
+    /// Schools, libraries and clinics.
+    pub civic: f64,
 }
 
 impl DailyBudget {
@@ -114,7 +125,7 @@ impl DailyBudget {
     }
 
     pub fn spending(&self) -> f64 {
-        self.roads + self.transit + self.services + self.parks
+        self.roads + self.transit + self.services + self.parks + self.civic
     }
 
     pub fn balance(&self) -> f64 {
@@ -137,6 +148,8 @@ pub struct BudgetInputs {
     pub residents: u64,
     /// Area of the city's parks, m².
     pub park_m2: f64,
+    /// Floor area of the city's schools, libraries and clinics, m².
+    pub civic_m2: f64,
 }
 
 /// Computes one day's budget.
@@ -153,6 +166,7 @@ pub fn daily_budget(p: &Policies, c: &Costs, i: &BudgetInputs) -> DailyBudget {
         transit: i.transit_vehicle_hours * c.transit_vehicle_hour,
         services: i.residents as f64 * c.services_per_resident_year * per_day,
         parks: i.park_m2 * c.park_m2_year * per_day,
+        civic: i.civic_m2 * c.civic_m2_year * per_day,
     }
 }
 
@@ -177,6 +191,7 @@ mod tests {
             transit_vehicle_hours: 100.0,
             residents: 3_650,
             park_m2: 3_650.0,
+            civic_m2: 365.0,
         };
         let b = daily_budget(&p, &Costs::default(), &i);
         let close = |x: f64, y: f64| assert!((x - y).abs() < 0.01, "{x} vs {y}");
@@ -188,6 +203,7 @@ mod tests {
         close(b.transit, 12_000.0);
         close(b.services, 15_000.0);
         close(b.parks, 30.0);
-        close(b.balance(), 33_000.0 - 52_030.0);
+        close(b.civic, 150.0);
+        close(b.balance(), 33_000.0 - 52_180.0);
     }
 }
