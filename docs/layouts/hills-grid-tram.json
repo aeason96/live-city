@@ -11,5 +11,5 @@
     { "kind": "Local", "shape": "circle", "centre": [3000, 3000], "radius": 700 }
   ],
   "stations": [{ "at": [2000, 3000], "vehicle": "Tram" }],
-  "lines": [{ "name": "Tram 1", "vehicle": "Tram", "stops": [[2000, 3000], [3000, 3000], [4000, 3000]], "headway_min": 5 }]
+  "lines": [{ "name": "Tram 1", "vehicle": "Tram", "stops": [[2000, 3000], [2500, 3000], [3000, 3000], [3500, 3000], [4000, 3000]], "headway_min": 5 }]
 }

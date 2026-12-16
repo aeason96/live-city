@@ -230,14 +230,32 @@ pub fn frontage_lots(
     };
 
     let grid = Grid::new(positions, streets);
-    let mut lots: Vec<Lot> = Vec::new();
-    let mut lot_grid: std::collections::BTreeMap<(i32, i32), Vec<usize>> = Default::default();
+    let mut placed = Placed::default();
 
-    for (h, &hp) in prev.iter().enumerate() {
-        let i = h / 2;
-        if !usable(i) || !streets[i].frontage {
-            continue;
+    // The inside of a curve: `h` arrives at a node where only one other
+    // street goes on, turning gently towards the block. A curve is a chain
+    // of short streets, too short one by one to hold a lot once the
+    // corners are trimmed, so lots run along the whole chain instead.
+    let bends_inward = |h: usize| -> bool {
+        let v = to(h) as usize;
+        let hn = next(h);
+        if around[v].len() != 2 || hn == h ^ 1 {
+            return false;
         }
+        let (a, b) = (&streets[h / 2], &streets[hn / 2]);
+        let alike = a.frontage
+            && b.frontage
+            && (a.setback_m - b.setback_m).abs() < 0.01
+            && a.lot_frontage_m == b.lot_frontage_m;
+        let deg = interior_angle(mul(dir(h), -1.0), dir(hn)).to_degrees();
+        alike && (MIN_BEND_DEG..179.0).contains(&deg)
+    };
+
+    // Usable frontage of one side: where lots may start and end along its
+    // offset line, and how deep they may reach.
+    let side = |h: usize| -> Option<(f32, f32, f32)> {
+        let i = h / 2;
+        let hp = prev[h];
         let d = dir(h);
         let (o, _) = offset_line(h);
         let length = len(sub(pos(to(h)), pos(from(h))));
@@ -273,7 +291,7 @@ pub fn frontage_lots(
             .depth_m
             .min(0.5 * grid.ray(mid, left(d), i, 2.0 * params.depth_m + 30.0));
         if depth < params.min_depth_m {
-            continue;
+            return None;
         }
         let prev_has_lots = streets[hp / 2].frontage && hp != h ^ 1;
         s0 += if prev_has_lots {
@@ -286,12 +304,86 @@ pub fn frontage_lots(
         // past the street's own ends.
         s0 = s0.max(-streets[i].setback_m);
         s1 = s1.min(length + streets[i].setback_m);
-        let run = s1 - s0;
-        // A street with its own lot width keeps lots at least 3/4 of it.
-        let (frontage, min_frontage) = match streets[i].lot_frontage_m {
-            Some(f) => (f, params.min_frontage_m.min(0.75 * f)),
-            None => (params.frontage_m, params.min_frontage_m),
+        Some((s0, s1, depth))
+    };
+    // A street with its own lot width keeps lots at least 3/4 of it.
+    let widths = |i: usize| match streets[i].lot_frontage_m {
+        Some(f) => (f, params.min_frontage_m.min(0.75 * f)),
+        None => (params.frontage_m, params.min_frontage_m),
+    };
+
+    // The offset line along a curve's chain of sides: where its lots'
+    // fronts run. Point j starts side `chain[j]`; the last point ends the
+    // last side (back at the first point for a closed ring).
+    let curve_line = |chain: &[usize], closed: bool| -> Option<Vec<P>> {
+        let corner = |a: usize, b: usize| -> Option<P> {
+            let (p, u) = offset_line(a);
+            let (q, v) = offset_line(b);
+            meet(p, u, q, v)
         };
+        let mut pts = Vec::with_capacity(chain.len() + 1);
+        if closed {
+            pts.push(corner(*chain.last()?, chain[0])?);
+        } else {
+            let (s0, _, _) = side(chain[0])?;
+            let (o, d) = offset_line(chain[0]);
+            pts.push(add(o, mul(d, s0)));
+        }
+        for w in chain.windows(2) {
+            pts.push(corner(w[0], w[1])?);
+        }
+        if closed {
+            pts.push(pts[0]);
+        } else {
+            let last = *chain.last()?;
+            let (_, s1, _) = side(last)?;
+            let (o, d) = offset_line(last);
+            pts.push(add(o, mul(d, s1)));
+        }
+        Some(pts)
+    };
+
+    let mut on_curve = vec![false; he_count];
+    for (h, &hp) in prev.iter().enumerate() {
+        let i = h / 2;
+        if !usable(i) || !streets[i].frontage {
+            continue;
+        }
+        if hp != usize::MAX && bends_inward(hp) {
+            // Laid out with the curve it belongs to.
+            on_curve[h] = true;
+            continue;
+        }
+        if bends_inward(h) {
+            // The start of a curve: follow it to its end.
+            let mut chain = vec![h];
+            let mut k = next(h);
+            while bends_inward(*chain.last().unwrap()) && k != h {
+                chain.push(k);
+                k = next(k);
+            }
+            if let Some(line) = curve_line(&chain, false) {
+                lay_along(
+                    &line,
+                    &chain,
+                    &streets[h / 2],
+                    &mut placed,
+                    &grid,
+                    &params,
+                    &CurveNodes {
+                        from: &from,
+                        to: &to,
+                        pos: &pos,
+                    },
+                );
+            }
+            continue;
+        }
+        let Some((s0, s1, depth)) = side(h) else {
+            continue;
+        };
+        let run = s1 - s0;
+        let (frontage, min_frontage) = widths(i);
         if run < min_frontage {
             continue;
         }
@@ -300,6 +392,9 @@ pub fn frontage_lots(
         if w < min_frontage {
             continue;
         }
+        let d = dir(h);
+        let (o, _) = offset_line(h);
+        let length = len(sub(pos(to(h)), pos(from(h))));
         for k in 0..count {
             let t0 = s0 + w * k as f32;
             let p = add(o, mul(d, t0));
@@ -322,27 +417,161 @@ pub fn frontage_lots(
                 front: [p, q],
                 depth_m: lot_depth,
             };
-            let rect = lot.corners();
-            if grid.hits_street(&rect, i) {
-                continue;
-            }
-            let cells = cells_of(&rect);
-            let clash = cells.iter().any(|c| {
-                lot_grid.get(c).is_some_and(|ids| {
-                    ids.iter()
-                        .any(|&j| rects_overlap(&rect, &lots[j].corners()))
-                })
-            });
-            if clash {
-                continue;
-            }
-            for c in cells {
-                lot_grid.entry(c).or_default().push(lots.len());
-            }
-            lots.push(lot);
+            placed.try_add(lot, i, &grid);
         }
     }
-    lots
+    // Closed rings that are curve all the way round (a roundabout's island,
+    // a round plaza) have no start: lay each from its lowest side.
+    for h in 0..he_count {
+        if !on_curve[h] {
+            continue;
+        }
+        let mut chain = vec![h];
+        let mut k = next(h);
+        while k != h && on_curve[k] && chain.len() <= he_count {
+            chain.push(k);
+            k = next(k);
+        }
+        if k != h || chain.iter().any(|&c| c < h) {
+            continue;
+        }
+        if let Some(line) = curve_line(&chain, true) {
+            lay_along(
+                &line,
+                &chain,
+                &streets[h / 2],
+                &mut placed,
+                &grid,
+                &params,
+                &CurveNodes {
+                    from: &from,
+                    to: &to,
+                    pos: &pos,
+                },
+            );
+        }
+    }
+    placed.lots
+}
+
+/// How to find a side's end nodes and where they are.
+struct CurveNodes<'a, F: Fn(usize) -> NodeId, G: Fn(usize) -> NodeId, H: Fn(NodeId) -> P> {
+    from: &'a F,
+    to: &'a G,
+    pos: &'a H,
+}
+
+/// Lots along the offset line `line` of a curve made of the sides in
+/// `chain`, one after another. Each lot's front is a chord of the line,
+/// so on the inside of a bend its back corners lean towards its
+/// neighbours': where one would overlap the lot before, it moves on a
+/// metre at a time until it clears, leaving a wedge of yard between them
+/// as on a real curved street.
+fn lay_along<F: Fn(usize) -> NodeId, G: Fn(usize) -> NodeId, H: Fn(NodeId) -> P>(
+    line: &[P],
+    chain: &[usize],
+    first: &StreetSide,
+    placed: &mut Placed,
+    grid: &Grid,
+    params: &LotParams,
+    nodes: &CurveNodes<F, G, H>,
+) {
+    // Arc length at each point of the line.
+    let mut at = vec![0.0f32];
+    for w in line.windows(2) {
+        at.push(at.last().unwrap() + len(sub(w[1], w[0])));
+    }
+    let total = *at.last().unwrap();
+    let point = |t: f32| -> (P, usize) {
+        let j = at.partition_point(|&a| a <= t).clamp(1, line.len() - 1) - 1;
+        let span = (at[j + 1] - at[j]).max(1e-6);
+        let f = ((t - at[j]) / span).clamp(0.0, 1.0);
+        (
+            add(line[j], mul(sub(line[j + 1], line[j]), f)),
+            j.min(chain.len() - 1),
+        )
+    };
+    let (frontage, min_frontage) = match first.lot_frontage_m {
+        Some(f) => (f, params.min_frontage_m.min(0.75 * f)),
+        None => (params.frontage_m, params.min_frontage_m),
+    };
+    let mut t = 0.0;
+    while t + min_frontage <= total {
+        let mut w = frontage.min(total - t);
+        if total - t - w < min_frontage {
+            // Too little left for another lot: this one takes it.
+            w = total - t;
+        }
+        let (p, _) = point(t);
+        let (q, _) = point(t + w);
+        let (_, j) = point(t + 0.5 * w);
+        let h = chain[j];
+        let i = h / 2;
+        let chord = sub(q, p);
+        if len(chord) < min_frontage {
+            t += 1.0;
+            continue;
+        }
+        let d = unit(chord);
+        let mid = mul(add(p, q), 0.5);
+        let reach = grid.ray(mid, left(d), i, 2.0 * params.depth_m + 30.0);
+        let depth = params.depth_m.min(reach * 0.5);
+        if depth < params.min_depth_m {
+            t += 1.0;
+            continue;
+        }
+        let (a, b) = ((nodes.from)(h), (nodes.to)(h));
+        let node = if len(sub(mid, (nodes.pos)(a))) <= len(sub(mid, (nodes.pos)(b))) {
+            a
+        } else {
+            b
+        };
+        let s = &grid.streets[i];
+        let lot = Lot {
+            node,
+            street: [s.a, s.b],
+            front: [p, q],
+            depth_m: depth,
+        };
+        t += if placed.try_add(lot, i, grid) { w } else { 1.0 };
+    }
+}
+
+/// Least angle on the block's side at a node where a street bends towards
+/// its block for the bend to count as part of one curve, degrees: about
+/// what a curve drawn with the road tools turns at a node, with room.
+const MIN_BEND_DEG: f32 = 150.0;
+
+/// Lots laid out so far, with a coarse index to find overlaps quickly.
+#[derive(Default)]
+struct Placed {
+    lots: Vec<Lot>,
+    cells: std::collections::BTreeMap<(i32, i32), Vec<usize>>,
+}
+
+impl Placed {
+    fn clear(&self, rect: &[P; 4]) -> bool {
+        !cells_of(rect).iter().any(|c| {
+            self.cells.get(c).is_some_and(|ids| {
+                ids.iter()
+                    .any(|&j| rects_overlap(rect, &self.lots[j].corners()))
+            })
+        })
+    }
+
+    /// Adds `lot` (facing street `own`) unless it reaches into a street or
+    /// another lot.
+    fn try_add(&mut self, lot: Lot, own: usize, grid: &Grid) -> bool {
+        let rect = lot.corners();
+        if grid.hits_street(&rect, own) || !self.clear(&rect) {
+            return false;
+        }
+        for c in cells_of(&rect) {
+            self.cells.entry(c).or_default().push(self.lots.len());
+        }
+        self.lots.push(lot);
+        true
+    }
 }
 
 /// Which existing lots can stay as they are after the streets changed.
@@ -801,6 +1030,44 @@ mod tests {
         for l in &alley {
             let x = l.front[0][0];
             assert!((x - 200.0).abs() > 1.9 && (x - 200.0).abs() < 2.1, "{l:?}");
+        }
+    }
+
+    #[test]
+    fn round_islands_are_lined_with_lots() {
+        // Rings drawn with the road tools: a node every 10 degrees.
+        for r in [60.0f32, 100.0, 150.0] {
+            let n = 36;
+            let pos: Vec<P> = (0..n)
+                .map(|k| {
+                    let a = k as f32 / n as f32 * std::f32::consts::TAU;
+                    [r * a.cos(), r * a.sin()]
+                })
+                .collect();
+            let streets: Vec<StreetSide> = (0..n)
+                .map(|k| StreetSide {
+                    a: k as u32,
+                    b: ((k + 1) % n) as u32,
+                    setback_m: 6.5,
+                    frontage: true,
+                    lot_frontage_m: None,
+                })
+                .collect();
+            let lots = frontage_lots(&pos, &streets, LotParams::default());
+            check_clean(&pos, &streets, &lots);
+            let inside: Vec<&Lot> = lots
+                .iter()
+                .filter(|l| len(mul(add(l.front[0], l.front[1]), 0.5)) < r)
+                .collect();
+            // Before, every 10-metre piece of a 60 m ring was too short for
+            // a lot once its corners were trimmed: the island stayed empty.
+            let area: f32 = inside.iter().map(|l| l.area_m2()).sum();
+            let island = std::f32::consts::PI * (r - 6.5).powi(2);
+            assert!(
+                area > 0.25 * island,
+                "r {r}: lots cover {area:.0} of {island:.0} m²"
+            );
+            assert!(lots.len() > inside.len(), "r {r}: the outside is lined too");
         }
     }
 
