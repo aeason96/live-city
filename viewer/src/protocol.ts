@@ -19,6 +19,8 @@ export type ToWorker =
   | { type: "undo" }
   | { type: "addLine"; vehicle: number; stops: number[]; headway: number }
   | { type: "removeLine"; index: number }
+  /** Asks the way a line through `stops` would run, for the preview. */
+  | { type: "linePath"; vehicle: number; stops: number[]; key: string }
   | { type: "grow"; days: number }
   | { type: "traffic" }
   /** Grow one day, then plan and drive its traffic. */
@@ -31,7 +33,10 @@ export type ToWorker =
 export interface Line {
   name: string;
   vehicle: "bus" | "tram" | "metro" | "rail";
+  /** Stops, by node. */
   nodes: number[];
+  /** Every node the vehicles pass, stops included: buses and trams follow the streets. */
+  path: number[];
 }
 
 /** A line as the player drew it. */
@@ -102,4 +107,6 @@ export type FromWorker =
       /** 5 floats per vehicle: x, y, dir_x, dir_y, kind (0 bus, 1 tram, 2 metro, 3 rail). */
       transit: Float32Array;
     }
+  /** The way asked for with `linePath`; empty if the line cannot run. */
+  | { type: "linePath"; key: string; path: number[] }
   | { type: "error"; message: string };
