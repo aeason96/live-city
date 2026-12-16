@@ -49,6 +49,13 @@ pub struct Scenario {
     pub name: &'static str,
     pub description: &'static str,
     pub seed: u64,
+    /// How many towns the scenario runs on: seeds `seed`, `seed + 1`, and
+    /// so on. One where the outcome doesn't hang on chance. Growth
+    /// scenarios use [`GROWTH_SEEDS`]: one town's luck can pass or fail a
+    /// threshold, so the check reads the mean of every metric over all of
+    /// them, and each mean must also stay in its recorded band (see
+    /// [`bands`]).
+    pub seeds: u32,
     pub days: u32,
     pub build: fn(seed: u64) -> City,
     pub measure: fn(&City) -> Metrics,
@@ -56,13 +63,192 @@ pub struct Scenario {
     pub check: fn(&Metrics) -> Result<(), String>,
 }
 
+/// Towns a growth scenario runs on (see [`Scenario::seeds`]).
+pub const GROWTH_SEEDS: u32 = 3;
+
+/// What one run of a scenario found.
+#[derive(Clone, Debug)]
+pub struct Outcome {
+    /// Each metric's mean over the seeds, in the first seed's order.
+    pub mean: Metrics,
+    /// The metrics of each seed, in seed order.
+    pub by_seed: Vec<Metrics>,
+    /// The scenario's own check, on the means.
+    pub verdict: Result<(), String>,
+    /// Means outside their recorded band, for a scenario on several seeds.
+    pub out_of_band: Vec<String>,
+}
+
+impl Outcome {
+    /// Passes the check and stays in band.
+    pub fn passed(&self) -> bool {
+        self.verdict.is_ok() && self.out_of_band.is_empty()
+    }
+
+    /// Why it failed, if it did: the check first, then each metric that
+    /// left its band.
+    pub fn failure(&self) -> Option<String> {
+        let mut why: Vec<String> = self.verdict.clone().err().into_iter().collect();
+        if !self.out_of_band.is_empty() {
+            why.push(format!(
+                "moved out of band: {}. If the change is intended, record it with `live-city bands <scenario>` and say why in the PR",
+                self.out_of_band.join("; ")
+            ));
+        }
+        (!why.is_empty()).then(|| why.join(". "))
+    }
+
+    /// The means, then each metric's lowest and highest seed when there
+    /// are several, as a flat JSON object.
+    pub fn to_json(&self) -> String {
+        if self.by_seed.len() < 2 {
+            return self.mean.to_json();
+        }
+        let mut m = self.mean.clone();
+        for (k, _) in &self.mean.0 {
+            let vals: Vec<f64> = self.by_seed.iter().filter_map(|r| r.get(k)).collect();
+            m.set(
+                &format!("{k}.min"),
+                vals.iter().copied().fold(f64::INFINITY, f64::min),
+            );
+            m.set(
+                &format!("{k}.max"),
+                vals.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            );
+        }
+        m.to_json()
+    }
+}
+
 impl Scenario {
+    /// Runs the scenario on each of its seeds (in parallel: each town is
+    /// independent, so the result doesn't depend on the thread count) and
+    /// checks the means.
+    pub fn outcome(&self) -> Outcome {
+        use rayon::prelude::*;
+        let by_seed: Vec<Metrics> = (0..self.seeds.max(1) as u64)
+            .into_par_iter()
+            .map(|i| {
+                let mut city = (self.build)(self.seed + i);
+                city.run_days(self.days);
+                (self.measure)(&city)
+            })
+            .collect();
+        let mean = mean_of(&by_seed);
+        let verdict = (self.check)(&mean);
+        let out_of_band = if self.seeds > 1 {
+            bands::check(self.name, &mean)
+        } else {
+            Vec::new()
+        };
+        Outcome {
+            mean,
+            by_seed,
+            verdict,
+            out_of_band,
+        }
+    }
+
+    /// The means and whether the scenario passed (its check and its bands).
     pub fn run(&self) -> (Metrics, Result<(), String>) {
-        let mut city = (self.build)(self.seed);
-        city.run_days(self.days);
-        let metrics = (self.measure)(&city);
-        let verdict = (self.check)(&metrics);
-        (metrics, verdict)
+        let o = self.outcome();
+        let verdict = o.failure().map_or(Ok(()), Err);
+        (o.mean, verdict)
+    }
+}
+
+/// Each metric's mean over the runs that report it, in the first run's
+/// order (then any only later runs report).
+pub fn mean_of(runs: &[Metrics]) -> Metrics {
+    let mut keys: Vec<&str> = Vec::new();
+    for r in runs {
+        for (k, _) in &r.0 {
+            if !keys.contains(&k.as_str()) {
+                keys.push(k);
+            }
+        }
+    }
+    let mut m = Metrics::default();
+    for k in keys {
+        let vals: Vec<f64> = runs.iter().filter_map(|r| r.get(k)).collect();
+        m.set(k, vals.iter().sum::<f64>() / vals.len() as f64);
+    }
+    m
+}
+
+/// Recorded bands for the means of scenarios that run on several seeds.
+///
+/// Thresholds in a check say what is realistic. A band says what the
+/// model did last time it was recorded: each mean, give or take twice
+/// half the spread between seeds or 5% of the mean, whichever is wider.
+/// A change that moves a metric out of its band fails until the new band
+/// is recorded (`live-city bands <scenario>`), so side effects on other
+/// scenarios show up in the diff of `scenario_bands.json` instead of as
+/// quietly re-tuned thresholds.
+pub mod bands {
+    use super::{Metrics, Outcome};
+    use std::collections::BTreeMap;
+
+    /// Per scenario, per metric: `[low, high]`.
+    pub type Bands = BTreeMap<String, BTreeMap<String, [f64; 2]>>;
+
+    /// Where the bands are kept, from the workspace root.
+    pub const PATH: &str = "crates/sim/src/scenario_bands.json";
+
+    /// Share of the mean a band always allows either side.
+    pub const MIN_WIDTH: f64 = 0.05;
+
+    /// The bands built into this binary.
+    pub fn recorded() -> Bands {
+        serde_json::from_str(include_str!("scenario_bands.json"))
+            .expect("scenario_bands.json parses")
+    }
+
+    /// The band for a metric with this mean and these per-seed values.
+    pub fn band(mean: f64, values: &[f64]) -> [f64; 2] {
+        let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let half = if values.is_empty() {
+            0.0
+        } else {
+            (hi - lo) / 2.0
+        };
+        let w = (2.0 * half).max(MIN_WIDTH * mean.abs());
+        [mean - w, mean + w]
+    }
+
+    /// Bands for one outcome, metric by metric.
+    pub fn of(o: &Outcome) -> BTreeMap<String, [f64; 2]> {
+        o.mean
+            .0
+            .iter()
+            .map(|(k, mean)| {
+                let vals: Vec<f64> = o.by_seed.iter().filter_map(|r| r.get(k)).collect();
+                (k.clone(), band(*mean, &vals))
+            })
+            .collect()
+    }
+
+    /// Metrics whose mean lies outside the recorded band, described.
+    pub fn check(scenario: &str, mean: &Metrics) -> Vec<String> {
+        let all = recorded();
+        let Some(bands) = all.get(scenario) else {
+            return vec![format!("no band recorded for {scenario}")];
+        };
+        let mut out = Vec::new();
+        for (k, v) in &mean.0 {
+            match bands.get(k) {
+                // A little slack for rounding in the file.
+                Some(&[lo, hi]) => {
+                    let eps = 1e-9 * (1.0 + v.abs());
+                    if *v < lo - eps || *v > hi + eps {
+                        out.push(format!("{k} = {v:.4}, band {lo:.4}..{hi:.4}"));
+                    }
+                }
+                None => out.push(format!("{k} has no band")),
+            }
+        }
+        out
     }
 }
 
@@ -144,6 +330,7 @@ fn towns_build_what_they_can_fill() -> Scenario {
         name: "new_towns_build_what_they_can_fill",
         description: "The sandbox town's first 20 days: developers build only the homes newcomers can fill soon, so at least 60% of homes are lived in from day 5 and 80% by day 20 (counting finished homes: a building under construction takes nobody yet) (building the whole economy's housing at once left 98% empty), and the town starts on its most central streets (buildings average under 800 m from the centre of the 4 km grid) and grows outward.",
         seed: 9,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -210,6 +397,7 @@ fn people_move_into_finished_buildings() -> Scenario {
         name: "people_move_into_finished_buildings",
         description: "A new sandbox town over its first 4 days, hour by hour: nobody lives in the town until the first buildings are finished, a few hours after their crews break ground; then households move in through the day as buildings finish, in most hours rather than all at once, and nobody ever moves into a building still under construction.",
         seed: 31,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -299,16 +487,15 @@ fn is_house(b: &lc_land::Building) -> bool {
 fn houses_fill_the_edge() -> Scenario {
     Scenario {
         name: "detached_houses_fill_the_edge",
-        description: "The sandbox town (three seeds) grown for 20 days: detached houses (one or two homes in a yard, or one large home) make up most of the fifth of buildings farthest from the centre, where rents are too low for flats to pay, and are at least a fifth less common in the fifth nearest it, where buildings stand at least 15% taller. In a town where most people drive, rents vary little from the centre to the edge, so the centre still holds many houses.",
+        description: "The sandbox town grown for 20 days: detached houses (one or two homes in a yard, or one large home) make up most of the fifth of buildings farthest from the centre, where rents are too low for flats to pay, and are at least a fifth less common in the fifth nearest it, where buildings stand at least 15% taller. In a town where most people drive, rents vary little from the centre to the edge, so the centre still holds many houses.",
         seed: 81,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
-            // Averaged over three towns, so the gap is the market's doing,
-            // not one town's luck.
             let mut sums = [0.0f64; 7];
-            for seed in city.seed..city.seed + 3 {
-                let mut c = sandbox_town(seed);
+            {
+                let mut c = sandbox_town(city.seed);
                 for _ in 0..20 {
                     c.grow_day(0.1);
                 }
@@ -344,7 +531,7 @@ fn houses_fill_the_edge() -> Scenario {
                     outer_floors,
                     by_distance[fifth.saturating_sub(1)].0 as f64,
                 ]) {
-                    *s += v / 3.0;
+                    *s = v;
                 }
             }
             let mut m = Metrics::default();
@@ -392,7 +579,7 @@ fn houses_fill_the_edge() -> Scenario {
 /// A town short of land: a 1 km square of local streets every 100 m, the
 /// hand-written layout on flat land, with export jobs for far more
 /// people than low buildings could house there.
-fn land_short_town(max_floors: u8) -> City {
+fn land_short_town(max_floors: u8, seed: u64) -> City {
     let mut v: serde_json::Value =
         serde_json::from_str(HAND_WRITTEN_LAYOUT).expect("the hand-written layout parses");
     let roads = v["roads"].as_array_mut().expect("roads");
@@ -409,6 +596,7 @@ fn land_short_town(max_floors: u8) -> City {
     v["lines"] = serde_json::json!([]);
     v["stations"] = serde_json::json!([]);
     v["base_jobs"] = serde_json::json!(LAND_SHORT_JOBS);
+    v["seed"] = serde_json::json!(seed);
     let mut city = crate::layout::build_json(&v.to_string()).expect("the land-short town builds");
     city.policies.max_floors = max_floors;
     city.policies.max_far = 6.0;
@@ -423,12 +611,13 @@ fn sprawl_costs_more() -> Scenario {
         name: "sprawl_costs_more_per_resident",
         description: "Where land is short, a height limit caps how many people a town can house: the same 400 m square of streets, with jobs for far more people than low buildings could hold, grown for 30 days under a 3-storey limit houses at least a fifth fewer people than under an 8-storey one (floor area ratio capped at 6 in both), so each resident costs over 20% more in road upkeep. In a town with land to spare a height limit barely binds, as in real small towns, which are low-rise whatever the rules.",
         seed: 81,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
-        measure: |_| {
+        measure: |city| {
             let mut m = Metrics::default();
             for (label, floors) in [("compact", 8u8), ("sprawl", 3u8)] {
-                let mut c = land_short_town(floors);
+                let mut c = land_short_town(floors, city.seed);
                 for _ in 0..60 {
                     c.grow_day(0.2);
                 }
@@ -461,10 +650,11 @@ fn short_land_rebuilds() -> Scenario {
         name: "rising_rents_rebuild_houses_as_flats",
         description: "The land-short town (a 400 m square of streets with jobs for far more people than fit) under the default 6-storey limit: once every lot is taken and homes stay full, rents keep climbing, and owners tear down houses to build flats, so by day 30 at least half the houses standing on day 8 have given way and the town houses more people on the same land.",
         seed: 1,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
-        measure: |_| {
-            let mut c = land_short_town(6);
+        measure: |city| {
+            let mut c = land_short_town(6, city.seed);
             let houses = |c: &City| {
                 c.land
                     .buildings
@@ -515,6 +705,7 @@ fn low_density_rules_grow_mansions() -> Scenario {
         name: "low_density_rules_grow_mansions",
         description: "The sandbox town grown for 15 days twice. Under a suburban floor area ratio of 0.6, flats cannot use a lot much better than a house can, so as the town fills, households who can pay for space get large houses in their gardens: they hold at least half of the rich households. Under the default ratio of 4, the same rents pay for flats, and under a tenth of the rich get a large house.",
         seed: 81,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -565,6 +756,7 @@ fn land_value_tax() -> Scenario {
         name: "land_value_tax_speeds_building",
         description: "Moving a 2% property tax off buildings and onto land value gets more homes built from the same demand, and still raises revenue.",
         seed: 91,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| grid_town(seed, 3_000),
         measure: |city| {
@@ -598,6 +790,7 @@ fn city_grows() -> Scenario {
         name: "city_grows_from_its_economy",
         description: "Empty land and 3,000 export jobs: over 120 days developers build and people move in while jobs, homes and workers stay in balance (at least 75% of homes lived in and of jobs filled). Once the jobs are filled, export firms expand, so the town is still growing between days 80 and 120 instead of stalling at the size its first jobs support.",
         seed: 71,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| grid_town(seed, 0),
         measure: |city| {
@@ -708,6 +901,7 @@ fn mixed_use_emerges() -> Scenario {
         name: "mixed_use_emerges_without_zoning",
         description: "Empty land, no zoning, 3,000 households: developers build mixed-use buildings, taller in the centre, with shops where foot traffic is.",
         seed: 61,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| grid_town(seed, 3_000),
         measure: |city| grow(&mut grid_town(city.seed, 3_000), 12),
@@ -805,6 +999,7 @@ fn buildings_line_the_streets() -> Scenario {
         name: "buildings_line_the_streets",
         description: "Growing on lots along the streets, new buildings stand wall to wall at the sidewalk: most have a built neighbour on the same street, far more than random placement would give.",
         seed: 17,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: sandbox_town,
         measure: |city| {
@@ -894,6 +1089,7 @@ fn curved_streets_work_like_straight_ones() -> Scenario {
         name: "curved_streets_work_like_straight_ones",
         description: "A radial town drawn with ring roads: routes along a ring are the arc's true length (longer than the chord), the curved streets are lined with lots that buildings fit as well as the straight avenues' the same distance out, some of them built, and cars drive the rings.",
         seed: 23,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| ring_town(seed).0,
         measure: |city| {
@@ -1069,6 +1265,7 @@ fn lake_stays_open() -> Scenario {
         name: "lake_stays_open_and_bridges_cost",
         description: "A town drawn over a lake builds nothing on the water: the streets across it become bridges with no lots, and the bridges make road upkeep dearer than on the same streets over dry land.",
         seed: 33,
+        seeds: 1,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -1162,6 +1359,7 @@ fn hills_cut_cycling() -> Scenario {
         name: "hills_cut_cycling",
         description: "The same grown town and the same people (spread over its 2 km), set on rolling hills (30 m knolls 600 m apart), cycle at least 15% less than on flat land: climbs make bike trips slower and less attractive.",
         seed: 47,
+        seeds: 1,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -1214,6 +1412,7 @@ fn builders_prefer_flat_ground() -> Scenario {
         name: "builders_prefer_flat_ground",
         description: "When the east half of the town climbs a 10% hillside, developers build less there relative to the flat west half than they do when both halves are flat: hillside foundations cost about 10% more, and growth settles on the flat side first.",
         seed: 59,
+        seeds: 1,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -1254,6 +1453,7 @@ fn demo_towns_grow_on_any_land() -> Scenario {
         name: "demo_towns_grow_on_any_land",
         description: "A generated demo town on a river valley, lakes, highlands or a coast is one connected town that grows people and buildings within 30 days, with no building on the water and some trips by tram or bus.",
         seed: 61,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -1315,6 +1515,7 @@ fn demo_town_plans_grow_from_an_old_town() -> Scenario {
         name: "demo_town_plans_grow_from_an_old_town",
         description: "A generated demo town is laid out like a real town that grew, not one grid: on flat land, a river valley and a coast, no single street direction carries more than 40% of the street length (all of it did on the old grid), it has roundabouts without signals, alleys in the old town and, by water, a car-free promenade. After 25 days the old town at the centre, where every boulevard meets, is built up more densely (floor area over lot area) than the suburbs beyond the outer ring.",
         seed: 71,
+        seeds: 1,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -1434,6 +1635,7 @@ fn bus_lines_follow_the_streets() -> Scenario {
         name: "bus_lines_follow_the_streets",
         description: "A bus line drawn by clicking only three stops across a 1 km grid runs along the streets between them, never across a block: its way is street by street, its scheduled ride is the street distance at bus speed (2 km, not the 1.4 km straight line), and the corners it passes are not stops.",
         seed: 5,
+        seeds: 1,
         days: 0,
         build: |seed| {
             let mut city = City::blank(seed, 0);
@@ -1515,6 +1717,7 @@ fn vehicles_lay_over_at_termini() -> Scenario {
         name: "vehicles_lay_over_at_termini",
         description: "A bus every 6 minutes on a 1.8 km line runs a fixed fleet through the day: a vehicle that finishes a trip waits at the terminus and turns round for a later departure, so from the morning to the evening the same number of buses is on show every minute, enough to cover the round trip with a short break at each end, so none appears or vanishes along the line.",
         seed: 3,
+        seeds: 1,
         days: 0,
         build: |seed| {
             let mut city = City::blank(seed, 0);
@@ -1596,6 +1799,7 @@ fn car_free_streets_are_trails() -> Scenario {
         name: "car_free_streets_are_trails",
         description: "A car-free street is a trail, like a greenway: in a grid of local streets with a car-free street across the middle, no lot faces the car-free street, while the blocks either side are still lined with lots facing their local streets, backing onto the trail.",
         seed: 9,
+        seeds: 1,
         days: 0,
         build: station_town,
         measure: |city| {
@@ -1647,6 +1851,7 @@ fn stations_fit_beside_streets() -> Scenario {
         name: "stations_fit_beside_streets",
         description: "A station is a building beside its street and needs room: pointed at a corner of a grid it slides along the street until it is clear of the junction; a second one pointed at the same spot moves on to free ground rather than overlap the first; one pointed at a stretch too short for it is refused; and after weeks of growth no lot is laid out, or built, on the ground the stations take.",
         seed: 9,
+        seeds: 1,
         days: 0,
         build: |seed| {
             // The station grid, with jobs to draw people in.
@@ -1719,6 +1924,7 @@ fn lines_start_at_stations() -> Scenario {
         name: "lines_start_at_stations",
         description: "Transit is built from stations: a bus line drawn where no bus station stands is refused, the same line from a bus station runs, a bus station cannot stand on a car-free street, every metro stop becomes a subway station, and removing a station takes the lines based there with it.",
         seed: 9,
+        seeds: 1,
         days: 0,
         build: station_town,
         measure: |city| {
@@ -1785,6 +1991,7 @@ fn drawn_tram_frequency() -> Scenario {
         name: "drawn_tram_frequency_raises_ridership",
         description: "On a town drawn from a blank map, a 4 km tram every 5 minutes carries a larger share of the trips along its avenue that are long enough to ride (over 1 km) than the same tram every 30 minutes.",
         seed: 81,
+        seeds: 1,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -1880,6 +2087,7 @@ fn parking_price_rise() -> Scenario {
         name: "parking_price_cuts_driving",
         description: "Raising the parking charge from 1.00 to 3.00 per car trip cuts car share and moves those trips to walking, cycling and transit.",
         seed: 21,
+        seeds: 1,
         days: 0,
         build: |seed| grid_town(seed, 0),
         measure: |city| {
@@ -1896,6 +2104,7 @@ fn fuel_tax() -> Scenario {
         name: "fuel_tax_cuts_driving",
         description: "A fuel tax of 10.00 per hour of driving trims car share a little and moves those trips to other modes (fuel price elasticities are small).",
         seed: 21,
+        seeds: 1,
         days: 0,
         build: |seed| grid_town(seed, 0),
         measure: |city| {
@@ -1970,6 +2179,7 @@ fn far_limit() -> Scenario {
         name: "far_limit_spreads_growth",
         description: "Capping floor area ratio at 1.5 (from 6) keeps buildings small, so the same demand covers more parcels.",
         seed: 61,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| grid_town(seed, 0),
         measure: |city| {
@@ -1985,6 +2195,7 @@ fn lot_coverage_limit() -> Scenario {
         name: "lot_coverage_limit_spreads_growth",
         description: "Capping lot coverage at 30% (from 70%) shrinks each building's footprint, so growth spreads over more parcels.",
         seed: 61,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| grid_town(seed, 0),
         measure: |city| {
@@ -2000,6 +2211,7 @@ fn parking_minimums() -> Scenario {
         name: "parking_minimums_cut_density",
         description: "Requiring 2 parking spaces per home and 3 per 100 m² of commercial space spreads the same homes over more land and crowds out mixed use.",
         seed: 61,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| grid_town(seed, 3_000),
         measure: |city| {
@@ -2040,6 +2252,7 @@ fn height_limit() -> Scenario {
         name: "height_limit_spreads_growth",
         description: "A 3-storey height limit makes the same demand cover more parcels (sprawl) than an 8-storey limit.",
         seed: 61,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| grid_town(seed, 3_000),
         measure: |city| {
@@ -2068,6 +2281,7 @@ fn footbridge_access() -> Scenario {
         name: "footbridge_raises_walk_access",
         description: "A river crossable only at x = 20: adding a footbridge at x = 6 raises walking access to northern jobs from homes near it, and barely changes it far away.",
         seed: 51,
+        seeds: 1,
         days: 0,
         build: |seed| grid_town(seed, 0),
         measure: |city| {
@@ -2124,6 +2338,7 @@ fn tram_raises_nearby_rents() -> Scenario {
         name: "tram_raises_rents_near_its_stops",
         description: "In the grid town with 3,000 households, running the east-west tram raises job access without a car and housing rents at its stops, and leaves places 1.6 km or more from it almost unchanged.",
         seed: 61,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| grid_town(seed, 0),
         measure: |city| {
@@ -2220,38 +2435,30 @@ fn built_form(city: &City) -> (f64, f64, f64) {
 fn car_dependence_builds_parking() -> Scenario {
     Scenario {
         name: "car_dependent_streets_build_parking",
-        description: "The sandbox town (three seeds) grown for 10 days on streets closed to cars, and on ordinary streets until it has as many households: with ordinary streets, developers build the parking that tenants who depend on their cars demand, so blocks of flats are lower and use more land per flat than on the same streets closed to cars, where nobody builds parking.",
+        description: "The sandbox town grown for 10 days on streets closed to cars, and on ordinary streets until it has as many households: with ordinary streets, developers build the parking that tenants who depend on their cars demand, so blocks of flats are lower and use more land per flat than on the same streets closed to cars, where nobody builds parking.",
         seed: 5,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
-            // Summed over three seeds, so the gap is the streets' doing,
-            // not one town's luck. Car-free streets reach fewer jobs, so
-            // that town grows more slowly; the town with cars is compared
-            // when it has as many households, since a smaller town is all
-            // edge.
-            let (mut car, mut free) = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0));
-            let add = |sum: &mut (f64, f64, f64), (p, l, f): (f64, f64, f64)| {
-                *sum = (sum.0 + p / 3.0, sum.1 + l / 3.0, sum.2 + f / 3.0);
-            };
-            for seed in city.seed..city.seed + 3 {
-                let mut c = sandbox_town(seed);
-                close_to_cars(&mut c, |_, _| true);
-                for _ in 0..10 {
-                    c.grow_day(0.1);
-                }
-                add(&mut free, built_form(&c));
-                let households = c.population.household_count();
-                let mut c = sandbox_town(seed);
-                for _ in 0..10 {
-                    if c.population.household_count() >= households {
-                        break;
-                    }
-                    c.grow_day(0.1);
-                }
-                add(&mut car, built_form(&c));
+            // Car-free streets reach fewer jobs, so that town grows more
+            // slowly; the town with cars is compared when it has as many
+            // households, since a smaller town is all edge.
+            let mut c = sandbox_town(city.seed);
+            close_to_cars(&mut c, |_, _| true);
+            for _ in 0..10 {
+                c.grow_day(0.1);
             }
-            let ((p_car, land_car, floors_car), (p_free, land_free, floors_free)) = (car, free);
+            let (p_free, land_free, floors_free) = built_form(&c);
+            let households = c.population.household_count();
+            let mut c = sandbox_town(city.seed);
+            for _ in 0..10 {
+                if c.population.household_count() >= households {
+                    break;
+                }
+                c.grow_day(0.1);
+            }
+            let (p_car, land_car, floors_car) = built_form(&c);
             let mut m = Metrics::default();
             m.set("parking_per_flat_streets", p_car);
             m.set("parking_per_flat_car_free", p_free);
@@ -2293,6 +2500,7 @@ fn cars_thin_out_near_trams() -> Scenario {
         name: "households_near_trams_own_fewer_cars",
         description: "The sandbox grid with 3,000 households spread across it, grown for 60 days: households living within 300 m of a tram stop own fewer cars than those more than 800 m from one, because the tram reaches jobs a car would otherwise be needed for.",
         seed: 5,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -2375,6 +2583,7 @@ fn traffic_learning() -> Scenario {
         name: "traffic_learns_river_town",
         description: "River town, 8,000 households, 8 days: the bridge jams at the morning peak, drivers adapt, and the city settles.",
         seed: 31,
+        seeds: 1,
         days: 0,
         build: |seed| river_town(seed, 0),
         measure: |city| {
@@ -2409,6 +2618,7 @@ fn bridge_closure() -> Scenario {
         name: "closing_avenue_reroutes_traffic",
         description: "Closing a central avenue to cars raises volumes on parallel avenues and does not lower driving times.",
         seed: 41,
+        seeds: 1,
         days: 0,
         build: |seed| grid_town(seed, 6_000),
         measure: |city| {
@@ -2492,6 +2702,7 @@ fn signals_hold_traffic_and_walkers() -> Scenario {
         name: "signals_hold_traffic_and_walkers",
         description: "Grid town, 2,000 households, 3 days: junctions where avenues meet get two-phase signals. In light traffic a red light costs drivers 5-30 s per signalised junction (about red^2 / 2 cycle), so driving takes longer than with every signal off; drivers learn the delay; walkers wait for the walk signal; switching one junction off removes its delay.",
         seed: 61,
+        seeds: 1,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -2876,6 +3087,7 @@ fn mode_split() -> Scenario {
         name: "mode_split_grid_town",
         description: "3,000 households choose modes: short trips walk, long trips ride, nobody drives a car they lack.",
         seed: 21,
+        seeds: 1,
         days: 0,
         build: |seed| {
             let mut city = grid_town(seed, 3_000);
@@ -2911,6 +3123,7 @@ fn fare_rise() -> Scenario {
         name: "fare_rise_cuts_transit",
         description: "Raising the transit fare from 2.00 to 8.00 cuts transit share by over 40%.",
         seed: 21,
+        seeds: 1,
         days: 0,
         build: |seed| {
             let mut city = grid_town(seed, 3_000);
@@ -2951,6 +3164,7 @@ fn daily_plans() -> Scenario {
         description:
             "5,000 households plan a day: trip rates and morning peak match travel surveys.",
         seed: 11,
+        seeds: 1,
         days: 0,
         build: |seed| {
             let network = grid_city(30, 30, seed);
@@ -3018,6 +3232,7 @@ fn smoke_tiny_town() -> Scenario {
         name: "smoke_tiny_town",
         description: "A four-node town runs one day; clock and network are intact.",
         seed: 1,
+        seeds: 1,
         days: 1,
         build: |seed| {
             let street = Modes::WALK | Modes::BIKE | Modes::CAR;
@@ -3096,6 +3311,7 @@ fn alleys_fill_with_small_shops() -> Scenario {
         name: "alleys_fill_with_small_shops",
         description: "The same town with a narrow walking alley through every block: the alleys are lined with narrow lots that grow small buildings and many more, smaller shops; no workshop opens where no van can reach; and most walkers cut through the alleys.",
         seed: 83,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| alley_town(seed, false, 0),
         measure: |city| {
@@ -3204,6 +3420,7 @@ fn leisure_trips_go_somewhere() -> Scenario {
         name: "leisure_trips_go_somewhere",
         description: "In a demo town grown for 12 days, people going out for leisure head to cafes, halls and friends' homes, not nowhere: under 25% of leisure trips end at the street corner they began at (every one did when the city listed no leisure places, which counted a fifth of the day's trips as walks of zero metres), and under 15% of all trips.",
         seed: 7,
+        seeds: 1,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -3254,6 +3471,7 @@ fn towns_trade_commuters_with_the_region() -> Scenario {
         name: "towns_trade_commuters_with_the_region",
         description: "A demo town grown for 12 days trades commuters with its region, as real small towns do: 20-50% of its workers drive out to jobs in other towns each morning, as many people drive in to the jobs they leave, so it grows as many households as a town without commuting (within 10%). Cars carry 15-50% of all trips instead of a few percent, and the roads out of town carry at least three times the traffic of a typical street.",
         seed: 7,
+        seeds: 1,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -3341,6 +3559,7 @@ fn alleys_cut_only_what_they_cross() -> Scenario {
         name: "alleys_cut_only_what_they_cross",
         description: "Alleys drawn through the blocks of a grown town knock down only the buildings standing where they meet the streets (at most two per alley mouth); every other building stays, none overlaps an alley, and new small buildings go up along the alleys.",
         seed: 89,
+        seeds: 1,
         days: 0,
         build: |seed| alley_town(seed, false, 0),
         measure: |city| {
@@ -3480,6 +3699,7 @@ fn saved_city_resumes_exactly() -> Scenario {
         name: "saved_city_resumes_exactly",
         description: "A demo town on a river valley, saved after 20 days of growth and a day of traffic and loaded again, carries on exactly like the same town never saved: over the next 3 days every building, household, trip and street volume matches. The save is a few megabytes.",
         seed: 83,
+        seeds: 1,
         days: 0,
         build: town_to_save,
         measure: |city| {
@@ -3534,6 +3754,7 @@ fn layout_files_build_towns() -> Scenario {
         name: "layout_files_build_towns",
         description: "A town written by hand as a readable layout file (roads drawn as shapes, tram stops given as points) builds and grows into a town where some people ride the tram; and a demo town rebuilt from its exported layout grows exactly like the original for 10 days.",
         seed: 5,
+        seeds: 1,
         days: 0,
         build: |_| crate::layout::build_json(HAND_WRITTEN_LAYOUT).expect("the hand-written layout builds"),
         measure: |city| {
@@ -3605,6 +3826,7 @@ fn busy_alleys_fill_with_shops() -> Scenario {
         name: "busy_alleys_fill_with_shops",
         description: "The alley town lived for 8 days, once with shop rents that pay for passing trade and once without: with it, the alley lots most people walk past hold more shop floor space than without, and more than the quiet alleys.",
         seed: 83,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| alley_town(seed, false, 0),
         measure: |city| {
@@ -3679,6 +3901,7 @@ fn round_plazas_fill() -> Scenario {
         name: "round_plazas_fill",
         description: "A round plaza 70 m across the middle of a radial town, its streets meeting the ring from outside, gets lots and buildings on its island after 30 days (before, a ring drawn a node every 10 degrees had pieces too short for any lot on its inside, so roundabout islands and round plazas stayed empty).",
         seed: 29,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -3728,6 +3951,7 @@ fn developers_respond_gradually() -> Scenario {
         name: "developers_respond_gradually",
         description: "The sandbox town grown 30 days with building costs 5% lower, as they are, and 5% higher, and with buildings worth 5% less (investors asking a 5% higher yield): each change moves the number of buildings and the floor space built by under 15%. Developers differ in their costs and tastes, so a small change in the sums tips some of them, not all at once; a town that rebuilt itself in another form after a 5% change would leave the player nothing to steer.",
         seed: 9,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -3767,7 +3991,7 @@ fn developers_respond_gradually() -> Scenario {
 /// The hand-written layout with its streets replaced: `spacing` metres
 /// between local streets over the same 2 km square, or none but the two
 /// avenues.
-fn street_plan(spacing: Option<u32>) -> City {
+fn street_plan(spacing: Option<u32>, seed: u64) -> City {
     let mut v: serde_json::Value =
         serde_json::from_str(HAND_WRITTEN_LAYOUT).expect("the hand-written layout parses");
     let roads = v["roads"].as_array_mut().expect("roads");
@@ -3779,6 +4003,7 @@ fn street_plan(spacing: Option<u32>) -> City {
             }
         }
     }
+    v["seed"] = serde_json::json!(seed);
     crate::layout::build_json(&v.to_string()).expect("the street plan builds")
 }
 
@@ -3787,12 +4012,13 @@ fn growth_follows_the_streets() -> Scenario {
         name: "growth_follows_the_streets",
         description: "Two towns with the same seed, land and 3,000 starting export jobs but different streets grow differently, as real towns do. One with a local street every 200 m reaches people on many more lots: by day 28 it has more than 8,000 households (3,000 export jobs alone support under 5,000), because once its jobs are filled its export firms expand (at least 5% by day 28) and it is still growing (at least 10% more households from day 23 to 28). One with only two avenues fills its few lots and stays under two thirds of the gridded town's size.",
         seed: 5,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
-        measure: |_| {
+        measure: |city| {
             let mut m = Metrics::default();
             for (name, plan) in [("avenues_only", None), ("grid", Some(200))] {
-                let mut c = street_plan(plan);
+                let mut c = street_plan(plan, city.seed);
                 let base = c.base_jobs;
                 for day in 0..28 {
                     if day == 23 {
@@ -3841,21 +4067,15 @@ const PARK_M2: f32 = 2_400.0;
 fn parks_lift_nearby_rents() -> Scenario {
     Scenario {
         name: "parks_lift_nearby_rents",
-        description: "In demo towns (three seeds) grown for 3 days, the player turns the lots nearest the middle of town into a park of about 2,400 m² (some 8 lots). Homes within 150 m of it are worth at least 10% more rent from their location (a park by the door is worth paying for), while homes over 1 km away change by under 2%. The next day at least 20 more people than before go out to the park's streets in their free time, and the city pays its upkeep.",
+        description: "In demo towns grown for 3 days, the player turns the lots nearest the middle of town into a park of about 2,400 m² (some 8 lots). Homes within 150 m of it are worth at least 10% more rent from their location (a park by the door is worth paying for), while homes over 1 km away change by under 2%. The next day at least 20 more people than before go out to the park's streets in their free time, and the city pays its upkeep.",
         seed: 7,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
-            // Averaged over three towns: how much a park lifts rents
-            // depends on which lots happen to be in the middle of town.
-            const TOWNS: u64 = 3;
-            let towns: Vec<Metrics> = (0..TOWNS).map(|k| park_town(city.seed + k)).collect();
-            let mut m = Metrics::default();
-            for key in PARK_TOWN_KEYS {
-                let mean = towns.iter().map(|t| t.get(key).unwrap()).sum::<f64>() / TOWNS as f64;
-                m.set(key, mean);
-            }
-            m
+            // How much a park lifts rents depends on which lots happen to
+            // be in the middle of town: the seeds average that out.
+            park_town(city.seed)
         },
         check: |m| {
             let g = |k: &str| m.get(k).unwrap();
@@ -3985,26 +4205,12 @@ fn park_town(seed: u64) -> Metrics {
     m
 }
 
-const PARK_TOWN_KEYS: [&str; 12] = [
-    "near_lots",
-    "far_lots",
-    "near_rent_before",
-    "far_rent_before",
-    "leisure_trips_there_before",
-    "park_m2",
-    "near_rent_after",
-    "far_rent_after",
-    "park_upkeep_per_day",
-    "leisure_trips_there_after",
-    "park_lots",
-    "parks_kept",
-];
-
 fn park_strokes_never_take_buildings_down() -> Scenario {
     Scenario {
         name: "park_strokes_never_take_buildings_down",
         description: "On a blank map with a grid of 200 m blocks, a house and a school stand on lots along one street. The player paints park with one stroke along the whole street. Every empty lot it crosses becomes park, but the house and the school still stand: painting never takes a building down. Making the house's lot a park on purpose (lot by lot, after a second click in the viewer) does replace it.",
         seed: 7,
+        seeds: 1,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -4064,6 +4270,7 @@ fn parks_spread_over_open_ground() -> Scenario {
         name: "parks_spread_over_open_ground",
         description: "On a blank map with a grid of 200 m blocks, the player makes three lots along one street a park, then drags the park 80 m back over the open middle of the block (lots in a block that big reach 48 m deep round it), away from any street. The open ground joins the park: the park at least doubles in area, a park can also start on its own in the open middle of another block (no lot there), but never on a street, and the street corners by the park score better for parks on foot. A new street drawn across the block later takes the open ground under it; lots laid out along it mostly on the park stay park, and at least 60% of the park's area is left.",
         seed: 7,
+        seeds: 1,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -4149,6 +4356,7 @@ fn public_buildings_serve_their_neighbourhoods() -> Scenario {
         name: "public_buildings_serve_their_neighbourhoods",
         description: "In a demo town grown for 3 days, the player builds two schools 500 m either side of the middle, and a library and a clinic by the eastern one. Pupils switch to the nearer school, so more of them live within 600 m of theirs. Homes within 200 m of the eastern group are worth at least 5% more rent from their location, homes over 1 km from either school change by under 2%. Two days later newcomers have taken at least a fifth of the new teaching, library and medical jobs (they are filled as people move in, like any other job), at least 20 more people run errands to the library's and clinic's streets than before, and the city pays to run them.",
         seed: 7,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -4303,15 +4511,24 @@ fn public_buildings_serve_their_neighbourhoods() -> Scenario {
 /// alley stub, and streets and an avenue ending at the edge of town.
 const CUL_DE_SACS_LAYOUT: &str = include_str!("../../../docs/layouts/cul-de-sacs.json");
 
+/// The cul-de-sac layout, grown from `seed`.
+fn cul_de_sacs(seed: u64) -> City {
+    let mut v: serde_json::Value =
+        serde_json::from_str(CUL_DE_SACS_LAYOUT).expect("the cul-de-sac layout parses");
+    v["seed"] = serde_json::json!(seed);
+    crate::layout::build_json(&v.to_string()).expect("the cul-de-sac layout builds")
+}
+
 fn dead_ends_are_built_round() -> Scenario {
     Scenario {
         name: "dead_ends_are_built_round",
         description: "A grid suburb with cul-de-sacs, an alley stub and streets ending at the edge of town: the land round each dead end is laid out as a fan of lots facing it (none before: lots stopped level with the end), a building fits those lots as often as any other lot in town, and some are built within 40 days.",
         seed: 31,
+        seeds: GROWTH_SEEDS,
         days: 0,
-        build: |_| crate::layout::build_json(CUL_DE_SACS_LAYOUT).expect("the cul-de-sac layout builds"),
-        measure: |_| {
-            let mut city = crate::layout::build_json(CUL_DE_SACS_LAYOUT).unwrap();
+        build: cul_de_sacs,
+        measure: |city| {
+            let mut city = cul_de_sacs(city.seed);
             let mut m = Metrics::default();
             let map = city.street_map.as_ref().unwrap();
             // Dead ends: nodes one street reaches, with the other end of it.
@@ -4402,6 +4619,7 @@ fn parks_survive_a_street_drawn_through_them() -> Scenario {
         name: "parks_survive_a_street_drawn_through_them",
         description: "On a blank map with a small grid of streets, the player turns the lots along 120 m of one street into a park, then draws a new street 18 m behind it, through the park's back. The street takes only the strip it runs on: the lots left in front stay park (at least half the park's area remains, none of it built on), and after four days of growth developers have put up buildings elsewhere but nothing on the park's ground.",
         seed: 7,
+        seeds: 1,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -4474,6 +4692,7 @@ fn odd_blocks_are_cut_into_lots() -> Scenario {
         name: "odd_blocks_are_cut_into_lots",
         description: "Harbour Point's rings, spokes and wedge blocks: the land behind the sidewalks is cut into lots all round (about two thirds of it was before: the outside of curves and sharp corners stayed bare fields), lots in deep blocks reach back round a yard, and a building fits the smaller lots that fill the gaps as it does the rest.",
         seed: 18,
+        seeds: 1,
         days: 0,
         build: |_| crate::layout::build_json(HARBOUR_LAYOUT).expect("the harbour layout builds"),
         measure: |_| {
@@ -4548,6 +4767,7 @@ fn expressway_noise_lowers_nearby_rents() -> Scenario {
         name: "expressway_noise_lowers_nearby_rents",
         description: "In a demo town grown for 12 days, the player drives an expressway right across town 300 m from the middle. After a day of traffic on it, street corners within 60 m of it are at least 10 dB louder, and the rent their location earns for homes falls at least 5% further than it does over 800 m away (where the new road's better car access is all anyone notices). Noise also sets how loud each corner is: busy avenues are louder than quiet local streets.",
         seed: 7,
+        seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -4655,7 +4875,7 @@ mod tests {
     fn every_scenario_passes() {
         let mut failures = Vec::new();
         for s in super::all() {
-            if let (_, Err(why)) = s.run() {
+            if let Some(why) = s.outcome().failure() {
                 failures.push(format!("{}: {}", s.name, why));
             }
         }
@@ -4680,6 +4900,54 @@ mod tests {
             })
         };
         assert_eq!(plan(1), plan(4));
+    }
+
+    #[test]
+    fn means_cover_every_key_in_order() {
+        let mut a = super::Metrics::default();
+        a.set("x", 1.0);
+        a.set("y", 10.0);
+        let mut b = super::Metrics::default();
+        b.set("y", 20.0);
+        b.set("x", 3.0);
+        b.set("z", 5.0);
+        let m = super::mean_of(&[a, b]);
+        let keys: Vec<&str> = m.0.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["x", "y", "z"]);
+        assert_eq!(m.get("x"), Some(2.0));
+        assert_eq!(m.get("y"), Some(15.0));
+        // Only one run reports z: its mean is that run's value.
+        assert_eq!(m.get("z"), Some(5.0));
+    }
+
+    #[test]
+    fn bands_are_twice_the_spread_or_five_percent() {
+        use super::bands::band;
+        // Spread 2 either side of 100: twice that is 4, under 5% of 100.
+        assert_eq!(band(100.0, &[98.0, 100.0, 102.0]), [95.0, 105.0]);
+        // Wide spread: 20 either side, so 40.
+        assert_eq!(band(100.0, &[80.0, 100.0, 120.0]), [60.0, 140.0]);
+        // A count that is always zero must stay zero.
+        assert_eq!(band(0.0, &[0.0, 0.0, 0.0]), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn every_scenario_on_several_seeds_has_bands() {
+        let recorded = super::bands::recorded();
+        for s in super::all().iter().filter(|s| s.seeds > 1) {
+            assert!(
+                recorded.contains_key(s.name),
+                "{} runs on several seeds but has no bands: run `live-city bands {}`",
+                s.name,
+                s.name
+            );
+        }
+        for name in recorded.keys() {
+            assert!(
+                super::all().iter().any(|s| s.name == name && s.seeds > 1),
+                "bands recorded for {name}, which is not a scenario on several seeds"
+            );
+        }
     }
 
     #[test]

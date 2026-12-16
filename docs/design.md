@@ -240,7 +240,9 @@ clock still draws nothing. Rendering only: no simulation rule reads it.
 
 ## Workflow
 
-Unit + oracle tests, scenario tests with realistic expected outcomes,
+Unit + oracle tests, scenario tests with realistic expected outcomes
+(growth scenarios on several seeds, checked on the mean and kept within
+recorded bands so side effects show in review),
 benchmarks with budgets (10k / 100k / 1M agents), determinism via seeds,
 headless runner emitting JSON metrics, screenshot checks for the viewer,
 GitHub Actions CI on every PR, small single-feature PRs.
