@@ -282,6 +282,15 @@ function place(
     mesh.setColorAt(k, _c);
   }
   mesh.count = count;
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  // Send the GPU only the instances in use, not the whole capacity.
+  if (count === 0) return;
+  for (const [attr, size] of [
+    [mesh.instanceMatrix, 16],
+    [mesh.instanceColor, 3],
+  ] as const) {
+    if (!attr) continue;
+    attr.clearUpdateRanges();
+    attr.addUpdateRange(0, count * size);
+    attr.needsUpdate = true;
+  }
 }
