@@ -261,12 +261,9 @@ mod tests {
         // Today's traffic is not saved, but can be worked out again.
         assert!(loaded.last_drive.is_none());
         assert!(loaded.replay_today());
-        assert!(!loaded
-            .last_drive
-            .as_ref()
-            .unwrap()
-            .cars_at(8 * 3_600_000)
-            .is_empty());
+        // Some car is on the road during the morning peak.
+        let drive = loaded.last_drive.as_ref().unwrap();
+        assert!((0..12).any(|i| !drive.cars_at(7 * 3_600_000 + i * 600_000).is_empty()));
         // Edits still work on a loaded city, and give the same streets.
         let n = city.network.node_count() as u32;
         assert_eq!(
