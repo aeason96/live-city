@@ -344,7 +344,7 @@ fn towns_build_what_they_can_fill() -> Scenario {
                 // move in until they are finished.
                 let homes: f32 = c
                     .land
-                    .open_units_by_node(lc_land::Use::Housing, n, c.day())
+                    .units_by_node_ready(lc_land::Use::Housing, n, c.now + crate::MS_PER_DAY)
                     .iter()
                     .sum();
                 let occupancy = c.population.household_count() as f64 / homes.max(1.0) as f64;
@@ -395,7 +395,7 @@ fn towns_build_what_they_can_fill() -> Scenario {
 fn people_move_into_finished_buildings() -> Scenario {
     Scenario {
         name: "people_move_into_finished_buildings",
-        description: "A new sandbox town over 15 nights: the first buildings go up on night 0 and stand empty while crews build them through day 1; nobody lives in the town until they are finished. From night 1 households move in, a few dozen a night rather than all at once, and nobody ever lives where the only homes are still construction sites.",
+        description: "A new sandbox town over its first 4 days, hour by hour: nobody lives in the town until the first buildings are finished, a few hours after their crews break ground; then households move in through the day as buildings finish, in most hours rather than all at once, and nobody ever moves into a building still under construction.",
         seed: 31,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -405,59 +405,70 @@ fn people_move_into_finished_buildings() -> Scenario {
             let mut m = Metrics::default();
             let n = c.network.node_count();
             let mut most: u32 = 0;
-            let mut in_sites: usize = 0;
-            let mut nights_with_arrivals = 0;
-            for night in 0..15 {
-                let arrived = c.grow_day(0.1);
-                most = most.max(arrived);
-                nights_with_arrivals += usize::from(arrived > 0);
-                let open = c.land.open_units_by_node(Use::Housing, n, c.day());
-                in_sites += c
-                    .population
-                    .hh_home
+            let mut into_sites: usize = 0;
+            let mut hours_with_arrivals = 0;
+            let mut first_ready = u64::MAX;
+            let mut first_arrival = u64::MAX;
+            for _ in 0..4 {
+                let before = c.population.household_count();
+                c.grow_day(0.1);
+                let midnight = c.now;
+                first_ready = c
+                    .land
+                    .buildings
                     .iter()
-                    .filter(|&&h| open[h as usize] < 1.0)
-                    .count();
-                if night == 0 {
-                    m.set("night0_buildings", c.land.buildings.len() as f64);
-                    m.set("night0_households", c.population.household_count() as f64);
-                }
-                if night == 1 {
-                    m.set("night1_households", c.population.household_count() as f64);
+                    .map(|b| b.ready_ms())
+                    .min()
+                    .unwrap_or(u64::MAX)
+                    .min(first_ready);
+                // Households join in order of arrival: each group must have
+                // found its homes finished when it came.
+                let mut h = before;
+                for a in &c.arrivals_today {
+                    let t = midnight + a.at_ms as u64;
+                    first_arrival = first_arrival.min(t);
+                    most = most.max(a.households);
+                    hours_with_arrivals += 1;
+                    let ready = c.land.units_by_node_ready(Use::Housing, n, t);
+                    for k in h..h + a.households as usize {
+                        into_sites += usize::from(ready[c.population.hh_home[k] as usize] < 1.0);
+                    }
+                    h += a.households as usize;
                 }
             }
-            m.set("most_arrivals_in_a_night", most as f64);
-            m.set("nights_with_arrivals", nights_with_arrivals as f64);
-            m.set("household_nights_in_construction_sites", in_sites as f64);
-            m.set("day15_households", c.population.household_count() as f64);
+            m.set("buildings", c.land.buildings.len() as f64);
+            m.set("first_finished_hour", first_ready as f64 / 3_600_000.0);
+            m.set("first_arrival_hour", first_arrival as f64 / 3_600_000.0);
+            m.set("most_arrivals_in_an_hour", most as f64);
+            m.set("hours_with_arrivals", hours_with_arrivals as f64);
+            m.set("households_into_construction_sites", into_sites as f64);
+            m.set("day4_households", c.population.household_count() as f64);
             m
         },
         check: |m| {
             let g = |k: &str| m.get(k).unwrap();
-            if g("night0_buildings") < 1.0 {
-                return Err("nothing was built on the first night".into());
+            if g("buildings") < 1.0 || g("day4_households") < 1.0 {
+                return Err("the town did not start".into());
             }
-            if g("night0_households") > 0.0 {
+            if g("first_arrival_hour") < g("first_finished_hour") {
                 return Err(format!(
-                    "{} households moved into buildings that were not yet built",
-                    g("night0_households")
+                    "people moved in at hour {:.1}, before the first building was finished at hour {:.1}",
+                    g("first_arrival_hour"),
+                    g("first_finished_hour")
                 ));
             }
-            if g("night1_households") < 1.0 {
-                return Err("nobody moved in once the first buildings were finished".into());
-            }
-            if g("household_nights_in_construction_sites") > 0.0 {
+            if g("households_into_construction_sites") > 0.0 {
                 return Err(format!(
-                    "{} household-nights spent living in construction sites",
-                    g("household_nights_in_construction_sites")
+                    "{} households moved into construction sites",
+                    g("households_into_construction_sites")
                 ));
             }
-            if g("nights_with_arrivals") < 10.0 || g("most_arrivals_in_a_night") > 0.3 * g("day15_households") {
+            if g("hours_with_arrivals") < 48.0 || g("most_arrivals_in_an_hour") > 0.1 * g("day4_households") {
                 return Err(format!(
-                    "move-in was not gradual: arrivals on {} nights, at most {} in one night of {} by day 15",
-                    g("nights_with_arrivals"),
-                    g("most_arrivals_in_a_night"),
-                    g("day15_households")
+                    "move-in was not gradual: arrivals in {} hours, at most {} in one hour of {} by day 4",
+                    g("hours_with_arrivals"),
+                    g("most_arrivals_in_an_hour"),
+                    g("day4_households")
                 ));
             }
             Ok(())
@@ -476,7 +487,7 @@ fn is_house(b: &lc_land::Building) -> bool {
 fn houses_fill_the_edge() -> Scenario {
     Scenario {
         name: "detached_houses_fill_the_edge",
-        description: "The sandbox town grown for 80 days: detached houses (one or two homes in a yard, or one large home) make up most of the fifth of buildings farthest from the centre, where rents are too low for flats to pay, and are at least a fifth less common in the fifth nearest it, where buildings stand at least 15% taller. In a town where most people drive, rents vary little from the centre to the edge, so the centre still holds many houses.",
+        description: "The sandbox town grown for 20 days: detached houses (one or two homes in a yard, or one large home) make up most of the fifth of buildings farthest from the centre, where rents are too low for flats to pay, and are at least a fifth less common in the fifth nearest it, where buildings stand at least 15% taller. In a town where most people drive, rents vary little from the centre to the edge, so the centre still holds many houses.",
         seed: 81,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -485,7 +496,7 @@ fn houses_fill_the_edge() -> Scenario {
             let mut sums = [0.0f64; 7];
             {
                 let mut c = sandbox_town(city.seed);
-                for _ in 0..80 {
+                for _ in 0..20 {
                     c.grow_day(0.1);
                 }
                 let centre = 20.0 * 100.0;
@@ -598,7 +609,7 @@ const LAND_SHORT_JOBS: u32 = 8_000;
 fn sprawl_costs_more() -> Scenario {
     Scenario {
         name: "sprawl_costs_more_per_resident",
-        description: "Where land is short, a height limit caps how many people a town can house: the same 400 m square of streets, with jobs for far more people than low buildings could hold, grown for 120 days under a 3-storey limit houses at least a fifth fewer people than under an 8-storey one (floor area ratio capped at 6 in both), so each resident costs over 20% more in road upkeep. In a town with land to spare a height limit barely binds, as in real small towns, which are low-rise whatever the rules.",
+        description: "Where land is short, a height limit caps how many people a town can house: the same 400 m square of streets, with jobs for far more people than low buildings could hold, grown for 30 days under a 3-storey limit houses at least a fifth fewer people than under an 8-storey one (floor area ratio capped at 6 in both), so each resident costs over 20% more in road upkeep. In a town with land to spare a height limit barely binds, as in real small towns, which are low-rise whatever the rules.",
         seed: 81,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -607,7 +618,7 @@ fn sprawl_costs_more() -> Scenario {
             let mut m = Metrics::default();
             for (label, floors) in [("compact", 8u8), ("sprawl", 3u8)] {
                 let mut c = land_short_town(floors, city.seed);
-                for _ in 0..120 {
+                for _ in 0..60 {
                     c.grow_day(0.2);
                 }
                 let b = c.budget();
@@ -637,7 +648,7 @@ fn sprawl_costs_more() -> Scenario {
 fn short_land_rebuilds() -> Scenario {
     Scenario {
         name: "rising_rents_rebuild_houses_as_flats",
-        description: "The land-short town (a 400 m square of streets with jobs for far more people than fit) under the default 6-storey limit: once every lot is taken and homes stay full, rents keep climbing, and owners tear down houses to build flats, so by day 120 at least half the houses standing on day 30 have given way and the town houses more people on the same land.",
+        description: "The land-short town (a 400 m square of streets with jobs for far more people than fit) under the default 6-storey limit: once every lot is taken and homes stay full, rents keep climbing, and owners tear down houses to build flats, so by day 30 at least half the houses standing on day 8 have given way and the town houses more people on the same land.",
         seed: 1,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -652,9 +663,9 @@ fn short_land_rebuilds() -> Scenario {
                     .count() as f64
             };
             let mut m = Metrics::default();
-            for day in 1..=120 {
+            for day in 1..=30 {
                 c.grow_day(0.2);
-                if day == 30 || day == 120 {
+                if day == 8 || day == 30 {
                     m.set(&format!("day{day}_houses"), houses(&c));
                     m.set(&format!("day{day}_households"), c.population.household_count() as f64);
                     m.set(
@@ -672,16 +683,16 @@ fn short_land_rebuilds() -> Scenario {
             if g("built_lots") < g("lots") * 0.95 {
                 return Err(format!("only {} of {} lots built: land never ran short", g("built_lots"), g("lots")));
             }
-            if g("day120_housing_rent_level") <= 1.1 {
-                return Err(format!("housing rents rose only to {:.2}x", g("day120_housing_rent_level")));
+            if g("day30_housing_rent_level") <= 1.1 {
+                return Err(format!("housing rents rose only to {:.2}x", g("day30_housing_rent_level")));
             }
-            if g("day120_houses") > 0.5 * g("day30_houses") || g("day120_households") <= g("day30_households") {
+            if g("day30_houses") > 0.5 * g("day8_houses") || g("day30_households") <= g("day8_households") {
                 return Err(format!(
-                    "houses {} on day 30 and {} on day 120; households {} and {}",
+                    "houses {} on day 8 and {} on day 30; households {} and {}",
+                    g("day8_houses"),
                     g("day30_houses"),
-                    g("day120_houses"),
-                    g("day30_households"),
-                    g("day120_households")
+                    g("day8_households"),
+                    g("day30_households")
                 ));
             }
             Ok(())
@@ -692,7 +703,7 @@ fn short_land_rebuilds() -> Scenario {
 fn low_density_rules_grow_mansions() -> Scenario {
     Scenario {
         name: "low_density_rules_grow_mansions",
-        description: "The sandbox town grown for 60 days twice. Under a suburban floor area ratio of 0.6, flats cannot use a lot much better than a house can, so as the town fills, households who can pay for space get large houses in their gardens: they hold at least half of the rich households. Under the default ratio of 4, the same rents pay for flats, and under a tenth of the rich get a large house.",
+        description: "The sandbox town grown for 15 days twice. Under a suburban floor area ratio of 0.6, flats cannot use a lot much better than a house can, so as the town fills, households who can pay for space get large houses in their gardens: they hold at least half of the rich households. Under the default ratio of 4, the same rents pay for flats, and under a tenth of the rich get a large house.",
         seed: 81,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -702,7 +713,7 @@ fn low_density_rules_grow_mansions() -> Scenario {
             for (label, far) in [("suburban", 0.6f32), ("default", lc_economy::Policies::default().max_far)] {
                 let mut c = sandbox_town(city.seed);
                 c.policies.max_far = far;
-                for _ in 0..60 {
+                for _ in 0..15 {
                     c.grow_day(0.1);
                 }
                 let large: f64 = c
@@ -993,7 +1004,7 @@ fn buildings_line_the_streets() -> Scenario {
         build: sandbox_town,
         measure: |city| {
             let mut city = sandbox_town(city.seed);
-            for _ in 0..40 {
+            for _ in 0..10 {
                 city.grow_day(0.1);
             }
             let land = &city.land;
@@ -2424,7 +2435,7 @@ fn built_form(city: &City) -> (f64, f64, f64) {
 fn car_dependence_builds_parking() -> Scenario {
     Scenario {
         name: "car_dependent_streets_build_parking",
-        description: "The sandbox town grown for 40 days on streets closed to cars, and on ordinary streets until it has as many households: with ordinary streets, developers build the parking that tenants who depend on their cars demand, so blocks of flats are lower and use more land per flat than on the same streets closed to cars, where nobody builds parking.",
+        description: "The sandbox town grown for 10 days on streets closed to cars, and on ordinary streets until it has as many households: with ordinary streets, developers build the parking that tenants who depend on their cars demand, so blocks of flats are lower and use more land per flat than on the same streets closed to cars, where nobody builds parking.",
         seed: 5,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -2435,13 +2446,13 @@ fn car_dependence_builds_parking() -> Scenario {
             // households, since a smaller town is all edge.
             let mut c = sandbox_town(city.seed);
             close_to_cars(&mut c, |_, _| true);
-            for _ in 0..40 {
+            for _ in 0..10 {
                 c.grow_day(0.1);
             }
             let (p_free, land_free, floors_free) = built_form(&c);
             let households = c.population.household_count();
             let mut c = sandbox_town(city.seed);
-            for _ in 0..40 {
+            for _ in 0..10 {
                 if c.population.household_count() >= households {
                     break;
                 }
@@ -3307,7 +3318,7 @@ fn alleys_fill_with_small_shops() -> Scenario {
             use crate::StreetKind;
             let mut m = Metrics::default();
             for (label, alleys) in [("streets", false), ("alleys", true)] {
-                let city = alley_town(city.seed, alleys, 40);
+                let city = alley_town(city.seed, alleys, 10);
                 let (land, g) = (&city.land, &city.network);
                 let is_alley = |a: u32, b: u32| {
                     g.find_edge(a, b, lc_network::Profile::Walk, None)
@@ -3560,7 +3571,7 @@ fn alleys_cut_only_what_they_cross() -> Scenario {
                 city.draw_street([0.0, v], [1200.0, v], kind);
                 city.draw_street([v, 0.0], [v, 1200.0], kind);
             }
-            for _ in 0..30 {
+            for _ in 0..8 {
                 city.grow_day(0.1);
             }
             let before = city.land.buildings.len();
@@ -3617,7 +3628,7 @@ fn alleys_cut_only_what_they_cross() -> Scenario {
                     probes.iter().any(|&q| alleys.iter().any(|&s| near(q, s) < 1.7))
                 })
                 .count();
-            for _ in 0..15 {
+            for _ in 0..4 {
                 city.grow_day(0.1);
             }
             let on_alley = city
@@ -3799,12 +3810,12 @@ fn layout_files_build_towns() -> Scenario {
 /// streets and alleys each day while it keeps growing), with shop rents
 /// paying for passing trade or not.
 fn walked_alley_town(seed: u64, passing_trade: bool) -> City {
-    let mut city = alley_town(seed, true, 20);
+    let mut city = alley_town(seed, true, 5);
     city.record_drives = false;
     if !passing_trade {
         city.market.rent_per_passer_doubling = 0.0;
     }
-    for _ in 0..30 {
+    for _ in 0..8 {
         city.live_day(0.1);
     }
     city
@@ -3813,7 +3824,7 @@ fn walked_alley_town(seed: u64, passing_trade: bool) -> City {
 fn busy_alleys_fill_with_shops() -> Scenario {
     Scenario {
         name: "busy_alleys_fill_with_shops",
-        description: "The alley town lived for 15 days, once with shop rents that pay for passing trade and once without: with it, the alley lots most people walk past hold more shop floor space than without, and more than the quiet alleys.",
+        description: "The alley town lived for 8 days, once with shop rents that pay for passing trade and once without: with it, the alley lots most people walk past hold more shop floor space than without, and more than the quiet alleys.",
         seed: 83,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -3999,7 +4010,7 @@ fn street_plan(spacing: Option<u32>, seed: u64) -> City {
 fn growth_follows_the_streets() -> Scenario {
     Scenario {
         name: "growth_follows_the_streets",
-        description: "Two towns with the same seed, land and 3,000 starting export jobs but different streets grow differently, as real towns do. One with a local street every 200 m reaches people on many more lots: by day 110 it has more than 8,000 households (3,000 export jobs alone support under 5,000), because once its jobs are filled its export firms expand (at least 5% by day 110) and it is still growing (at least 10% more households from day 90 to 110). One with only two avenues fills its few lots and stays under two thirds of the gridded town's size.",
+        description: "Two towns with the same seed, land and 3,000 starting export jobs but different streets grow differently, as real towns do. One with a local street every 200 m reaches people on many more lots: by day 28 it has more than 8,000 households (3,000 export jobs alone support under 5,000), because once its jobs are filled its export firms expand (at least 5% by day 28) and it is still growing (at least 10% more households from day 23 to 28). One with only two avenues fills its few lots and stays under two thirds of the gridded town's size.",
         seed: 5,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -4009,8 +4020,8 @@ fn growth_follows_the_streets() -> Scenario {
             for (name, plan) in [("avenues_only", None), ("grid", Some(200))] {
                 let mut c = street_plan(plan, city.seed);
                 let base = c.base_jobs;
-                for day in 0..110 {
-                    if day == 90 {
+                for day in 0..28 {
+                    if day == 23 {
                         m.set(&format!("{name}_households_day_90"), c.population.household_count() as f64);
                     }
                     c.live_day(0.1);
@@ -4035,7 +4046,7 @@ fn growth_follows_the_streets() -> Scenario {
             }
             if many < 1.1 * g("grid_households_day_90") {
                 return Err(format!(
-                    "the gridded town stalled: {} households on day 90, {many} on day 110",
+                    "the gridded town stalled: {} households on day 23, {many} on day 28",
                     g("grid_households_day_90")
                 ));
             }
@@ -4056,87 +4067,15 @@ const PARK_M2: f32 = 2_400.0;
 fn parks_lift_nearby_rents() -> Scenario {
     Scenario {
         name: "parks_lift_nearby_rents",
-        description: "In a demo town grown for 12 days, the player turns the lots nearest the middle of town into a park of about 2,400 m² (some 8 lots). Homes within 150 m of it are worth at least 10% more rent from their location (a park by the door is worth paying for), while homes over 1 km away change by under 2%. The next day at least 20 more people than before go out to the park's streets in their free time, and the city pays its upkeep.",
+        description: "In demo towns grown for 3 days, the player turns the lots nearest the middle of town into a park of about 2,400 m² (some 8 lots). Homes within 150 m of it are worth at least 10% more rent from their location (a park by the door is worth paying for), while homes over 1 km away change by under 2%. The next day at least 20 more people than before go out to the park's streets in their free time, and the city pays its upkeep.",
         seed: 7,
         seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
-            let mut c = crate::demo::demo_town(city.seed, crate::Landform::Flat, 6_000.0, 1_000.0);
-            for _ in 0..12 {
-                c.live_day(0.1);
-            }
-            let mut m = Metrics::default();
-            // The middle of town: the mean position of its buildings.
-            let mid = |c: &City, p: usize| {
-                let [[x0, y0], [x1, y1]] = c.land.parcels[p].front;
-                [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
-            };
-            let n = c.land.buildings.len().max(1) as f32;
-            let centre = c.land.buildings.iter().fold([0.0f32; 2], |a, b| {
-                let p = mid(&c, b.parcel as usize);
-                [a[0] + p[0] / n, a[1] + p[1] / n]
-            });
-            let dist = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
-            let mut lots: Vec<usize> = (0..c.land.parcels.len()).collect();
-            lots.sort_by(|&a, &b| dist(mid(&c, a), centre).total_cmp(&dist(mid(&c, b), centre)));
-            // The lots nearest the middle, enough for a park of 2,400 m²
-            // (about 8 lots), whatever their sizes.
-            let mut park: Vec<usize> = Vec::new();
-            let mut area = 0.0;
-            for &p in &lots {
-                if area >= PARK_M2 {
-                    break;
-                }
-                park.push(p);
-                area += c.land.parcels[p].area_m2;
-            }
-            let park_at: Vec<[f32; 2]> = park.iter().map(|&p| mid(&c, p)).collect();
-            let from_park = |at: [f32; 2]| park_at.iter().map(|&q| dist(at, q)).fold(f32::MAX, f32::min);
-            let homes = |c: &City, near: bool| -> Vec<usize> {
-                (0..c.land.parcels.len())
-                    .filter(|p| !park.contains(p))
-                    .filter(|&p| {
-                        let d = from_park(mid(c, p));
-                        if near { d < 150.0 } else { d > 1_000.0 }
-                    })
-                    .collect()
-            };
-            let (near, far) = (homes(&c, true), homes(&c, false));
-            let housing_rent = |c: &City, loc: &Location, lots: &[usize]| {
-                let sum: f32 = lots
-                    .iter()
-                    .map(|&p| lc_land::develop::location_rent(loc, c.land.parcels[p].node as usize)[Use::Housing.index()])
-                    .sum();
-                (sum / lots.len().max(1) as f32) as f64
-            };
-            let before = c.location();
-            m.set("near_lots", near.len() as f64);
-            m.set("far_lots", far.len() as f64);
-            m.set("near_rent_before", housing_rent(&c, &before, &near));
-            m.set("far_rent_before", housing_rent(&c, &before, &far));
-            let spending_before = c.budget().spending();
-            let park_nodes: Vec<u32> = park.iter().map(|&p| c.land.parcels[p].node).collect();
-            let leisure_to = |c: &City| {
-                c.trips
-                    .iter()
-                    .filter(|t| t.purpose == ActivityKind::Leisure && park_nodes.contains(&t.to))
-                    .count() as f64
-            };
-            m.set("leisure_trips_there_before", leisure_to(&c));
-            for &p in &park {
-                c.set_park(p, true);
-            }
-            let after = c.location();
-            m.set("park_m2", park.iter().map(|&p| c.land.parcels[p].area_m2 as f64).sum());
-            m.set("near_rent_after", housing_rent(&c, &after, &near));
-            m.set("far_rent_after", housing_rent(&c, &after, &far));
-            m.set("park_upkeep_per_day", c.budget().spending() - spending_before);
-            c.live_day(0.1);
-            m.set("leisure_trips_there_after", leisure_to(&c));
-            m.set("park_lots", park.len() as f64);
-            m.set("parks_kept", c.land.buildings.iter().filter(|b| b.is_park()).count() as f64);
-            m
+            // How much a park lifts rents depends on which lots happen to
+            // be in the middle of town: the seeds average that out.
+            park_town(city.seed)
         },
         check: |m| {
             let g = |k: &str| m.get(k).unwrap();
@@ -4166,73 +4105,104 @@ fn parks_lift_nearby_rents() -> Scenario {
     }
 }
 
-fn parks_survive_a_street_drawn_through_them() -> Scenario {
-    Scenario {
-        name: "parks_survive_a_street_drawn_through_them",
-        description: "On a blank map with a small grid of streets, the player turns the lots along 120 m of one street into a park, then draws a new street 18 m behind it, through the park's back. The street takes only the strip it runs on: the lots left in front stay park (at least half the park's area remains, none of it built on), and after four days of growth developers have put up buildings elsewhere but nothing on the park's ground.",
-        seed: 7,
-        seeds: 1,
-        days: 0,
-        build: |seed| City::blank(seed, 0),
-        measure: |city| {
-            let mut c = City::blank(city.seed, 3_000);
-            for y in [0.0, 200.0, 400.0] {
-                c.draw_street([0.0, y], [600.0, y], crate::StreetKind::Local);
-            }
-            for x in [0.0, 200.0, 400.0, 600.0] {
-                c.draw_street([x, 0.0], [x, 400.0], crate::StreetKind::Local);
-            }
-            let mid = |c: &City, p: usize| {
-                let [a, b, cc, d] = c.land.parcels[p].corners();
-                [(a[0] + b[0] + cc[0] + d[0]) / 4.0, (a[1] + b[1] + cc[1] + d[1]) / 4.0]
-            };
-            // The lots north of the street at y = 200, from x = 240 to 360.
-            let on_ground = |at: [f32; 2]| (240.0..=360.0).contains(&at[0]) && (200.0..=245.0).contains(&at[1]);
-            let park: Vec<usize> = (0..c.land.parcels.len()).filter(|&p| on_ground(mid(&c, p))).collect();
-            for &p in &park {
-                c.set_park(p, true);
-            }
-            let park_m2 = |c: &City| c.land.park_m2_by_node(c.network.node_count()).iter().map(|&a| a as f64).sum::<f64>();
-            let mut m = Metrics::default();
-            m.set("park_lots", park.len() as f64);
-            m.set("park_m2_before", park_m2(&c));
-            c.draw_street([200.0, 232.0], [400.0, 232.0], crate::StreetKind::Local);
-            m.set("park_m2_after_street", park_m2(&c));
-            for _ in 0..4 {
-                c.live_day(0.1);
-            }
-            m.set("park_m2_after_days", park_m2(&c));
-            let built_on_park = c
-                .land
-                .buildings
-                .iter()
-                .filter(|b| b.public.is_none() && on_ground(mid(&c, b.parcel as usize)))
-                .count();
-            m.set("private_buildings_on_park", built_on_park as f64);
-            m.set("private_buildings", c.land.buildings.iter().filter(|b| b.public.is_none()).count() as f64);
-            m
-        },
-        check: |m| {
-            let g = |k: &str| m.get(k).unwrap();
-            if g("park_lots") < 6.0 {
-                return Err(format!("only {} lots in the park", g("park_lots")));
-            }
-            let kept = g("park_m2_after_street") / g("park_m2_before");
-            if kept < 0.5 {
-                return Err(format!("the new street left only {:.0}% of the park", 100.0 * kept));
-            }
-            if g("park_m2_after_days") < g("park_m2_after_street") - 1.0 {
-                return Err("the park shrank as the town grew".into());
-            }
-            if g("private_buildings") < 5.0 {
-                return Err("developers built too little to tell".into());
-            }
-            if g("private_buildings_on_park") > 0.0 {
-                return Err(format!("developers built {} buildings on the park", g("private_buildings_on_park")));
-            }
-            Ok(())
-        },
+/// One town of [`parks_lift_nearby_rents`], from demo seed `seed`.
+fn park_town(seed: u64) -> Metrics {
+    let mut c = crate::demo::demo_town(seed, crate::Landform::Flat, 6_000.0, 1_000.0);
+    for _ in 0..3 {
+        c.live_day(0.1);
     }
+    let mut m = Metrics::default();
+    // The middle of town: the mean position of its buildings.
+    let mid = |c: &City, p: usize| {
+        let [[x0, y0], [x1, y1]] = c.land.parcels[p].front;
+        [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
+    };
+    let n = c.land.buildings.len().max(1) as f32;
+    let centre = c.land.buildings.iter().fold([0.0f32; 2], |a, b| {
+        let p = mid(&c, b.parcel as usize);
+        [a[0] + p[0] / n, a[1] + p[1] / n]
+    });
+    let dist = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let mut lots: Vec<usize> = (0..c.land.parcels.len()).collect();
+    lots.sort_by(|&a, &b| dist(mid(&c, a), centre).total_cmp(&dist(mid(&c, b), centre)));
+    // The lots nearest the middle, enough for a park of 2,400 m²
+    // (about 8 lots), whatever their sizes.
+    let mut park: Vec<usize> = Vec::new();
+    let mut area = 0.0;
+    for &p in &lots {
+        if area >= PARK_M2 {
+            break;
+        }
+        park.push(p);
+        area += c.land.parcels[p].area_m2;
+    }
+    let park_at: Vec<[f32; 2]> = park.iter().map(|&p| mid(&c, p)).collect();
+    let from_park = |at: [f32; 2]| {
+        park_at
+            .iter()
+            .map(|&q| dist(at, q))
+            .fold(f32::MAX, f32::min)
+    };
+    let homes = |c: &City, near: bool| -> Vec<usize> {
+        (0..c.land.parcels.len())
+            .filter(|p| !park.contains(p))
+            .filter(|&p| {
+                let d = from_park(mid(c, p));
+                if near {
+                    d < 150.0
+                } else {
+                    d > 1_000.0
+                }
+            })
+            .collect()
+    };
+    let (near, far) = (homes(&c, true), homes(&c, false));
+    let housing_rent = |c: &City, loc: &Location, lots: &[usize]| {
+        let sum: f32 = lots
+            .iter()
+            .map(|&p| {
+                lc_land::develop::location_rent(loc, c.land.parcels[p].node as usize)
+                    [Use::Housing.index()]
+            })
+            .sum();
+        (sum / lots.len().max(1) as f32) as f64
+    };
+    let before = c.location();
+    m.set("near_lots", near.len() as f64);
+    m.set("far_lots", far.len() as f64);
+    m.set("near_rent_before", housing_rent(&c, &before, &near));
+    m.set("far_rent_before", housing_rent(&c, &before, &far));
+    let spending_before = c.budget().spending();
+    let park_nodes: Vec<u32> = park.iter().map(|&p| c.land.parcels[p].node).collect();
+    let leisure_to = |c: &City| {
+        c.trips
+            .iter()
+            .filter(|t| t.purpose == ActivityKind::Leisure && park_nodes.contains(&t.to))
+            .count() as f64
+    };
+    m.set("leisure_trips_there_before", leisure_to(&c));
+    for &p in &park {
+        c.set_park(p, true);
+    }
+    let after = c.location();
+    m.set(
+        "park_m2",
+        park.iter().map(|&p| c.land.parcels[p].area_m2 as f64).sum(),
+    );
+    m.set("near_rent_after", housing_rent(&c, &after, &near));
+    m.set("far_rent_after", housing_rent(&c, &after, &far));
+    m.set(
+        "park_upkeep_per_day",
+        c.budget().spending() - spending_before,
+    );
+    c.live_day(0.1);
+    m.set("leisure_trips_there_after", leisure_to(&c));
+    m.set("park_lots", park.len() as f64);
+    m.set(
+        "parks_kept",
+        c.land.buildings.iter().filter(|b| b.is_park()).count() as f64,
+    );
+    m
 }
 
 fn park_strokes_never_take_buildings_down() -> Scenario {
@@ -4384,7 +4354,7 @@ fn parks_spread_over_open_ground() -> Scenario {
 fn public_buildings_serve_their_neighbourhoods() -> Scenario {
     Scenario {
         name: "public_buildings_serve_their_neighbourhoods",
-        description: "In a demo town grown for 12 days, the player builds two schools 500 m either side of the middle, and a library and a clinic by the eastern one. Pupils switch to the nearer school, so more of them live within 600 m of theirs. Homes within 200 m of the eastern group are worth at least 5% more rent from their location, homes over 1 km from either school change by under 2%. Six days later newcomers have taken at least a fifth of the new teaching, library and medical jobs (they are filled as people move in, like any other job), at least 20 more people run errands to the library's and clinic's streets than before, and the city pays to run them.",
+        description: "In a demo town grown for 3 days, the player builds two schools 500 m either side of the middle, and a library and a clinic by the eastern one. Pupils switch to the nearer school, so more of them live within 600 m of theirs. Homes within 200 m of the eastern group are worth at least 5% more rent from their location, homes over 1 km from either school change by under 2%. Two days later newcomers have taken at least a fifth of the new teaching, library and medical jobs (they are filled as people move in, like any other job), at least 20 more people run errands to the library's and clinic's streets than before, and the city pays to run them.",
         seed: 7,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -4392,7 +4362,7 @@ fn public_buildings_serve_their_neighbourhoods() -> Scenario {
         measure: |city| {
             use lc_land::Public;
             let mut c = crate::demo::demo_town(city.seed, crate::Landform::Flat, 6_000.0, 1_000.0);
-            for _ in 0..12 {
+            for _ in 0..3 {
                 c.live_day(0.1);
             }
             let mut m = Metrics::default();
@@ -4473,7 +4443,7 @@ fn public_buildings_serve_their_neighbourhoods() -> Scenario {
             m.set("near_rent_after", housing_rent(&c, &after, &near));
             m.set("far_rent_after", housing_rent(&c, &after, &far));
             m.set("running_cost_per_day", c.budget().spending() - spending);
-            for _ in 0..6 {
+            for _ in 0..2 {
                 c.live_day(0.1);
             }
             let civic_nodes: Vec<u32> = [school_e, school_w, library, clinic].iter().map(|&p| c.land.parcels[p].node).collect();
@@ -4556,7 +4526,7 @@ fn dead_ends_are_built_round() -> Scenario {
         seed: 31,
         seeds: GROWTH_SEEDS,
         days: 0,
-        build: |seed| cul_de_sacs(seed),
+        build: cul_de_sacs,
         measure: |city| {
             let mut city = cul_de_sacs(city.seed);
             let mut m = Metrics::default();
@@ -4638,6 +4608,75 @@ fn dead_ends_are_built_round() -> Scenario {
                     g("fan_lots"),
                     g("buildings")
                 ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn parks_survive_a_street_drawn_through_them() -> Scenario {
+    Scenario {
+        name: "parks_survive_a_street_drawn_through_them",
+        description: "On a blank map with a small grid of streets, the player turns the lots along 120 m of one street into a park, then draws a new street 18 m behind it, through the park's back. The street takes only the strip it runs on: the lots left in front stay park (at least half the park's area remains, none of it built on), and after four days of growth developers have put up buildings elsewhere but nothing on the park's ground.",
+        seed: 7,
+        seeds: 1,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = City::blank(city.seed, 3_000);
+            for y in [0.0, 200.0, 400.0] {
+                c.draw_street([0.0, y], [600.0, y], crate::StreetKind::Local);
+            }
+            for x in [0.0, 200.0, 400.0, 600.0] {
+                c.draw_street([x, 0.0], [x, 400.0], crate::StreetKind::Local);
+            }
+            let mid = |c: &City, p: usize| {
+                let [a, b, cc, d] = c.land.parcels[p].corners();
+                [(a[0] + b[0] + cc[0] + d[0]) / 4.0, (a[1] + b[1] + cc[1] + d[1]) / 4.0]
+            };
+            // The lots north of the street at y = 200, from x = 240 to 360.
+            let on_ground = |at: [f32; 2]| (240.0..=360.0).contains(&at[0]) && (200.0..=245.0).contains(&at[1]);
+            let park: Vec<usize> = (0..c.land.parcels.len()).filter(|&p| on_ground(mid(&c, p))).collect();
+            for &p in &park {
+                c.set_park(p, true);
+            }
+            let park_m2 = |c: &City| c.land.park_m2_by_node(c.network.node_count()).iter().map(|&a| a as f64).sum::<f64>();
+            let mut m = Metrics::default();
+            m.set("park_lots", park.len() as f64);
+            m.set("park_m2_before", park_m2(&c));
+            c.draw_street([200.0, 232.0], [400.0, 232.0], crate::StreetKind::Local);
+            m.set("park_m2_after_street", park_m2(&c));
+            for _ in 0..4 {
+                c.live_day(0.1);
+            }
+            m.set("park_m2_after_days", park_m2(&c));
+            let built_on_park = c
+                .land
+                .buildings
+                .iter()
+                .filter(|b| b.public.is_none() && on_ground(mid(&c, b.parcel as usize)))
+                .count();
+            m.set("private_buildings_on_park", built_on_park as f64);
+            m.set("private_buildings", c.land.buildings.iter().filter(|b| b.public.is_none()).count() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("park_lots") < 6.0 {
+                return Err(format!("only {} lots in the park", g("park_lots")));
+            }
+            let kept = g("park_m2_after_street") / g("park_m2_before");
+            if kept < 0.5 {
+                return Err(format!("the new street left only {:.0}% of the park", 100.0 * kept));
+            }
+            if g("park_m2_after_days") < g("park_m2_after_street") - 1.0 {
+                return Err("the park shrank as the town grew".into());
+            }
+            if g("private_buildings") < 5.0 {
+                return Err("developers built too little to tell".into());
+            }
+            if g("private_buildings_on_park") > 0.0 {
+                return Err(format!("developers built {} buildings on the park", g("private_buildings_on_park")));
             }
             Ok(())
         },
