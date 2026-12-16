@@ -124,9 +124,12 @@ pub fn sandbox_town(seed: u64) -> City {
     city
 }
 
+/// The sandbox town grown `days` under a height limit, with a floor area
+/// ratio cap (6) loose enough that the height limit is what binds.
 fn grown_town(seed: u64, max_floors: u8, days: u32) -> City {
     let mut city = sandbox_town(seed);
     city.policies.max_floors = max_floors;
+    city.policies.max_far = 6.0;
     for _ in 0..days {
         city.grow_day(0.1);
     }
@@ -249,7 +252,7 @@ fn houses_fill_the_edge() -> Scenario {
 fn sprawl_costs_more() -> Scenario {
     Scenario {
         name: "sprawl_costs_more_per_resident",
-        description: "The same economy grown under a 3-storey limit needs over 20% more road maintenance per resident than under an 8-storey limit.",
+        description: "The same economy grown under a 3-storey limit needs over 20% more road maintenance per resident than under an 8-storey limit (floor area ratio capped at 6 in both, so height is what differs).",
         seed: 81,
         days: 0,
         build: |seed| grid_town(seed, 0),
