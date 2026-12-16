@@ -10,6 +10,7 @@
 
 pub mod ch;
 pub mod curve;
+pub mod graded;
 pub mod rng;
 pub mod streetmap;
 pub mod synthetic;

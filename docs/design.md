@@ -57,6 +57,15 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
 - Slopes change travel: walking follows Tobler's hiking function and each
   1% of climb adds about 15% to cycling time; driving is unaffected.
 - Bridge approaches climb on embankments no steeper than 6%.
+- The city grades the ground to its streets (`lc_network::graded`,
+  `City::graded_ground`): on a grid twice as fine as the terrain, with
+  smooth shores, the ground under a street takes the street's height
+  (junctions level, streets easing into them) and blends back to the
+  natural slope over 16 m, in cuttings and on embankments. After an edit
+  only the ground near changed streets is graded again (oracle test
+  against grading everything). Lots are judged too steep or wet on this
+  ground, and the viewer draws exactly it, so what the player sees is
+  what the city builds on. Scenario `the_city_grades_its_own_ground`.
 - The viewer's demo town is generated on the chosen land (`lc_sim::demo`),
   laid out like a town that grew rather than one grid: around the flattest
   dry spot, an old town (a built-up market square, straight gate

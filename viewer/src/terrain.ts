@@ -1,22 +1,17 @@
 // The land under the city: ground shaded by height and slope, lakes and
-// rivers, and the ground graded to the streets (cuttings and embankments).
-// Draws the terrain grid the simulation gives it; the simulation decides
-// heights, water and where bridges stand (crates/network/src/terrain.rs).
+// rivers. Draws the ground the simulation gives it, already graded to the
+// streets (cuttings, embankments, level junctions): the simulation decides
+// heights, water and where bridges stand (crates/network/src/graded.rs).
 import * as THREE from "three";
 
-/** The simulation's terrain grid: see `Sim::terrain_info` in crates/wasm. */
+/** The simulation's graded ground: see `Sim::graded_ground` in crates/wasm. */
 export interface TerrainData {
   /** [origin_x, origin_y, cell_m, nx, ny] */
   info: Float32Array;
   /** Ground (or bed) height per point, row by row. */
-  ground: Float32Array;
+  height: Float32Array;
   /** Water depth per point; 0 on dry land. */
-  water: Float32Array;
-  /**
-   * The grid is already fine enough to draw (see `Sim::terrain_detail`);
-   * otherwise it is drawn on a grid twice as fine.
-   */
-  detail?: boolean;
+  depth: Float32Array;
 }
 
 type ToScene = (x: number, y: number) => [number, number];
@@ -229,7 +224,7 @@ export class Land {
   private cell: number;
   private nx: number;
   private ny: number;
-  /** Natural ground, conformed ground and water depth per render point. */
+  /** Ground as first given, ground as graded now and water depth per point. */
   private natural: Float32Array;
   private h: Float32Array;
   private depth: Float32Array;
@@ -247,67 +242,15 @@ export class Land {
     private toScene: ToScene,
   ) {
     if (data && data.info.length === 5) {
-      const [ox, oy, cell, snx, sny] = data.info;
+      const [ox, oy, cell, nx, ny] = data.info;
       this.hilly = true;
       this.ox = ox;
       this.oy = oy;
-      const k = data.detail ? 1 : 2;
-      this.cell = cell / k;
-      this.nx = k * (snx - 1) + 1;
-      this.ny = k * (sny - 1) + 1;
-      this.natural = new Float32Array(this.nx * this.ny);
-      this.depth = new Float32Array(this.nx * this.ny);
-      const sample = (f: Float32Array, i: number, j: number) => {
-        const [fi, fj] = [i / k, j / k];
-        const [i0, j0] = [Math.min(Math.floor(fi), snx - 2), Math.min(Math.floor(fj), sny - 2)];
-        const [tx, ty] = [fi - i0, fj - j0];
-        const at = (a: number, b: number) => f[a + b * snx];
-        return (
-          (at(i0, j0) * (1 - tx) + at(i0 + 1, j0) * tx) * (1 - ty) +
-          (at(i0, j0 + 1) * (1 - tx) + at(i0 + 1, j0 + 1) * tx) * ty
-        );
-      };
-      // The water surface, spread a few grid points onto the dry land
-      // round it: interpolated, it stays level up to the shore instead of
-      // bulging where wet and dry points are averaged.
-      const surface = new Float32Array(snx * sny).fill(NaN);
-      for (let v = 0; v < surface.length; v++) if (data.water[v] > WET_M) surface[v] = data.ground[v] + data.water[v];
-      spreadMax(surface, snx, sny, 3);
-      const wetData = data.water.map((w) => (w > WET_M ? 1 : 0));
-      const wet = new Float32Array(this.nx * this.ny);
-      const level = new Float32Array(this.nx * this.ny);
-      for (let j = 0; j < this.ny; j++) {
-        for (let i = 0; i < this.nx; i++) {
-          const v = i + j * this.nx;
-          this.natural[v] = sample(data.ground, i, j);
-          level[v] = sample(surface, i, j);
-          wet[v] = sample(wetData, i, j);
-        }
-      }
-      // Steep banks and ridge crests that run across the grid at a slant
-      // come out as steps; a light smoothing rounds them off.
-      smoothGrid(this.natural, this.nx, this.ny, 2);
-      // The shore. The grid only says which points are wet, and a bank
-      // jumps from below the water to above it between two points, so a
-      // shore drawn where the ground meets the water follows the grid in
-      // steps. Instead the shore is where the smoothed share of wet points
-      // around crosses one half, a smooth curve that keeps straight shores
-      // where they were. The ground is reshaped across it: down through
-      // the water level there, blending back to the land and the bed
-      // within a few metres either side.
-      smoothGrid(wet, this.nx, this.ny, 1);
-      const SHORE_DROP_M = 4;
-      for (let v = 0; v < level.length; v++) {
-        if (Number.isNaN(level[v])) continue;
-        const s = wet[v] - 0.5;
-        const w = 1 - smooth(0, 0.5, Math.abs(s));
-        let g = (level[v] - SHORE_DROP_M * s) * w + this.natural[v] * (1 - w);
-        // Strictly below the water inside the shore, above it outside.
-        if (s > 0) g = Math.min(g, level[v] - 0.6 * s);
-        else g = Math.max(g, level[v] - 0.6 * s);
-        this.natural[v] = g;
-        this.depth[v] = Math.max(0, level[v] - g);
-      }
+      this.cell = cell;
+      this.nx = nx;
+      this.ny = ny;
+      this.natural = data.height.slice();
+      this.depth = data.depth.slice();
     } else {
       // Flat land: a coarse grid is enough.
       this.hilly = false;
@@ -396,84 +339,30 @@ export class Land {
   }
 
   /**
-   * Grades the ground to the streets: within a street's width and one
-   * grid cell beyond, the ground takes the street's height (level at
-   * junctions, see `StreetLevels`), then blends back to the natural slope
-   * over 16 m. The extra cell keeps every ground triangle under a street
-   * graded, so none tilts up through it. Water is left as it is, so
-   * bridges stand over it.
+   * Takes the ground as the simulation graded it after an edit, and
+   * redraws only the parts that moved. Returns whether any did.
    */
-  conform(streets: Uint32Array, levels: StreetLevels, changed?: Box[]) {
-    if (!this.hilly) return;
-    // Only the ground near changed streets, when the caller knows where.
-    const rects: Rect[] = changed
-      ? mergeRects(changed.map((b) => this.rectOf(b)).filter((r): r is Rect => r !== undefined))
-      : [[0, this.nx - 1, 0, this.ny - 1]];
-    for (const r of rects) this.conformIn(streets, levels, r);
-    for (const r of rects) this.update(r);
-  }
-
-  /** Grid points `[i0, i1, j0, j1]` within a box in simulation metres, if any. */
-  private rectOf([x0, y0, x1, y1]: Box): Rect | undefined {
-    const i0 = Math.max(0, Math.floor((x0 - this.ox) / this.cell));
-    const i1 = Math.min(this.nx - 1, Math.ceil((x1 - this.ox) / this.cell));
-    const j0 = Math.max(0, Math.floor((y0 - this.oy) / this.cell));
-    const j1 = Math.min(this.ny - 1, Math.ceil((y1 - this.oy) / this.cell));
-    return i0 <= i1 && j0 <= j1 ? [i0, i1, j0, j1] : undefined;
-  }
-
-  /** `conform` for the grid points in one rectangle. */
-  private conformIn(streets: Uint32Array, levels: StreetLevels, [ri0, ri1, rj0, rj1]: Rect) {
-    const { nx } = this;
-    for (let j = rj0; j <= rj1; j++) {
-      for (let i = ri0; i <= ri1; i++) this.h[i + j * nx] = this.natural[i + j * nx];
-    }
-    if (levels.flat) return;
-    const w = ri1 - ri0 + 1;
-    const at = (i: number, j: number) => i - ri0 + (j - rj0) * w;
-    const weight = new Float32Array(w * (rj1 - rj0 + 1));
-    const dist = new Float32Array(weight.length).fill(Infinity);
-    const target = new Float32Array(weight.length);
-    const BLEND = 16;
-    for (let s = 0; s < streets.length / 4; s++) {
-      const kind = streets[4 * s + 2];
-      if (kind === REMOVED) continue;
-      const inner = STREET_HALF_M[kind] + Math.max(3, this.cell);
-      const reach = inner + BLEND;
-      const [a, b] = [streets[4 * s], streets[4 * s + 1]];
-      const p = levels.positions;
-      const [ax, ay, bx, by] = [p[2 * a], p[2 * a + 1], p[2 * b], p[2 * b + 1]];
-      const i0 = Math.max(ri0, Math.floor((Math.min(ax, bx) - reach - this.ox) / this.cell));
-      const i1 = Math.min(ri1, Math.ceil((Math.max(ax, bx) + reach - this.ox) / this.cell));
-      const j0 = Math.max(rj0, Math.floor((Math.min(ay, by) - reach - this.oy) / this.cell));
-      const j1 = Math.min(rj1, Math.ceil((Math.max(ay, by) + reach - this.oy) / this.cell));
-      for (let j = j0; j <= j1; j++) {
-        for (let i = i0; i <= i1; i++) {
-          if (this.depth[i + j * nx] > WET_M) continue;
-          const v = at(i, j);
-          const [h, d] = levels.along(s, this.ox + i * this.cell, this.oy + j * this.cell);
-          if (d >= reach) continue;
-          const t = d <= inner ? 1 : 1 - (d - inner) / BLEND;
-          const wt = t * t * (3 - 2 * t);
-          // The most fully graded street wins; among streets that grade a
-          // point fully, the nearest, as `StreetLevels.nearest` picks.
-          if (wt > weight[v] || (wt === weight[v] && d < dist[v])) {
-            weight[v] = wt;
-            dist[v] = d;
-            target[v] = h;
+  setHeights(height: Float32Array | undefined): boolean {
+    if (!this.hilly || !height || height.length !== this.h.length) return false;
+    // Changed points, gathered by tile.
+    const rects: Rect[] = [];
+    for (let tj = 0; tj + 1 < this.ny; tj += TILE) {
+      for (let ti = 0; ti + 1 < this.nx; ti += TILE) {
+        const [i1, j1] = [Math.min(this.nx - 1, ti + TILE), Math.min(this.ny - 1, tj + TILE)];
+        let r: Rect | undefined;
+        for (let j = tj; j <= j1; j++) {
+          for (let i = ti; i <= i1; i++) {
+            const v = i + j * this.nx;
+            if (this.h[v] === height[v]) continue;
+            this.h[v] = height[v];
+            r = r ? [Math.min(r[0], i), Math.max(r[1], i), Math.min(r[2], j), Math.max(r[3], j)] : [i, i, j, j];
           }
         }
+        if (r) rects.push(r);
       }
     }
-    for (let j = rj0; j <= rj1; j++) {
-      for (let i = ri0; i <= ri1; i++) {
-        const v = at(i, j);
-        if (weight[v] <= 0) continue;
-        const g = i + j * nx;
-        const h = levels.level(this.ox + i * this.cell, this.oy + j * this.cell, target[v]);
-        this.h[g] = this.natural[g] + (h - this.natural[g]) * weight[v];
-      }
-    }
+    for (const r of mergeRects(rects)) this.update(r);
+    return rects.length > 0;
   }
 
   /**
@@ -699,54 +588,6 @@ export class Land {
       }
     });
     this.grid?.dispose();
-  }
-}
-
-/**
- * Spreads the defined (non-NaN) values of an nx by ny grid `passes` points
- * onto undefined neighbours, taking the highest neighbour.
- */
-function spreadMax(f: Float32Array, nx: number, ny: number, passes: number) {
-  for (let pass = 0; pass < passes; pass++) {
-    const prev = f.slice();
-    for (let j = 0; j < ny; j++) {
-      for (let i = 0; i < nx; i++) {
-        const v = i + j * nx;
-        if (!Number.isNaN(prev[v])) continue;
-        let best = NaN;
-        for (let dj = -1; dj <= 1; dj++) {
-          for (let di = -1; di <= 1; di++) {
-            const [a, b] = [i + di, j + dj];
-            if (a < 0 || b < 0 || a >= nx || b >= ny) continue;
-            const w = prev[a + b * nx];
-            if (!Number.isNaN(w) && !(w <= best)) best = w;
-          }
-        }
-        f[v] = best;
-      }
-    }
-  }
-}
-
-/** Blurs an nx by ny grid in place: `passes` of a 1-4-6-4-1 filter each way. */
-function smoothGrid(f: Float32Array, nx: number, ny: number, passes: number) {
-  const K = [1 / 16, 4 / 16, 6 / 16, 4 / 16, 1 / 16];
-  const tmp = new Float32Array(f.length);
-  for (let pass = 0; pass < passes; pass++) {
-    for (let j = 0; j < ny; j++) {
-      for (let i = 0; i < nx; i++) {
-        let sum = 0;
-        for (let k = -2; k <= 2; k++) sum += K[k + 2] * f[Math.max(0, Math.min(nx - 1, i + k)) + j * nx];
-        tmp[i + j * nx] = sum;
-      }
-    }
-    for (let j = 0; j < ny; j++) {
-      for (let i = 0; i < nx; i++) {
-        let sum = 0;
-        for (let k = -2; k <= 2; k++) sum += K[k + 2] * tmp[i + Math.max(0, Math.min(ny - 1, j + k)) * nx];
-        f[i + j * nx] = sum;
-      }
-    }
   }
 }
 

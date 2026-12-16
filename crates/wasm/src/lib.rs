@@ -208,18 +208,28 @@ impl Sim {
             .map_or(Vec::new(), |t| t.water.clone())
     }
 
-    /// The land again on a grid twice as fine, for drawing smooth shores
-    /// and banks: `[origin_x, origin_y, cell_m, nx, ny]`, then the ground
-    /// heights, then the water depths, as in [`Sim::terrain_info`].
-    /// Empty on flat land and on hand-made land, which has no finer grid.
-    pub fn terrain_detail(&self) -> Vec<f32> {
-        let Some(t) = self.city.terrain.as_ref().and_then(|t| t.refined(2)) else {
+    /// The ground as the city stands on it, graded to the streets (see
+    /// `City::graded_ground`), on the grid the viewer draws:
+    /// `[origin_x, origin_y, cell_m, nx, ny]`, then the height of every
+    /// point, then the water depth of every point, row by row (`i + j *
+    /// nx`, for the point at `origin + (i, j) * cell_m`). Empty on flat
+    /// land.
+    pub fn graded_ground(&mut self) -> Vec<f32> {
+        let Some(g) = self.city.graded_ground() else {
             return Vec::new();
         };
-        let mut out = vec![t.origin[0], t.origin[1], t.cell_m, t.nx as f32, t.ny as f32];
-        out.extend_from_slice(&t.ground);
-        out.extend_from_slice(&t.water);
+        let mut out = vec![g.origin[0], g.origin[1], g.cell_m, g.nx as f32, g.ny as f32];
+        out.extend_from_slice(&g.height);
+        out.extend_from_slice(&g.depth);
         out
+    }
+
+    /// Only the heights of [`Sim::graded_ground`], as they are after the
+    /// latest edit. Empty on flat land.
+    pub fn graded_heights(&mut self) -> Vec<f32> {
+        self.city
+            .graded_ground()
+            .map_or(Vec::new(), |g| g.height.clone())
     }
 
     /// Height of every node, metres: the ground, or a bridge deck over
@@ -2150,19 +2160,37 @@ mod tests {
     }
 
     #[test]
-    fn detailed_land_is_twice_as_fine() {
-        let sim = Sim::blank_land(3, 2);
+    fn graded_ground_is_twice_as_fine_and_follows_the_streets() {
+        let mut sim = Sim::blank_land(3, 2);
         let info = sim.terrain_info();
-        let detail = sim.terrain_detail();
-        let (nx, ny) = (detail[3] as usize, detail[4] as usize);
-        assert_eq!(detail[2], info[2] / 2.0);
+        let ground = sim.graded_ground();
+        let (nx, ny) = (ground[3] as usize, ground[4] as usize);
+        assert_eq!(ground[2], info[2] / 2.0);
         assert_eq!(nx, 2 * (info[3] as usize - 1) + 1);
-        assert_eq!(detail.len(), 5 + 2 * nx * ny);
+        assert_eq!(ground.len(), 5 + 2 * nx * ny);
         assert!(
-            detail[5 + nx * ny..].iter().any(|&w| w > 0.0),
-            "the river is there"
+            ground[5 + nx * ny..].iter().any(|&w| w > 0.0),
+            "the water is there"
         );
-        assert!(Sim::new(1).terrain_detail().is_empty());
+        assert!(Sim::new(1).graded_ground().is_empty());
+        // A street graded into the hills changes the ground near it only.
+        let before = sim.graded_heights();
+        assert!(sim.draw_street(2000.0, 2000.0, 2600.0, 2300.0, STREET_AVENUE));
+        let after = sim.graded_heights();
+        let (ox, oy, c) = (ground[0], ground[1], ground[2]);
+        let mut moved = 0;
+        for (v, (p, q)) in before.iter().zip(&after).enumerate() {
+            if p == q {
+                continue;
+            }
+            moved += 1;
+            let (x, y) = (ox + (v % nx) as f32 * c, oy + (v / nx) as f32 * c);
+            assert!(
+                (1900.0..=2700.0).contains(&x) && (1900.0..=2400.0).contains(&y),
+                "the ground moved at ({x}, {y}), away from the street"
+            );
+        }
+        assert!(moved > 0, "the street is graded into the ground");
     }
 
     #[test]

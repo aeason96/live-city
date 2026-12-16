@@ -400,13 +400,15 @@ export class CityScene {
     bridges?: Uint8Array,
     signals: Uint32Array = new Uint32Array(),
     stations: Station[] = [],
+    ground?: Float32Array,
   ) {
     this.invalidate();
     this.positions = positions;
     this.bridges = bridges;
     this.levels = new StreetLevels(streets, positions, heights);
     const changed = this.streetChanges(streets, bridges?.length === streets.length / 4 ? bridges : undefined);
-    this.land?.conform(streets, this.levels, changed);
+    // The ground as the simulation graded it to the new streets.
+    this.land?.setHeights(ground);
     // Ground near changed streets moved: lay the parks on it again, or they
     // sink under (or float over) the re-levelled grass.
     if (this.parks || this.parkRecords.length > 0) this.setParks(this.parkRecords);
