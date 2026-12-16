@@ -495,7 +495,7 @@ impl Sim {
         let land = &self.city.land;
         let mut out = Vec::with_capacity(land.buildings.len() * BUILDING_STRIDE);
         let wealth = self.city.area_wealth();
-        for b in &land.buildings {
+        for b in land.buildings.iter().filter(|b| b.public.is_none()) {
             let p = &land.parcels[b.parcel as usize];
             let [[x0, y0], [x1, y1]] = p.front;
             out.extend_from_slice(&[x0, y0, x1, y1, p.depth_m, b.footprint_m2, b.floors as f32]);
@@ -507,6 +507,35 @@ impl Sim {
             out.push(if p.vehicle_access { 0.0 } else { 1.0 });
         }
         out
+    }
+
+    /// The city's parks, 8 floats each: the corners of the lot, as in
+    /// [`Sim::lot_outline`]. Parks are not in [`Sim::buildings`].
+    pub fn parks(&self) -> Vec<f32> {
+        let land = &self.city.land;
+        land.buildings
+            .iter()
+            .filter(|b| b.is_park())
+            .flat_map(|b| land.parcels[b.parcel as usize].corners())
+            .flatten()
+            .collect()
+    }
+
+    /// Makes the lot under (x, y) a park (`on`), or gives a park back to
+    /// developers as an empty lot. Returns false if there is no lot there
+    /// or it already was (or was not) a park.
+    pub fn set_park_at(&mut self, x: f32, y: f32, on: bool) -> bool {
+        match self.city.land.parcel_at(x, y) {
+            Some(p) => self.city.set_park(p as usize, on),
+            None => false,
+        }
+    }
+
+    /// Whether the lot under (x, y) is a park.
+    pub fn is_park_at(&self, x: f32, y: f32) -> bool {
+        let land = &self.city.land;
+        land.parcel_at(x, y)
+            .is_some_and(|p| land.public_use(p as usize) == Some(lc_land::Public::Park))
     }
 
     /// Transit lines as JSON: `[{"name": "Tram 1", "vehicle": "tram",
@@ -951,8 +980,11 @@ impl Sim {
             None => "null".to_string(),
             Some(b) => format!("{{{},\"built_day\":{}}}", building(b), b.built_day),
         };
+        let node = self.city.land.parcels[p as usize].node as usize;
+        let park_rent =
+            lc_land::develop::PARK_RENT * self.city.walk_parks().get(node).copied().unwrap_or(0.0);
         format!(
-            "{{\"lot\":{p},\"verdict\":\"{}\",\"area_m2\":{:.1},\"rent\":{},\"scarcity\":{},\"required_margin\":{:.4},\"site_cost_share\":{:.4},\"pioneer\":{},\"rent_rise_needed\":{:.4},\"proposal\":{},\"standing\":{}}}",
+            "{{\"lot\":{p},\"verdict\":\"{}\",\"park_rent\":{park_rent:.1},\"area_m2\":{:.1},\"rent\":{},\"scarcity\":{},\"required_margin\":{:.4},\"site_cost_share\":{:.4},\"pioneer\":{},\"rent_rise_needed\":{:.4},\"proposal\":{},\"standing\":{}}}",
             a.verdict.name(),
             a.area_m2,
             per_use(&a.rent),
