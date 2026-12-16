@@ -4240,6 +4240,7 @@ fn park_strokes_never_take_buildings_down() -> Scenario {
         name: "park_strokes_never_take_buildings_down",
         description: "On a blank map with a grid of 200 m blocks, a house and a school stand on lots along one street. The player paints park with one stroke along the whole street. Every empty lot it crosses becomes park, but the house and the school still stand: painting never takes a building down. Making the house's lot a park on purpose (lot by lot, after a second click in the viewer) does replace it.",
         seed: 7,
+        seeds: 1,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
@@ -4652,6 +4653,7 @@ fn odd_blocks_are_cut_into_lots() -> Scenario {
         name: "odd_blocks_are_cut_into_lots",
         description: "Harbour Point's rings, spokes and wedge blocks: the land behind the sidewalks is cut into lots all round (about two thirds of it was before: the outside of curves and sharp corners stayed bare fields), lots in deep blocks reach back round a yard, and a building fits the smaller lots that fill the gaps as it does the rest.",
         seed: 18,
+        seeds: 1,
         days: 0,
         build: |_| crate::layout::build_json(HARBOUR_LAYOUT).expect("the harbour layout builds"),
         measure: |_| {
