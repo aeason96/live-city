@@ -46,11 +46,14 @@ export type ToWorker =
    */
   | { type: "save"; key: string; summary: Omit<SaveSummary, "day" | "people" | "households" | "buildings"> }
   /**
-   * Replace the city with one from a save file. On success the worker
+   * Replace the city with one from a save file, or a layout file (JSON,
+   * see crates/sim/src/layout.rs) built on day 0. On success the worker
    * answers `loaded`, then sends the network, policies and state as for
    * a new city; on failure an `error`, and the old city stays.
    */
-  | { type: "load"; bytes: Uint8Array };
+  | { type: "load"; bytes: Uint8Array }
+  /** The city's layout file (readable JSON: streets, stations, lines, policies), named `name`. */
+  | { type: "layout"; name: string };
 
 export interface Line {
   name: string;
@@ -145,6 +148,7 @@ export type FromWorker =
   /** The way asked for with `linePath`; empty if the line cannot run. */
   | { type: "linePath"; key: string; path: number[] }
   | { type: "saved"; key: string; summary: SaveSummary; bytes: Uint8Array }
+  | { type: "layout"; name: string; json: string }
   /** A save file was read; `summary` is what it says about itself. */
   | { type: "loaded"; summary: SaveSummary }
   | { type: "error"; message: string };

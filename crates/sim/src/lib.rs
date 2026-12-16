@@ -5,6 +5,7 @@ pub mod access;
 pub mod demo;
 pub mod editor;
 pub mod foot;
+pub mod layout;
 pub mod save;
 pub mod scenario;
 

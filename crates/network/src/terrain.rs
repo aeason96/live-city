@@ -135,6 +135,18 @@ pub struct Terrain {
     pub ground: Vec<f32>,
     /// Water depth per grid point, metres; zero on dry land.
     pub water: Vec<f32>,
+    /// How the land was generated, when it came from [`Terrain::generate`]:
+    /// enough to make it again, so a layout file names the land instead
+    /// of listing every height. `None` for hand-made land.
+    #[serde(default)]
+    pub source: Option<TerrainSource>,
+}
+
+/// The inputs of [`Terrain::generate`] besides the grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TerrainSource {
+    pub seed: u64,
+    pub landform: Landform,
 }
 
 impl Terrain {
@@ -148,6 +160,7 @@ impl Terrain {
             ny: n,
             ground: vec![0.0; n * n],
             water: vec![0.0; n * n],
+            source: None,
         }
     }
 
@@ -178,7 +191,12 @@ impl Terrain {
         size_m: f32,
         cell_m: f32,
     ) -> Terrain {
-        Terrain::generate_with(seed, &form.params(), origin, size_m, cell_m)
+        let mut t = Terrain::generate_with(seed, &form.params(), origin, size_m, cell_m);
+        t.source = Some(TerrainSource {
+            seed,
+            landform: form,
+        });
+        t
     }
 
     pub fn generate_with(

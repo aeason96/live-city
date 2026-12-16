@@ -92,6 +92,12 @@ function handle(m: FromWorker) {
     void stored(m.key, m.summary, m.bytes);
     return;
   }
+  if (m.type === "layout") {
+    const safe = m.name.replace(/[\\/:*?"<>|]+/g, " ").trim() || "City";
+    downloadBlob(new Blob([m.json], { type: "application/json" }), `${safe} layout.json`);
+    status.textContent = `Downloaded the layout of “${m.name}”: streets, stations, lines and policies as readable JSON.`;
+    return;
+  }
   if (m.type === "loaded") {
     cityLoaded(m.summary);
     return;
@@ -846,10 +852,14 @@ async function stored(key: string, summary: SaveSummary, bytes: Uint8Array) {
 }
 
 function download(bytes: Uint8Array, summary: SaveSummary) {
-  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/octet-stream" }));
+  downloadBlob(new Blob([bytes as BlobPart], { type: "application/octet-stream" }), fileName(summary));
+}
+
+function downloadBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = fileName(summary);
+  a.download = name;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -897,7 +907,10 @@ function cityLoaded(summary: SaveSummary) {
   showClock();
   showOverlay("start", false);
   showOverlay("loading", false);
-  openedNote = `Opened “${cityName}”, day ${summary.day}. Press Run to carry on.`;
+  openedNote =
+    summary.day === 0 && !summary.people
+      ? `Opened “${cityName}”. Press Run to watch people move in.`
+      : `Opened “${cityName}”, day ${summary.day}. Press Run to carry on.`;
   status.textContent = openedNote;
 }
 
@@ -999,6 +1012,10 @@ $("save-now").onclick = () => {
 $("save-download").onclick = () => {
   cityName = saveName.value.trim() || cityName;
   requestSave("download");
+};
+$("save-layout").onclick = () => {
+  cityName = saveName.value.trim() || cityName;
+  send({ type: "layout", name: cityName });
 };
 const pickFile = () => fileInput.click();
 $("save-open").onclick = pickFile;

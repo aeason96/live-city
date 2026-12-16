@@ -67,6 +67,26 @@ function sendState(start: number, run?: (sim: Sim) => string) {
   post(msg, transfer);
 }
 
+const LANDFORMS = ["Flat", "Hills", "RiverValley", "Lakes", "Highlands", "Coast"];
+
+/** What a layout file says about its town, as a save summary. */
+function layoutSummary(json: string): SaveSummary {
+  const l = JSON.parse(json) as { name?: string; seed?: number; land?: { landform?: string } | null };
+  return {
+    name: l.name || "Layout",
+    savedAt: Date.now(),
+    day: 0,
+    people: 0,
+    households: 0,
+    buildings: 0,
+    clock: 0,
+    traffic: false,
+    landform: Math.max(0, LANDFORMS.indexOf(l.land?.landform ?? "Flat")),
+    kind: "blank",
+    seed: l.seed ?? 0,
+  };
+}
+
 self.onmessage = async (e: MessageEvent<ToWorker>) => {
   try {
     await ready;
@@ -100,17 +120,22 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
       }
       case "load": {
         // Read the file before letting the old city go: a bad file leaves
-        // it as it was.
-        const label = Sim.save_label(m.bytes);
-        const next = Sim.load(m.bytes);
+        // it as it was. A layout file (JSON) builds its town on day 0.
+        const layout = m.bytes[0] === 0x7b ? new TextDecoder().decode(m.bytes) : undefined;
+        const next = layout ? Sim.from_layout(layout) : Sim.load(m.bytes);
         sim?.free();
         sim = next;
-        const summary = JSON.parse(label || "{}") as SaveSummary;
+        const summary = layout ? layoutSummary(layout) : (JSON.parse(Sim.save_label(m.bytes) || "{}") as SaveSummary);
         post({ type: "loaded", summary });
         sendNetwork(false);
         post({ type: "policies", values: JSON.parse(sim.policies_json()) });
         // The day's traffic was saved with the city: it replays at once.
         sendState(start, summary.traffic ? (s) => s.today_json() : undefined);
+        break;
+      }
+      case "layout": {
+        if (!sim) break;
+        post({ type: "layout", name: m.name, json: sim.layout_json(m.name) });
         break;
       }
       case "drawShape":

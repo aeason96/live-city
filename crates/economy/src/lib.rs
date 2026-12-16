@@ -6,7 +6,9 @@
 //! behaviour rather than from a scripted bonus.
 
 /// Every lever the player can pull, in one place.
+/// Levers missing from a save or layout file take their defaults.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Policies {
     // Transport pricing.
     /// Money per transit trip.

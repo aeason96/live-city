@@ -80,11 +80,14 @@
         </div>
         <div class="buttons">
           <button id="save-download" data-icon="download" title="Download this city as a file, to keep or to open on another device">Download</button>
-          <button id="save-open" data-icon="upload" title="Open a .livecity file saved from Live City">Open file</button>
+          <button id="save-open" data-icon="upload" title="Open a .livecity save, or a layout .json file">Open file</button>
+        </div>
+        <div class="buttons">
+          <button id="save-layout" data-icon="lines" title="Download the layout as readable JSON: land, streets, stations, lines and policies, without what has grown. Open file builds it again on day 0">Download layout</button>
         </div>
         <ul id="save-list" class="save-list" aria-label="Saved cities"></ul>
         <p id="autosave-note" class="note"></p>
-        <input id="save-file" type="file" accept=".livecity" hidden />
+        <input id="save-file" type="file" accept=".livecity,.json" hidden />
       </section>
       <section>
         <h2>The city</h2>

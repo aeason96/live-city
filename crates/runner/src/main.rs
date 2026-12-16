@@ -10,6 +10,13 @@
 //!   live-city new-demo <out> [land] [seed] [days]
 //!                                Save a generated demo town (land 0 flat .. 5 coast, default 2
 //!                                river valley; seed 7) grown for `days` days (default 50)
+//!   live-city layout <file.json> [days] [out]
+//!                                Build the town a layout file describes (see lc_sim::layout),
+//!                                run `days` live days (default 0), print each day's metrics
+//!                                as JSON lines, and save the result to `out` (.livecity or .json)
+//!   live-city export-layout <save> <out.json>
+//!                                Write the layout of a save (streets, stations, lines,
+//!                                policies) as a readable layout file
 //!   live-city play <save> [days] [out]
 //!                                Load a save (e.g. downloaded from the viewer), run `days` live
 //!                                days (default 1), print each day's metrics as JSON lines, and
@@ -93,11 +100,61 @@ fn main() -> ExitCode {
                 args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default)
             };
             let city = saves::demo(arg(3, 7), arg(2, 2) as usize, arg(4, 50) as u32);
-            match saves::write(&city, "Demo town", Path::new(out)) {
+            match saves::write_any(&city, "Demo town", Path::new(out)) {
                 Ok(()) => {
                     println!("{}", saves::day_metrics(&city).to_json());
                     ExitCode::SUCCESS
                 }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("layout") => {
+            let Some(path) = args.get(1) else {
+                eprintln!("usage: live-city layout <file.json> [days] [out]");
+                return ExitCode::from(2);
+            };
+            let built = std::fs::read_to_string(path)
+                .map_err(|e| format!("{path}: {e}"))
+                .and_then(|json| {
+                    lc_sim::layout::build_json(&json).map_err(|e| format!("{path}: {e}"))
+                });
+            let mut city = match built {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            city.record_drives = true;
+            println!("{}", saves::day_metrics(&city).to_json().replace('\n', ""));
+            let days: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+            for _ in 0..days {
+                city.live_day(0.1);
+                println!("{}", saves::day_metrics(&city).to_json().replace('\n', ""));
+            }
+            match args.get(3) {
+                Some(out) => match saves::write_any(&city, "Layout", Path::new(out)) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        ExitCode::FAILURE
+                    }
+                },
+                None => ExitCode::SUCCESS,
+            }
+        }
+        Some("export-layout") => {
+            let (Some(path), Some(out)) = (args.get(1), args.get(2)) else {
+                eprintln!("usage: live-city export-layout <save> <out.json>");
+                return ExitCode::from(2);
+            };
+            let done = saves::read(Path::new(path))
+                .and_then(|city| saves::write_any(&city, "Exported", Path::new(out)));
+            match done {
+                Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("{e}");
                     ExitCode::FAILURE
@@ -122,7 +179,7 @@ fn main() -> ExitCode {
                 println!("{}", saves::day_metrics(&city).to_json().replace('\n', ""));
             }
             if let Some(out) = args.get(3) {
-                if let Err(e) = saves::write(&city, "Played", Path::new(out)) {
+                if let Err(e) = saves::write_any(&city, "Played", Path::new(out)) {
                     eprintln!("{e}");
                     return ExitCode::FAILURE;
                 }
@@ -130,7 +187,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("usage: live-city <list | run <scenario> | run-all | bench-routing [N] | bench-day [H] | new-demo <out> | play <save> [days] [out]>");
+            eprintln!("usage: live-city <list | run <scenario> | run-all | bench-routing [N] | bench-day [H] | new-demo <out> | layout <file.json> [days] [out] | export-layout <save> <out.json> | play <save> [days] [out]>");
             ExitCode::from(2)
         }
     }

@@ -54,7 +54,10 @@ lists a few others. Saves live in the browser's IndexedDB
 (`src/saves.ts`); the bytes are the simulation's own save format
 (`crates/sim/src/save.rs`), with a JSON summary (name, day, people,
 clock) stored readable inside each file. A loaded city resumes at the
-saved time of day with that day's traffic replaying.
+saved time of day with that day's traffic replaying. **Download layout**
+saves just what was laid out (land, streets, stations, lines, lights,
+policies) as readable JSON (`docs/layouts/README.md`); **Open file**
+builds a layout file into a town on day 0.
 
 **Drawing roads** on a blank map: pick a street kind, then a shape
 (keys 1 to 4): **Straight** streets one after another; **Curve** (start,
