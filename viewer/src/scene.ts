@@ -310,6 +310,44 @@ export class CityScene {
     this.invalidate();
   }
 
+  /** Where the camera is, for a bug report (see report.ts). */
+  cameraState() {
+    const p = this.camera.position;
+    const t = this.controls.target;
+    return {
+      position: [p.x, p.y, p.z] as [number, number, number],
+      target: [t.x, t.y, t.z] as [number, number, number],
+      fov: this.camera.fov,
+      lookingAt: [t.x + this.centre.x, this.centre.y - t.z] as [number, number],
+      distance: p.distanceTo(t),
+    };
+  }
+
+  /** Puts the camera back where a bug report says it was. */
+  setCamera(position: [number, number, number], target: [number, number, number]) {
+    this.controls.target.set(...target);
+    this.camera.position.set(...position);
+    this.controls.update();
+    this.fleet.setViewDistance(this.camera.position.distanceTo(this.controls.target));
+    this.invalidate();
+  }
+
+  /**
+   * The map as it looks now (without the HUD), as a JPEG data URL no wider
+   * than `maxWidth` pixels. Drawn afresh here: the canvas keeps no copy of
+   * its last frame.
+   */
+  snapshot(maxWidth = 1600): string {
+    this.renderer.render(this.scene, this.camera);
+    const src = this.renderer.domElement;
+    const k = Math.min(1, maxWidth / Math.max(1, src.width));
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(src.width * k));
+    out.height = Math.max(1, Math.round(src.height * k));
+    out.getContext("2d")!.drawImage(src, 0, 0, out.width, out.height);
+    return out.toDataURL("image/jpeg", 0.85);
+  }
+
   /** Shows or hides the faint 100 m ground grid, a guide while drawing roads. */
   showGrid(on: boolean) {
     this.invalidate();

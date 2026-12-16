@@ -257,7 +257,7 @@ export class Editor {
       this.showPreview();
     });
     window.addEventListener("keydown", (e) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         this.undo();
@@ -277,6 +277,17 @@ export class Editor {
         if (i >= 0) this.chooseShape(SHAPES[i]);
       }
     });
+  }
+
+  /** The chosen tool, for a bug report (see report.ts). */
+  toolState() {
+    return {
+      tool: this.tool,
+      kind: this.tool === "road" ? this.kind : undefined,
+      shape: this.tool === "road" ? this.shape : undefined,
+      vehicle: this.tool === "line" ? this.vehicle : undefined,
+      placed: this.tool === "line" ? this.stops.length : this.pts.length,
+    };
   }
 
   /** A new city: back to looking around. */

@@ -39,9 +39,35 @@ cargo run --release -p lc-runner -- bench-routing   # routing benchmark, 100k-no
 cargo run --release -p lc-runner -- bench-day 43000 60   # ~100k people, fail if a day > 60 s
 viewer/scripts/build-wasm.sh nodejs && node viewer/test/smoke.mjs   # wasm build under Node
 node viewer/test/daylight.mjs   # day/night lighting (sun path, city lights)
+node viewer/scripts/open-report.mjs report.json out/   # open a bug report (see below)
 ```
 
 All of these must pass before you open a PR. CI runs the same.
+
+## Bug reports from the viewer
+
+The viewer's **Report** button (top bar, desktop and phone) packs one JSON
+file (`viewer/src/report.ts`): the player's note, the city's save, the
+camera, time of day, chosen tool, layers, open panels, window size, build
+commit, recent status messages and errors, and a JPEG of the map. On
+phones it goes through the share sheet (with the picture as a second
+file), on desktop it downloads. When the user sends one (a chat upload
+may have no extension: a report starts with `{"liveCityReport"`), open it
+before anything else:
+
+```sh
+viewer/scripts/build-wasm.sh web && (cd viewer && npm ci && npm run build)   # once
+node viewer/scripts/open-report.mjs <report> /tmp/report
+cat /tmp/report/report.md            # note, city, view, device, recent messages
+# /tmp/report/reported.jpg  what the player saw (map only)
+# /tmp/report/replayed.png  the viewer reopened headless at the same view, HUD included
+cargo run --release -p lc-runner -- play /tmp/report/city.livecity 3   # carry the city on headless
+```
+
+`--no-shot` only unpacks (no browser needed). In a page,
+`window.liveCity.openReport(text)` opens a report's city at its view.
+Reproduce the problem from the save, then fix it with a test or scenario
+as usual.
 
 ## Rules
 

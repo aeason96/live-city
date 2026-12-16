@@ -60,6 +60,16 @@ saves just what was laid out (land, streets, stations, lines, lights,
 policies) as readable JSON (`docs/layouts/README.md`); **Open file**
 builds a layout file into a town on day 0.
 
+**Reporting an issue.** **Report** in the top bar pauses the city, takes a
+picture of the map and saves the city, then asks for an optional note.
+**Share** (phones, tablets and Safari) sends one report file plus the
+picture through the share sheet, for example to the Claude app;
+**Download** saves the report file to attach in a chat. The file is JSON
+(`src/report.ts`): note, save, camera, time of day, tool, layers, device,
+build commit, recent messages, picture. `node scripts/open-report.mjs
+<report> [out-dir]` unpacks one and reopens it headless at the same view
+(`replayed.png`, beside the player's `reported.jpg`).
+
 **Drawing roads** on a blank map: pick a street kind, then a shape
 (keys 1 to 4): **Straight** streets one after another; **Curve** (start,
 bend point, end; the next curve carries on smoothly from the last);
