@@ -293,6 +293,7 @@ pub fn all() -> Vec<Scenario> {
         vehicles_lay_over_at_termini(),
         lines_start_at_stations(),
         stations_fit_beside_streets(),
+        the_city_keeps_its_own_ground(),
         car_free_streets_are_trails(),
         alleys_fill_with_small_shops(),
         round_plazas_fill(),
@@ -1792,6 +1793,145 @@ fn station_town(seed: u64) -> City {
         city.draw_street([c, 0.0], [c, 800.0], crate::StreetKind::Local);
     }
     city
+}
+
+/// What [`the_city_keeps_its_own_ground`] measures: a grid town with a
+/// park and a school side by side along one street, a bus station
+/// pointed at the park, and park painted over a second station.
+fn own_ground_town(seed: u64) -> Metrics {
+    use lc_land::Public;
+    let mut c = City::blank(seed, 0);
+    for v in [0.0, 200.0, 400.0] {
+        c.draw_street([0.0, v], [600.0, v], crate::StreetKind::Local);
+    }
+    for x in [0.0, 200.0, 400.0, 600.0] {
+        c.draw_street([x, 0.0], [x, 400.0], crate::StreetKind::Local);
+    }
+    let mid = |c: &City, p: usize| {
+        let [a, b, cc, d] = c.land.parcels[p].corners();
+        [
+            (a[0] + b[0] + cc[0] + d[0]) / 4.0,
+            (a[1] + b[1] + cc[1] + d[1]) / 4.0,
+        ]
+    };
+    // North of the street at y = 200: a park from x = 210 to 330, the
+    // school on the next lot east.
+    let north = |at: [f32; 2], x0: f32, x1: f32| {
+        (x0..=x1).contains(&at[0]) && (200.0..=245.0).contains(&at[1])
+    };
+    let park: Vec<usize> = (0..c.land.parcels.len())
+        .filter(|&p| north(mid(&c, p), 210.0, 330.0))
+        .collect();
+    for &p in &park {
+        c.set_park(p, true);
+    }
+    let school = (0..c.land.parcels.len())
+        .filter(|&p| north(mid(&c, p), 330.0, 390.0))
+        .min_by(|&a, &b| mid(&c, a)[0].total_cmp(&mid(&c, b)[0]))
+        .expect("a lot beside the park");
+    c.set_public(school, Some(Public::School));
+    let park_m2 = |c: &City| c.land.park_m2() as f64;
+    let mut m = Metrics::default();
+    m.set("park_lots", park.len() as f64);
+    m.set("park_m2_before", park_m2(&c));
+    // A bus station pointed at the middle of the park's frontage.
+    let placed = c.place_station_at([270.0, 206.0], lc_transit::Vehicle::Bus);
+    m.set("station_placed", placed.is_some() as u8 as f64);
+    m.set("park_m2_after_station", park_m2(&c));
+    m.set(
+        "schools_after_station",
+        c.land
+            .buildings
+            .iter()
+            .filter(|b| b.public == Some(Public::School))
+            .count() as f64,
+    );
+    // Park painted across a second station, on a street of its own.
+    let second = c.place_station_at([100.0, 394.0], lc_transit::Vehicle::Bus);
+    m.set("second_station_placed", second.is_some() as u8 as f64);
+    let feet: Vec<[[f32; 2]; 4]> = c
+        .stations
+        .iter()
+        .filter_map(|st| c.station_footprint(st))
+        .collect();
+    if let Some(fp) = second.and_then(|i| c.station_footprint(&c.stations[i])) {
+        let mid = [(fp[0][0] + fp[2][0]) / 2.0, (fp[0][1] + fp[2][1]) / 2.0];
+        for dx in [-20.0, 0.0, 20.0] {
+            c.paint_park_cells(mid[0] + dx, mid[1], 3, true);
+        }
+    }
+    let cell_quad = |cell: &lc_land::ParkCell| {
+        lc_land::ground::square(
+            [
+                cell.x as f32 * lc_land::PARK_CELL_M,
+                cell.y as f32 * lc_land::PARK_CELL_M,
+            ],
+            lc_land::PARK_CELL_M,
+        )
+    };
+    m.set("park_cells", c.land.park_cells.len() as f64);
+    m.set(
+        "park_cells_on_stations",
+        c.land
+            .park_cells
+            .iter()
+            .filter(|cell| {
+                feet.iter()
+                    .any(|f| crate::station_site::quads_overlap(&cell_quad(cell), f))
+            })
+            .count() as f64,
+    );
+    // City ground under any station: park and public lots.
+    let city_lots_under = (0..c.land.parcels.len())
+        .filter(|&p| c.land.parcels[p].depth_m > 0.0 && c.land.public_use(p).is_some())
+        .filter(|&p| {
+            feet.iter()
+                .any(|f| crate::station_site::quads_overlap(&c.land.parcels[p].corners(), f))
+        })
+        .count();
+    m.set("city_lots_under_stations", city_lots_under as f64);
+    m
+}
+
+fn the_city_keeps_its_own_ground() -> Scenario {
+    Scenario {
+        name: "the_city_keeps_its_own_ground",
+        description: "On a blank grid, the player makes a park of the lots along 120 m of one street and puts a school beside it, then points a bus station at the middle of the park, and later paints park across a second bus station. One record of what stands on the ground, with one table of who may take ground from whom, keeps the city's own work: the station stands clear of the park and the school (all of the park is still there and the school still stands), and no park is painted on station ground. Painting still covers the open ground around the station.",
+        seed: 7,
+        seeds: 1,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| own_ground_town(city.seed),
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("park_lots") < 5.0 {
+                return Err(format!("only {} lots in the park", g("park_lots")));
+            }
+            if g("park_m2_after_station") < g("park_m2_before") - 1.0 {
+                return Err(format!(
+                    "the station took park: {:.0} m² before, {:.0} m² after",
+                    g("park_m2_before"),
+                    g("park_m2_after_station")
+                ));
+            }
+            if g("schools_after_station") < 1.0 {
+                return Err("the station took the school down".into());
+            }
+            if g("city_lots_under_stations") > 0.0 {
+                return Err(format!("{} park or public lots under stations", g("city_lots_under_stations")));
+            }
+            if g("second_station_placed") < 1.0 {
+                return Err("the second station did not fit on its own street".into());
+            }
+            if g("park_cells_on_stations") > 0.0 {
+                return Err(format!("{} park squares painted on station ground", g("park_cells_on_stations")));
+            }
+            if g("park_cells") < 10.0 {
+                return Err(format!("painting round the station laid only {} squares of park", g("park_cells")));
+            }
+            Ok(())
+        },
+    }
 }
 
 fn car_free_streets_are_trails() -> Scenario {
