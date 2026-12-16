@@ -5,7 +5,7 @@
 // named in comments and change requests. No rules here.
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { LANE, PALETTES, STRIDE, Site, WEALTH, buildBuildings } from "./buildings";
+import { LANE, PALETTES, PUBLIC, STRIDE, Site, WEALTH, buildBuildings } from "./buildings";
 import { CARRIAGEWAY_M, SIDEWALK_M, SURFACE_Y } from "./roads";
 import {
   CLOTHES,
@@ -67,10 +67,11 @@ const toScene = (x: number, y: number): [number, number] => [x, -y];
  * street and `d` m deep, centred on the origin. `v` shifts the lot, which
  * changes the colours and details the building code picks for it.
  */
-function record(w: number, d: number, floors: number, mix: Mix, v: number, fill = 1, wealth = 0.5, lane = false): Float32Array {
+function record(w: number, d: number, floors: number, mix: Mix, v: number, fill = 1, wealth = 0.5, lane = false, own = 0): Float32Array {
   const r = new Float32Array(STRIDE);
   r[WEALTH] = wealth;
   r[LANE] = lane ? 1 : 0;
+  r[PUBLIC] = own;
   const ox = 1000 * v;
   // Shift far away for the hash, then draw back to the origin in toScene.
   r.set([-w / 2 + ox, -d / 2, w / 2 + ox, -d / 2, d, w * d * fill, floors]);
@@ -88,11 +89,11 @@ function building(
   d: number,
   floors: number,
   mix: Mix,
-  opts: { fill?: number; ground?: Ground; style?: string; wealth?: number; lane?: boolean } = {},
+  opts: { fill?: number; ground?: Ground; style?: string; wealth?: number; lane?: boolean; public?: number } = {},
 ) {
   return (v: number): Built => {
     const ground: Ground | undefined = opts.ground && ((x, y) => opts.ground!(x - 1000 * v, y));
-    const object = buildBuildings(record(w, d, floors, mix, v, opts.fill, opts.wealth, opts.lane), lotScene(v), ground, opts.style);
+    const object = buildBuildings(record(w, d, floors, mix, v, opts.fill, opts.wealth, opts.lane, opts.public), lotScene(v), ground, opts.style);
     return { object, ground: opts.ground, pad: Math.max(w, d) / 2 + 6, dispose: () => disposeMeshes(object) };
   };
 }
@@ -346,6 +347,17 @@ const CATEGORIES: Category[] = [
       { id: "C2", name: "Classical temple front", note: "Greek Revival: columns and a pediment on a flight of steps before a stone hall.", make: building(30, 30, 2, C, { style: "temple-front" }), variants: 3 },
       { id: "C3", name: "Domed hall", note: "Capitol style: a stone block with a drum, dome and lantern.", make: building(36, 30, 2, C, { style: "domed-hall" }), variants: 3 },
       { id: "C4", name: "Contemporary civic", note: "A glass hall under a solid volume that cantilevers over the entrance.", make: building(36, 24, 2, C, { style: "contemporary-civic" }), variants: 4 },
+    ],
+  },
+  {
+    key: "public",
+    title: "Public buildings",
+    blurb: "What the player builds with the School, Library and Clinic tools: one model each, on a 14 m by 28 m lot, the building over 60% of it and a yard behind.",
+    models: [
+      { id: "P1", name: "School", note: "Red brick under a slate roof, a white bell cupola with a clock, a flagpole, and a fenced playground with a court behind.", make: building(14, 28, 2, C, { fill: 0.6, public: 2 }), variants: 3 },
+      { id: "P2", name: "Library", note: "One tall storey of pale stone, a columned porch on steps, a glass skylight on the roof and a hedged reading garden behind.", make: building(14, 28, 2, C, { fill: 0.6, public: 3 }), variants: 3 },
+      { id: "P3", name: "Clinic", note: "White walls over a glazed ground floor, a coloured band, a canopied entrance under a lit green cross, and an ambulance bay behind.", make: building(14, 28, 3, C, { fill: 0.6, public: 4 }), variants: 3 },
+      { id: "P4", name: "School on a wide lot", note: "The same school on a 24 m lot: the court and climbing frame side by side.", make: building(24, 28, 2, C, { fill: 0.6, public: 2 }), variants: 1 },
     ],
   },
   {
