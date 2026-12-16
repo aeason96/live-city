@@ -63,6 +63,11 @@ let volume: Uint32Array | undefined;
 let haveDay = false;
 /** The clock waits at midnight while the worker builds the next day. */
 let waitingDay = false;
+/** How long after the last edit today's trips are re-planned (see replanSoon). */
+const REPLAN_DELAY_MS = 1500;
+let replanTimer: ReturnType<typeof setTimeout> | undefined;
+/** Streets changed while running and today's trips are not yet re-planned. */
+let replanDue = false;
 /**
  * The day runs on without a break: in the evening the worker already
  * works out the next day (`ahead`), which is kept (`pending`) until the
@@ -162,8 +167,9 @@ function handle(m: FromWorker) {
     setBusy(false);
     streetCount = m.streets.length;
     if (m.edit && m.ok !== false) autosaveSoon(AUTOSAVE_AFTER_EDIT_MS);
-    // Running when the streets changed: re-plan the rest of today on them.
-    if (m.edit && playing && !fast()) replanToday();
+    // Running when the streets changed: re-plan the rest of today on them,
+    // once the player pauses drawing.
+    if (m.edit && playing && !fast()) replanSoon();
     return;
   }
   if (m.type === "linePath") {
@@ -311,8 +317,31 @@ function nextDay() {
   send({ type: "day" });
 }
 
+/**
+ * Re-planning the day takes the simulation a second or more, and edits wait
+ * for it. So while the player keeps drawing, wait: the day is re-planned
+ * once, REPLAN_DELAY_MS after the last edit, and each street goes in at once.
+ */
+function replanSoon() {
+  waitingDay = true;
+  replanDue = true;
+  status.textContent = "Streets changed: today's trips are re-planned when you pause drawing.";
+  clearTimeout(replanTimer);
+  replanTimer = setTimeout(() => {
+    replanTimer = undefined;
+    // Paused meanwhile: re-planned when the clock runs again.
+    if (!replanDue || !playing || fast()) return;
+    // Still busy with an edit, or more are queued: wait for them too.
+    if (busy || edits.length) replanSoon();
+    else replanToday();
+  }, REPLAN_DELAY_MS);
+}
+
 /** Today's trips again, on streets that just changed. */
 function replanToday() {
+  clearTimeout(replanTimer);
+  replanTimer = undefined;
+  replanDue = false;
   waitingDay = true;
   setBusy(true);
   status.textContent = "Re-planning today's trips on the new streets…";
@@ -334,6 +363,7 @@ function setPlaying(on: boolean) {
   lastFrame = performance.now();
   if (!on || busy) return;
   if (fast()) growOnly();
+  else if (replanDue) replanToday();
   else if (!haveDay) nextDay();
 }
 
@@ -638,6 +668,8 @@ const LAND_NAMES = ["flat land", "rolling hills", "a river valley", "lakes", "hi
 function resetView() {
   playing = false;
   waitingDay = false;
+  replanDue = false;
+  clearTimeout(replanTimer);
   haveDay = false;
   // A next day still being worked out belongs to the old city.
   dropNextState = ahead;

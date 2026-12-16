@@ -15,6 +15,29 @@ export interface TerrainData {
 }
 
 type ToScene = (x: number, y: number) => [number, number];
+/** `[minX, minY, maxX, maxY]`, simulation metres. */
+export type Box = [number, number, number, number];
+/** Grid points `[i0, i1, j0, j1]`, inclusive. */
+type Rect = [number, number, number, number];
+
+/** Rectangles merged until none overlap (or touch), so no point is done twice. */
+function mergeRects(rects: Rect[]): Rect[] {
+  const out = rects.map((r) => [...r] as Rect);
+  for (let merged = true; merged; ) {
+    merged = false;
+    for (let a = 0; a < out.length && !merged; a++) {
+      for (let b = a + 1; b < out.length; b++) {
+        const [p, q] = [out[a], out[b]];
+        if (p[0] > q[1] + 1 || q[0] > p[1] + 1 || p[2] > q[3] + 1 || q[2] > p[3] + 1) continue;
+        out[a] = [Math.min(p[0], q[0]), Math.max(p[1], q[1]), Math.min(p[2], q[2]), Math.max(p[3], q[3])];
+        out.splice(b, 1);
+        merged = true;
+        break;
+      }
+    }
+  }
+  return out;
+}
 
 /** Street half-widths including the sidewalk, by kind (see roads.ts). */
 const STREET_HALF_M = [3, 6.5, 10.5, 11, 0, 2];
@@ -208,6 +231,10 @@ export class Land {
   readonly hilly: boolean;
   /** Height between the lowest and highest natural ground, metres. */
   readonly relief: number;
+  /** Lowest natural ground, metres. */
+  private lowest: number;
+  /** The water level near each point (see `shoreLevels`): fixed, so kept. */
+  private shore?: Float32Array;
 
   constructor(
     data: TerrainData | undefined,
@@ -256,6 +283,7 @@ export class Land {
       hi = Math.max(hi, v);
     }
     this.relief = this.natural.length ? hi - lo : 0;
+    this.lowest = lo;
 
     // Ground: one vertex per render point, uv in 100 m units for the grid.
     const n = this.nx * this.ny;
@@ -276,13 +304,14 @@ export class Land {
     geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
     geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+    geo.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
     geo.setIndex(this.gridIndex(() => true));
     this.gridGeo = geo;
     for (let j0 = 0; j0 + 1 < this.ny; j0 += TILE) {
       for (let i0 = 0; i0 + 1 < this.nx; i0 += TILE) {
         const [i1, j1] = [Math.min(this.nx - 1, i0 + TILE), Math.min(this.ny - 1, j0 + TILE)];
         const tile = new THREE.BufferGeometry();
-        for (const name of ["position", "uv", "color"]) tile.setAttribute(name, geo.getAttribute(name));
+        for (const name of ["position", "uv", "color", "normal"]) tile.setAttribute(name, geo.getAttribute(name));
         tile.setIndex(this.gridIndex(() => true, i0, i1, j0, j1));
         const mesh = new THREE.Mesh(tile, this.groundMat);
         mesh.receiveShadow = true;
@@ -333,13 +362,37 @@ export class Land {
    * graded, so none tilts up through it. Water is left as it is, so
    * bridges stand over it.
    */
-  conform(streets: Uint32Array, levels: StreetLevels) {
+  conform(streets: Uint32Array, levels: StreetLevels, changed?: Box[]) {
     if (!this.hilly) return;
-    this.h.set(this.natural);
-    if (levels.flat) return this.update();
-    const weight = new Float32Array(this.h.length);
-    const dist = new Float32Array(this.h.length).fill(Infinity);
-    const target = new Float32Array(this.h.length);
+    // Only the ground near changed streets, when the caller knows where.
+    const rects: Rect[] = changed
+      ? mergeRects(changed.map((b) => this.rectOf(b)).filter((r): r is Rect => r !== undefined))
+      : [[0, this.nx - 1, 0, this.ny - 1]];
+    for (const r of rects) this.conformIn(streets, levels, r);
+    for (const r of rects) this.update(r);
+  }
+
+  /** Grid points `[i0, i1, j0, j1]` within a box in simulation metres, if any. */
+  private rectOf([x0, y0, x1, y1]: Box): Rect | undefined {
+    const i0 = Math.max(0, Math.floor((x0 - this.ox) / this.cell));
+    const i1 = Math.min(this.nx - 1, Math.ceil((x1 - this.ox) / this.cell));
+    const j0 = Math.max(0, Math.floor((y0 - this.oy) / this.cell));
+    const j1 = Math.min(this.ny - 1, Math.ceil((y1 - this.oy) / this.cell));
+    return i0 <= i1 && j0 <= j1 ? [i0, i1, j0, j1] : undefined;
+  }
+
+  /** `conform` for the grid points in one rectangle. */
+  private conformIn(streets: Uint32Array, levels: StreetLevels, [ri0, ri1, rj0, rj1]: Rect) {
+    const { nx } = this;
+    for (let j = rj0; j <= rj1; j++) {
+      for (let i = ri0; i <= ri1; i++) this.h[i + j * nx] = this.natural[i + j * nx];
+    }
+    if (levels.flat) return;
+    const w = ri1 - ri0 + 1;
+    const at = (i: number, j: number) => i - ri0 + (j - rj0) * w;
+    const weight = new Float32Array(w * (rj1 - rj0 + 1));
+    const dist = new Float32Array(weight.length).fill(Infinity);
+    const target = new Float32Array(weight.length);
     const BLEND = 16;
     for (let s = 0; s < streets.length / 4; s++) {
       const kind = streets[4 * s + 2];
@@ -349,56 +402,57 @@ export class Land {
       const [a, b] = [streets[4 * s], streets[4 * s + 1]];
       const p = levels.positions;
       const [ax, ay, bx, by] = [p[2 * a], p[2 * a + 1], p[2 * b], p[2 * b + 1]];
-      const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - this.ox) / this.cell));
-      const i1 = Math.min(this.nx - 1, Math.ceil((Math.max(ax, bx) + reach - this.ox) / this.cell));
-      const j0 = Math.max(0, Math.floor((Math.min(ay, by) - reach - this.oy) / this.cell));
-      const j1 = Math.min(this.ny - 1, Math.ceil((Math.max(ay, by) + reach - this.oy) / this.cell));
+      const i0 = Math.max(ri0, Math.floor((Math.min(ax, bx) - reach - this.ox) / this.cell));
+      const i1 = Math.min(ri1, Math.ceil((Math.max(ax, bx) + reach - this.ox) / this.cell));
+      const j0 = Math.max(rj0, Math.floor((Math.min(ay, by) - reach - this.oy) / this.cell));
+      const j1 = Math.min(rj1, Math.ceil((Math.max(ay, by) + reach - this.oy) / this.cell));
       for (let j = j0; j <= j1; j++) {
         for (let i = i0; i <= i1; i++) {
-          const v = i + j * this.nx;
-          if (this.depth[v] > WET_M) continue;
+          if (this.depth[i + j * nx] > WET_M) continue;
+          const v = at(i, j);
           const [h, d] = levels.along(s, this.ox + i * this.cell, this.oy + j * this.cell);
           if (d >= reach) continue;
           const t = d <= inner ? 1 : 1 - (d - inner) / BLEND;
-          const w = t * t * (3 - 2 * t);
+          const wt = t * t * (3 - 2 * t);
           // The most fully graded street wins; among streets that grade a
           // point fully, the nearest, as `StreetLevels.nearest` picks.
-          if (w > weight[v] || (w === weight[v] && d < dist[v])) {
-            weight[v] = w;
+          if (wt > weight[v] || (wt === weight[v] && d < dist[v])) {
+            weight[v] = wt;
             dist[v] = d;
             target[v] = h;
           }
         }
       }
     }
-    for (let j = 0; j < this.ny; j++) {
-      for (let i = 0; i < this.nx; i++) {
-        const v = i + j * this.nx;
+    for (let j = rj0; j <= rj1; j++) {
+      for (let i = ri0; i <= ri1; i++) {
+        const v = at(i, j);
         if (weight[v] <= 0) continue;
+        const g = i + j * nx;
         const h = levels.level(this.ox + i * this.cell, this.oy + j * this.cell, target[v]);
-        this.h[v] = this.natural[v] + (h - this.natural[v]) * weight[v];
+        this.h[g] = this.natural[g] + (h - this.natural[g]) * weight[v];
       }
     }
-    this.update();
   }
 
-  /** Writes heights and colours into the ground mesh. */
-  private update() {
+  /**
+   * Writes heights, colours and normals into the ground mesh for the grid
+   * points in `rect` (all of them by default), and uploads only those rows.
+   */
+  private update([ri0, ri1, rj0, rj1]: Rect = [0, this.nx - 1, 0, this.ny - 1]) {
     const geo = this.gridGeo;
     const pos = geo.getAttribute("position") as THREE.BufferAttribute;
     const col = geo.getAttribute("color") as THREE.BufferAttribute;
+    const nrm = geo.getAttribute("normal") as THREE.BufferAttribute;
     const { nx, ny, h, depth } = this;
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (const v of this.natural) {
-      lo = Math.min(lo, v);
-      hi = Math.max(hi, v);
-    }
-    const span = Math.max(1, hi - lo);
-    const shore = this.shoreLevels();
+    // Colours and normals depend on the neighbours' heights too.
+    const [i0, i1, j0, j1] = [Math.max(0, ri0 - 1), Math.min(nx - 1, ri1 + 1), Math.max(0, rj0 - 1), Math.min(ny - 1, rj1 + 1)];
+    const span = Math.max(1, this.relief);
+    const lo = this.lowest;
+    const shore = (this.shore ??= this.shoreLevels());
     const c = new THREE.Color();
-    for (let j = 0; j < ny; j++) {
-      for (let i = 0; i < nx; i++) {
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
         const v = i + j * nx;
         pos.setY(v, h[v]);
         if (!this.hilly) {
@@ -429,27 +483,78 @@ export class Land {
         col.setXYZ(v, c.r, c.g, c.b);
       }
     }
-    pos.needsUpdate = true;
-    col.needsUpdate = true;
-    // Normals over the whole grid, so they match across tile edges.
-    geo.computeVertexNormals();
-    for (const { mesh, i0, i1, j0, j1 } of this.tiles) {
+    this.normals(i0, i1, j0, j1);
+    // Upload only the rows that changed.
+    for (const attr of [pos, col, nrm]) {
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(j0 * nx * 3, (j1 - j0 + 1) * nx * 3);
+      attr.needsUpdate = true;
+    }
+    for (const { mesh, i0: ti0, i1: ti1, j0: tj0, j1: tj1 } of this.tiles) {
+      if (ti1 < i0 || ti0 > i1 || tj1 < j0 || tj0 > j1) continue;
       const tile = mesh.geometry;
-      if (!tile.getAttribute("normal")) tile.setAttribute("normal", geo.getAttribute("normal"));
       let [lo, hi] = [Infinity, -Infinity];
-      for (let j = j0; j <= j1; j++) {
-        for (let i = i0; i <= i1; i++) {
+      for (let j = tj0; j <= tj1; j++) {
+        for (let i = ti0; i <= ti1; i++) {
           lo = Math.min(lo, h[i + j * nx]);
           hi = Math.max(hi, h[i + j * nx]);
         }
       }
-      const [ax, az] = [pos.getX(i0 + j0 * nx), pos.getZ(i0 + j0 * nx)];
-      const [bx, bz] = [pos.getX(i1 + j1 * nx), pos.getZ(i1 + j1 * nx)];
+      const [ax, az] = [pos.getX(ti0 + tj0 * nx), pos.getZ(ti0 + tj0 * nx)];
+      const [bx, bz] = [pos.getX(ti1 + tj1 * nx), pos.getZ(ti1 + tj1 * nx)];
       tile.boundingBox = new THREE.Box3(
         new THREE.Vector3(Math.min(ax, bx), lo, Math.min(az, bz)),
         new THREE.Vector3(Math.max(ax, bx), hi, Math.max(az, bz)),
       );
       tile.boundingSphere = tile.boundingBox.getBoundingSphere(new THREE.Sphere());
+    }
+  }
+
+  /**
+   * Vertex normals of the grid points in `[i0, i1] x [j0, j1]`: the sum of
+   * the faces around each (as `computeVertexNormals` does, so edited and
+   * untouched ground shade alike), normalised.
+   */
+  private normals(i0: number, i1: number, j0: number, j1: number) {
+    const { nx, ny } = this;
+    const p = (this.gridGeo.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
+    const nrm = this.gridGeo.getAttribute("normal") as THREE.BufferAttribute;
+    const n = nrm.array as Float32Array;
+    for (let j = j0; j <= j1; j++) n.fill(0, 3 * (i0 + j * nx), 3 * (i1 + 1 + j * nx));
+    const inside = (v: number) => {
+      const [i, j] = [v % nx, Math.floor(v / nx)];
+      return i >= i0 && i <= i1 && j >= j0 && j <= j1;
+    };
+    const face = (a: number, b: number, c: number) => {
+      // (c - b) x (a - b), as three.js computes it.
+      const [bx, by, bz] = [p[3 * b], p[3 * b + 1], p[3 * b + 2]];
+      const [cx, cy, cz] = [p[3 * c] - bx, p[3 * c + 1] - by, p[3 * c + 2] - bz];
+      const [ax, ay, az] = [p[3 * a] - bx, p[3 * a + 1] - by, p[3 * a + 2] - bz];
+      const [fx, fy, fz] = [cy * az - cz * ay, cz * ax - cx * az, cx * ay - cy * ax];
+      for (const v of [a, b, c]) {
+        if (!inside(v)) continue;
+        n[3 * v] += fx;
+        n[3 * v + 1] += fy;
+        n[3 * v + 2] += fz;
+      }
+    };
+    // Every cell touching the rectangle (see `gridIndex` for the winding).
+    for (let j = Math.max(0, j0 - 1); j <= Math.min(ny - 2, j1); j++) {
+      for (let i = Math.max(0, i0 - 1); i <= Math.min(nx - 2, i1); i++) {
+        const a = i + j * nx;
+        const [b, c, d] = [a + 1, a + nx, a + nx + 1];
+        face(a, b, c);
+        face(b, d, c);
+      }
+    }
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const v = 3 * (i + j * nx);
+        const len = Math.hypot(n[v], n[v + 1], n[v + 2]) || 1;
+        n[v] /= len;
+        n[v + 1] /= len;
+        n[v + 2] /= len;
+      }
     }
   }
 
