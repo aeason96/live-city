@@ -74,6 +74,28 @@ pub struct Market {
     /// streets and alleys fill with shops, bars and eateries.
     #[serde(default = "default_rent_per_passer_doubling")]
     pub rent_per_passer_doubling: f32,
+    /// How much the margin developers require differs from lot to lot
+    /// (the standard deviation around [`Market::required_margin`]): owners
+    /// and builders differ, so a lot near the margin is built on some
+    /// lots and not others, and a small change in costs or rents tips a
+    /// few lots instead of all of them. Fixed per lot, so a lot does not
+    /// get a new chance every day.
+    #[serde(default = "default_margin_spread")]
+    pub margin_spread: f32,
+}
+
+fn default_margin_spread() -> f32 {
+    0.04
+}
+
+/// The margin the developers of parcel `p` require: the market's, shifted
+/// by the lot's own fixed draw (see [`Market::margin_spread`]).
+pub fn required_margin_at(market: &Market, p: usize) -> f32 {
+    let mut rng = Rng::new((p as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03) ^ 0x6D61_7267_696E);
+    let u = rng.unit_f64().max(1e-12);
+    let v = rng.unit_f64();
+    let z = ((-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()) as f32;
+    market.required_margin + market.margin_spread * z.clamp(-2.5, 2.5)
 }
 
 /// People walking past a door in a day that count as one doubling of
@@ -99,11 +121,12 @@ impl Default for Market {
             build_cost_per_floor_m2: 60.0,
             structured_parking_cost: 30_000.0,
             cap_rate: 0.05,
-            required_margin: 0.15,
+            required_margin: 0.17,
             building_tax_rate: 0.0,
             pioneer_cost_share: 0.05,
             slope_cost_per_grade: 1.0,
             rent_per_passer_doubling: default_rent_per_passer_doubling(),
+            margin_spread: default_margin_spread(),
         }
     }
 }
@@ -597,7 +620,7 @@ pub fn develop(
         else {
             continue;
         };
-        if prop.margin() < market.required_margin {
+        if prop.margin() < required_margin_at(market, p) {
             continue;
         }
         // Redevelop only if the new building is worth far more than the old.

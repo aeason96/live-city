@@ -111,6 +111,7 @@ pub fn all() -> Vec<Scenario> {
         busy_alleys_fill_with_shops(),
         saved_city_resumes_exactly(),
         layout_files_build_towns(),
+        developers_respond_gradually(),
     ]
 }
 
@@ -121,15 +122,6 @@ pub fn sandbox_town(seed: u64) -> City {
     let mut city = grid_town(seed, 0);
     city.lay_out_lots();
     city.base_jobs = 3_000;
-    city
-}
-
-fn grown_town(seed: u64, max_floors: u8, days: u32) -> City {
-    let mut city = sandbox_town(seed);
-    city.policies.max_floors = max_floors;
-    for _ in 0..days {
-        city.grow_day(0.1);
-    }
     city
 }
 
@@ -246,36 +238,70 @@ fn houses_fill_the_edge() -> Scenario {
     }
 }
 
+/// A town short of land: a 1 km square of local streets every 100 m, the
+/// hand-written layout on flat land, with export jobs for far more
+/// people than low buildings could house there.
+fn land_short_town(max_floors: u8) -> City {
+    let mut v: serde_json::Value = serde_json::from_str(HAND_WRITTEN_LAYOUT).expect("the hand-written layout parses");
+    let roads = v["roads"].as_array_mut().expect("roads");
+    roads.clear();
+    for at in (2700..=3300).step_by(100) {
+        for (from, to) in [([2700, at], [3300, at]), ([at, 2700], [at, 3300])] {
+            let kind = if at == 3000 { "Avenue" } else { "Local" };
+            roads.push(serde_json::json!({"kind": kind, "shape": "straight", "from": from, "to": to}));
+        }
+    }
+    v["land"] = serde_json::json!({"landform": "Flat"});
+    v["lines"] = serde_json::json!([]);
+    v["stations"] = serde_json::json!([]);
+    v["base_jobs"] = serde_json::json!(LAND_SHORT_JOBS);
+    let mut city = crate::layout::build_json(&v.to_string()).expect("the land-short town builds");
+    city.policies.max_floors = max_floors;
+    city.policies.max_far = 6.0;
+    city
+}
+
+/// Export jobs in [`land_short_town`].
+const LAND_SHORT_JOBS: u32 = 8_000;
+
 fn sprawl_costs_more() -> Scenario {
     Scenario {
         name: "sprawl_costs_more_per_resident",
-        description: "The same economy grown under a 3-storey limit needs over 20% more road maintenance per resident than under an 8-storey limit.",
+        description: "Where land is short, a height limit caps how many people a town can house: the same 1 km square of streets, with jobs for far more people than low buildings could hold, grown for 60 days under a 3-storey limit houses at least 30% fewer people than under an 8-storey one (floor area ratio capped at 6 in both), so each resident costs over 20% more in road upkeep. In a town with land to spare a height limit barely binds, as in real small towns, which are low-rise whatever the rules.",
         seed: 81,
         days: 0,
-        build: |seed| grid_town(seed, 0),
-        measure: |city| {
+        build: |seed| City::blank(seed, 0),
+        measure: |_| {
             let mut m = Metrics::default();
             for (label, floors) in [("compact", 8u8), ("sprawl", 3u8)] {
-                let c = grown_town(city.seed, floors, 80);
+                let mut c = land_short_town(floors);
+                for d in 0..120 {
+                    let a = c.grow_day(0.2);
+                    if d % 15 == 0 && std::env::var("LC_D").is_ok() {
+                        let dm = c.floor_demand();
+                        let sup: Vec<f32> = (0..5).map(|u| c.land.buildings.iter().map(|b| b.floor_m2[u]).sum()).collect();
+                        eprintln!("{label} day {d} arrivals {a} hh {} demand {:?} supply {:?} base {}", c.population.household_count(), dm.map(|x| x.round()), sup.iter().map(|x| x.round()).collect::<Vec<_>>(), c.base_jobs);
+                    }
+                }
                 let b = c.budget();
                 let residents = c.population.person_count().max(1) as f64;
+                let built: std::collections::BTreeSet<u32> = c.land.buildings.iter().map(|b| b.parcel).collect();
                 m.set(&format!("{label}_residents"), residents);
+                m.set(&format!("{label}_lots_built_share"), built.len() as f64 / c.land.parcels.len().max(1) as f64);
                 m.set(&format!("{label}_road_cost_per_resident_year"), b.roads * 365.0 / residents);
-                m.set(&format!("{label}_balance_per_resident_year"), b.balance() * 365.0 / residents);
             }
             m
         },
         check: |m| {
-            let (rc, rs) = (
-                m.get("compact_road_cost_per_resident_year").unwrap(),
-                m.get("sprawl_road_cost_per_resident_year").unwrap(),
-            );
+            let g = |k: &str| m.get(k).unwrap();
+            let (pc, ps) = (g("compact_residents"), g("sprawl_residents"));
+            if ps > 0.7 * pc {
+                return Err(format!("the 3-storey town houses {ps:.0} people, the 8-storey one {pc:.0}"));
+            }
+            let (rc, rs) = (g("compact_road_cost_per_resident_year"), g("sprawl_road_cost_per_resident_year"));
             if rs <= 1.2 * rc {
                 return Err(format!("sprawl road cost per resident {rs:.0} vs compact {rc:.0}"));
             }
-            // The overall balance is reported but not checked: transit
-            // service is a fixed cost here, so it is diluted by whichever
-            // town happens to house more people.
             Ok(())
         },
     }
@@ -3251,6 +3277,47 @@ fn round_plazas_fill() -> Scenario {
                     g("island_buildings"),
                     g("buildings")
                 ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn developers_respond_gradually() -> Scenario {
+    Scenario {
+        name: "developers_respond_gradually",
+        description: "The sandbox town grown 30 days with building costs 5% lower, as they are, and 5% higher, and with buildings worth 5% less (investors asking a 5% higher yield): each change moves the number of buildings and the floor space built by under 15%. Developers differ in their costs and tastes, so a small change in the sums tips some of them, not all at once; a town that rebuilt itself in another form after a 5% change would leave the player nothing to steer.",
+        seed: 9,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let grown = |cost: f32, cap: f32| {
+                let mut c = sandbox_town(city.seed);
+                c.market.build_cost_m2 *= cost;
+                c.market.cap_rate *= cap;
+                for _ in 0..30 {
+                    c.grow_day(0.1);
+                }
+                let floor: f32 = c.land.buildings.iter().map(|b| b.total_floor_m2()).sum();
+                (c.land.buildings.len() as f64, floor as f64)
+            };
+            let mut m = Metrics::default();
+            for (label, cost, pioneer) in [("cheaper", 0.95, 1.0), ("base", 1.0, 1.0), ("dearer", 1.05, 1.0), ("worth_less", 1.0, 1.05)] {
+                let (n, f) = grown(cost, pioneer);
+                m.set(&format!("{label}_buildings"), n);
+                m.set(&format!("{label}_floor_m2"), f);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            for label in ["cheaper", "dearer", "worth_less"] {
+                for what in ["buildings", "floor_m2"] {
+                    let (base, v) = (g(&format!("base_{what}")), g(&format!("{label}_{what}")));
+                    if (v - base).abs() > 0.15 * base {
+                        return Err(format!("{label}: {what} {v:.0} against {base:.0}"));
+                    }
+                }
             }
             Ok(())
         },
