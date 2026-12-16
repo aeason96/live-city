@@ -470,13 +470,7 @@ impl City {
             bridge_lane_km,
             transit_vehicle_hours,
             residents: self.population.person_count() as u64,
-            park_m2: self
-                .land
-                .buildings
-                .iter()
-                .filter(|b| b.is_park())
-                .map(|b| self.land.parcels[b.parcel as usize].area_m2 as f64)
-                .sum(),
+            park_m2: self.land.park_m2() as f64,
             civic_m2: self
                 .land
                 .buildings
@@ -723,6 +717,84 @@ impl City {
             return false;
         }
         self.set_public(parcel, on.then_some(Public::Park))
+    }
+
+    /// Lays out park on the open ground of cell `c` (see
+    /// [`lc_land::ParkCell`]), or clears it (`on` false): how a park
+    /// reaches past the lots along its street. A new cell must touch the
+    /// park (a park lot or another cell), stand off every lot, street
+    /// and water, and counts as park at the street corner nearest it.
+    /// Returns whether anything changed.
+    pub fn set_park_cell(&mut self, c: (i32, i32), on: bool) -> bool {
+        if !on {
+            return self.land.remove_park_cell(c);
+        }
+        let sides = street_sides(&self.network);
+        if self.land.park_cell(c).is_some()
+            || !self.open_ground(&sides, lc_land::parcels::cell_centre(c))
+            || !self.land.touches_park(c)
+        {
+            return false;
+        }
+        let Some(node) = self.nearest_node(lc_land::parcels::cell_centre(c)) else {
+            return false;
+        };
+        self.land.add_park_cell(lc_land::ParkCell {
+            x: c.0,
+            y: c.1,
+            node,
+        })
+    }
+
+    /// Paints park on the open ground within `radius` cells of (x, y) (a
+    /// square brush), or clears it (`on` false). Cells join outward from
+    /// the park, so a brush that touches it fills in as far as it reaches.
+    /// Returns how many cells changed.
+    pub fn paint_park_cells(&mut self, x: f32, y: f32, radius: i32, on: bool) -> usize {
+        let (cx, cy) = lc_land::ParkCell::index_of(x, y);
+        let mut changed = 0;
+        loop {
+            let before = changed;
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    changed += self.set_park_cell((cx + dx, cy + dy), on) as usize;
+                }
+            }
+            if changed == before || !on {
+                return changed;
+            }
+        }
+    }
+
+    /// Whether a park cell centred at `p` is on open ground: off every
+    /// lot, clear of the streets (as far back as lots start) and out of
+    /// the water.
+    fn open_ground(&self, sides: &[lc_land::StreetSide], p: [f32; 2]) -> bool {
+        if self.land.parcel_at(p[0], p[1]).is_some() {
+            return false;
+        }
+        if self.terrain.as_ref().is_some_and(|t| t.is_water(p)) {
+            return false;
+        }
+        let pos = self.network.positions();
+        let at = |n: u32| pos[n as usize];
+        // Half a cell's width more than the setback, so the whole cell is clear.
+        sides.iter().all(|s| {
+            lc_land::parcels::segment_distance(p, at(s.a), at(s.b))
+                >= s.setback_m + lc_land::PARK_CELL_M / 2.0
+        })
+    }
+
+    /// The network node nearest a point, if the network has any.
+    fn nearest_node(&self, p: [f32; 2]) -> Option<u32> {
+        let pos = self.network.positions();
+        (0..pos.len())
+            .filter(|&n| !self.network.out_edges(n as u32).is_empty())
+            .min_by(|&a, &b| {
+                let d = |n: usize| (pos[n][0] - p[0]).hypot(pos[n][1] - p[1]);
+                d(a).total_cmp(&d(b))
+            })
+            .map(|n| n as u32)
     }
 
     /// Puts the city's `kind` (a park, school, library or clinic) on lot
@@ -1334,6 +1406,18 @@ impl City {
                 .collect();
         }
         let demolished = self.land.relayout(&lots);
+        // Park on open ground under a new street goes; the rest counts at
+        // the corner now nearest it.
+        let cells = std::mem::take(&mut self.land.park_cells);
+        for mut c in cells {
+            if !self.open_ground(&sides, c.centre()) {
+                continue;
+            }
+            if let Some(node) = self.nearest_node(c.centre()) {
+                c.node = node;
+                self.land.park_cells.push(c);
+            }
+        }
         for (p, g) in self.land.parcels.iter_mut().zip(grades) {
             p.grade = g;
         }

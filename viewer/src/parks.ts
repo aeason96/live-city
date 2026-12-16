@@ -1,5 +1,6 @@
-// Parks: lots the player keeps green. Park lots that touch are drawn as
-// one park: a continuous lawn, a path network that links every lot and
+// Parks: lots the player keeps green, and squares of open ground a park
+// spreads over off the lots. Park pieces that touch are drawn as one
+// park: a continuous lawn, a path network that links every lot and
 // enters from the street at the ends of each run of lots, a clearing with
 // benches near the middle (a pond ringed by a path in a big park), and
 // trees over the rest. Looks only: what a park does (rents, visits,
@@ -8,8 +9,8 @@ import * as THREE from "three";
 import { MeshBuilder, hash01, type V3 } from "./mesh";
 import { treeMesh } from "./roads";
 
-/** Floats per park record in `Sim.parks`: a lot's four corners. */
-export const PARK_STRIDE = 8;
+/** Floats per park record in `Sim.parks`: four corners, then 0 for a lot or 1 for open ground. */
+export const PARK_STRIDE = 9;
 
 const GRASS = new THREE.Color(0x4f8f3a);
 const GRASS_DARK = new THREE.Color(0x468434);
@@ -18,6 +19,8 @@ const BENCH = new THREE.Color(0x7a5a3c);
 const WATER = new THREE.Color(0x4a7fa8);
 /** Grass, paths and water sit this far above the ground, metres. */
 const LAWN_Y = 0.16;
+/** Open ground's lawn sits just below a lot's, where they overlap. */
+const OPEN_LAWN_Y = 0.14;
 const PATH_Y = 0.2;
 const WATER_Y = 0.22;
 /** Grass and paths are draped over the ground in pieces about this long, metres. */
@@ -38,6 +41,8 @@ const CROWN_IN_M = 3.5;
 const PARK_TREE_SIZE = 1.35;
 /** Lot corners closer than this are the same point, metres. */
 const SAME_M = 1;
+/** Open ground this close to another piece of park is part of it, metres. */
+const OPEN_TOUCH_M = 1.5;
 /** A run of lots along a street longer than this gets an entrance in its middle too. */
 const LONG_RUN = 6;
 
@@ -45,6 +50,8 @@ type P = [number, number];
 
 interface Lot {
   c: [P, P, P, P];
+  /** Open ground off the lots: no street, so no entrance and no heart. */
+  open: boolean;
   centre: P;
   frontMid: P;
   area: number;
@@ -80,12 +87,28 @@ function upward(b: MeshBuilder, corners: V3[], color: THREE.Color) {
   b.poly(ny >= 0 ? corners : [...corners].reverse(), color);
 }
 
+/** How far apart two convex quads are: 0 if they overlap. */
+function quadGap(a: P[], b: P[]): number {
+  if (a.some((p) => inQuad(p, b)) || b.some((p) => inQuad(p, a))) return 0;
+  let gap = Infinity;
+  for (const [x, y] of [
+    [a, b],
+    [b, a],
+  ]) {
+    for (const p of x) for (let k = 0; k < 4; k++) gap = Math.min(gap, toSegment(p, y[k], y[(k + 1) % 4]));
+  }
+  return gap;
+}
+
 /**
- * Park lots that touch, as one park each: its lots, and the links of a
- * spanning tree over them (nearest centres first), which the paths follow.
+ * Park pieces that touch, as one park each: its pieces, and the links of
+ * a spanning tree over them (nearest centres first). Lots touch where
+ * corners meet; open ground (`open`) touches anything within
+ * {@link OPEN_TOUCH_M}.
  */
-export function parkGroups(lots: { c: P[]; centre: P }[]): { members: number[]; links: [number, number][] }[] {
-  const touching = (a: { c: P[] }, b: { c: P[] }) => a.c.some((p) => b.c.some((q) => near(p, q)));
+export function parkGroups(lots: { c: P[]; centre: P; open?: boolean }[]): { members: number[]; links: [number, number][] }[] {
+  const touching = (a: { c: P[]; open?: boolean }, b: { c: P[]; open?: boolean }) =>
+    a.c.some((p) => b.c.some((q) => near(p, q))) || ((a.open || b.open) && quadGap(a.c, b.c) <= OPEN_TOUCH_M);
   const seen = new Array(lots.length).fill(false);
   const out: { members: number[]; links: [number, number][] }[] = [];
   for (let s = 0; s < lots.length; s++) {
@@ -108,6 +131,26 @@ export function parkGroups(lots: { c: P[]; centre: P }[]): { members: number[]; 
       links.push([best[0], best[1]]);
     }
     out.push({ members, links });
+  }
+  return out;
+}
+
+/**
+ * Links that join `lots` into one path network, given the links they
+ * already have: Kruskal over the shortest gaps between centres.
+ */
+function bridges<T extends { centre: P }>(lots: T[], have: [number, number][]): [T, T][] {
+  const root = lots.map((_, i) => i);
+  const find = (i: number): number => (root[i] === i ? i : (root[i] = find(root[i])));
+  for (const [i, j] of have) root[find(i)] = find(j);
+  const pairs: [number, number, number][] = [];
+  for (let i = 0; i < lots.length; i++) for (let j = i + 1; j < lots.length; j++) pairs.push([dist(lots[i].centre, lots[j].centre), i, j]);
+  pairs.sort((a, b) => a[0] - b[0]);
+  const out: [T, T][] = [];
+  for (const [, i, j] of pairs) {
+    if (find(i) === find(j)) continue;
+    root[find(i)] = find(j);
+    out.push([lots[i], lots[j]]);
   }
   return out;
 }
@@ -136,6 +179,7 @@ export function buildParks(
     if (width < 1 || depth < 1) continue;
     lots.push({
       c,
+      open: r[i + 8] === 1,
       centre: [(c[0][0] + c[1][0] + c[2][0] + c[3][0]) / 4, (c[0][1] + c[1][1] + c[2][1] + c[3][1]) / 4],
       frontMid: [(c[0][0] + c[1][0]) / 2, (c[0][1] + c[1][1]) / 2],
       area: width * depth,
@@ -207,21 +251,29 @@ export function buildParks(
         for (let d = 0; d < nv; d++) {
           const [a0, a1] = [(a * width) / nu, ((a + 1) * width) / nu];
           const [d0, d1] = [(d * depth) / nv, ((d + 1) * depth) / nv];
-          upward(b, [at(pt(a0, d0), LAWN_Y), at(pt(a1, d0), LAWN_Y), at(pt(a1, d1), LAWN_Y), at(pt(a0, d1), LAWN_Y)], d % 2 ? GRASS_DARK : GRASS);
+          const y = l.open ? OPEN_LAWN_Y : LAWN_Y;
+          upward(b, [at(pt(a0, d0), y), at(pt(a1, d0), y), at(pt(a1, d1), y), at(pt(a0, d1), y)], d % 2 ? GRASS_DARK : GRASS);
         }
       }
     }
     // The heart of the park: the middle of the lot nearest its middle.
     const mid: P = [mine.reduce((s, l) => s + l.centre[0], 0) / mine.length, mine.reduce((s, l) => s + l.centre[1], 0) / mine.length];
-    const heart = mine.reduce((h, l) => (dist(l.centre, mid) < dist(h.centre, mid) ? l : h));
+    // The lots carry the paths; open ground between them is just lawn and trees.
+    const onStreet = mine.filter((l) => !l.open);
+    const hubs = onStreet.length ? onStreet : mine;
+    const heart = hubs.reduce((h, l) => (dist(l.centre, mid) < dist(h.centre, mid) ? l : h));
     const pond = area >= POND_AREA_M2;
     const roomy = Math.min(dist(heart.c[0], heart.c[1]), dist(heart.c[0], heart.c[3])) / 2;
     const radius = pond ? Math.max(4, Math.min(roomy + 3, 3 + Math.sqrt(area) / 12)) : CLEARING_M;
     // Paths: lot to lot through their middles, and in from the street at
     // each end of a run of lots along it (and now and then along a long run).
     const segments: [P, P][] = [];
-    for (const [i, j] of links) segments.push([lots[i].centre, lots[j].centre]);
-    for (const l of mine) {
+    for (const [i, j] of links) if (!lots[i].open && !lots[j].open) segments.push([lots[i].centre, lots[j].centre]);
+    // Lots joined only across open ground: the shortest paths that tie them together.
+    for (const [a, q] of bridges(onStreet, links.filter(([i, j]) => !lots[i].open && !lots[j].open).map(([i, j]) => [onStreet.indexOf(lots[i]), onStreet.indexOf(lots[j])]))) {
+      segments.push([a.centre, q.centre]);
+    }
+    for (const l of onStreet) {
       const alongside = mine.filter((o) => o !== l && (near(o.c[0], l.c[1]) || near(o.c[1], l.c[0])));
       const k = Math.round(hash01(l.frontMid[0], l.frontMid[1], 41) * 1000);
       if (alongside.length < 2 || (mine.length > LONG_RUN && k % LONG_RUN === 0)) segments.push([l.frontMid, l.centre]);
@@ -277,7 +329,7 @@ export function buildParks(
           if (t > TREE_SHARE) continue;
           const ta = a + (hash01(base[0], base[1], 32) - 0.5) * 3;
           const td = d + (hash01(base[0], base[1], 33) - 0.5) * 3;
-          if (td < 3) continue; // the street side
+          if (td < 3 && !l.open) continue; // the street side
           const p: P = [c0[0] + u[0] * ta + v[0] * td, c0[1] + u[1] * ta + v[1] * td];
           // Within the park, though it may stray onto a neighbouring park lot,
           // Its crown stays over the park: the trunk at least this far in.
