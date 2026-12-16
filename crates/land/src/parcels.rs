@@ -3,6 +3,9 @@
 use crate::lots::Lot;
 use lc_network::NodeId;
 
+/// Milliseconds in a simulated day.
+pub const MS_PER_DAY: u64 = 24 * 60 * 60 * 1000;
+
 pub type ParcelId = u32;
 pub type BuildingId = u32;
 
@@ -162,10 +165,15 @@ pub struct Building {
     pub floor_m2: [f32; 5],
     /// Parking spaces provided on site.
     pub parking: u32,
-    /// Simulated day whose night it went up in. Crews build it through
-    /// the next day, and it takes residents and workers from the night
-    /// after that (see [`Building::is_open`]).
+    /// Simulated day construction started on.
     pub built_day: u32,
+    /// When construction started, ms after midnight of `built_day`.
+    #[serde(default)]
+    pub start_ms: u32,
+    /// How long construction takes, ms. Zero (as in older saves): it
+    /// stands finished from the start of `built_day`.
+    #[serde(default)]
+    pub build_ms: u32,
     /// Floor area of each home, for buildings of large homes (see
     /// [`LARGE_HOME_M2`]); 0 for homes of the ordinary
     /// [`Use::m2_per_unit`].
@@ -191,6 +199,8 @@ impl Building {
             floor_m2: [0.0; 5],
             parking: 0,
             built_day: day,
+            start_ms: 0,
+            build_ms: 0,
             public: Some(Public::Park),
             home_m2: 0.0,
         }
@@ -217,16 +227,22 @@ impl Building {
             floor_m2,
             parking: 0,
             built_day: day,
+            start_ms: 0,
+            build_ms: 0,
             public: Some(kind),
             home_m2: 0.0,
         }
     }
 
-    /// Is it finished and taking people on `day`? A building put up on
-    /// night `d` is a construction site through day `d + 1`, so people
-    /// move in and firms hire from day `d + 2`.
-    pub fn is_open(&self, day: u64) -> bool {
-        self.built_day as u64 + 1 < day
+    /// Simulation time (ms) at which it is finished and can be lived and
+    /// worked in.
+    pub fn ready_ms(&self) -> u64 {
+        self.built_day as u64 * MS_PER_DAY + self.start_ms as u64 + self.build_ms as u64
+    }
+
+    /// Is it finished at simulation time `t_ms`?
+    pub fn ready_by(&self, t_ms: u64) -> bool {
+        self.ready_ms() <= t_ms
     }
 
     pub fn total_floor_m2(&self) -> f32 {
@@ -660,8 +676,14 @@ impl Land {
 
     /// Total floor area of one use at each network node.
     pub fn floor_by_node(&self, u: Use, node_count: usize) -> Vec<f32> {
+        self.floor_by_node_ready(u, node_count, u64::MAX)
+    }
+
+    /// Floor area of one use at each node in buildings finished by
+    /// simulation time `t_ms` (see [`Building::ready_by`]).
+    pub fn floor_by_node_ready(&self, u: Use, node_count: usize, t_ms: u64) -> Vec<f32> {
         let mut out = vec![0.0; node_count];
-        for b in &self.buildings {
+        for b in self.buildings.iter().filter(|b| b.ready_by(t_ms)) {
             let node = self.parcels[b.parcel as usize].node as usize;
             out[node] += b.floor_m2[u.index()];
         }
@@ -677,36 +699,24 @@ impl Land {
         out
     }
 
-    /// Floor area of one use at each network node, in finished buildings
-    /// only (see [`Building::is_open`]): what people can live, work and
-    /// shop in on `day`.
-    pub fn open_floor_by_node(&self, u: Use, node_count: usize, day: u64) -> Vec<f32> {
+    /// Homes or jobs of one use at each node in buildings finished by
+    /// simulation time `t_ms`.
+    pub fn units_by_node_ready(&self, u: Use, node_count: usize, t_ms: u64) -> Vec<f32> {
         let mut out = vec![0.0; node_count];
-        for b in self.buildings.iter().filter(|b| b.is_open(day)) {
-            let node = self.parcels[b.parcel as usize].node as usize;
-            out[node] += b.floor_m2[u.index()];
-        }
-        out
-    }
-
-    /// Homes or jobs of one use at each network node, in finished
-    /// buildings only.
-    pub fn open_units_by_node(&self, u: Use, node_count: usize, day: u64) -> Vec<f32> {
-        let mut out = vec![0.0; node_count];
-        for b in self.buildings.iter().filter(|b| b.is_open(day)) {
+        for b in self.buildings.iter().filter(|b| b.ready_by(t_ms)) {
             out[self.parcels[b.parcel as usize].node as usize] += b.units(u);
         }
         out
     }
 
     /// Large homes (see [`Building::home_m2`]) at each network node, in
-    /// finished buildings only.
-    pub fn open_large_homes_by_node(&self, node_count: usize, day: u64) -> Vec<f32> {
+    /// buildings finished by simulation time `t_ms`.
+    pub fn large_homes_by_node_ready(&self, node_count: usize, t_ms: u64) -> Vec<f32> {
         let mut out = vec![0.0; node_count];
         for b in self
             .buildings
             .iter()
-            .filter(|b| b.is_open(day) && b.has_large_homes())
+            .filter(|b| b.ready_by(t_ms) && b.has_large_homes())
         {
             out[self.parcels[b.parcel as usize].node as usize] += b.units(Use::Housing);
         }
@@ -783,6 +793,8 @@ mod tests {
             floor_m2: floor,
             parking: 0,
             built_day: 0,
+            start_ms: 0,
+            build_ms: 0,
             home_m2: 0.0,
             public: None,
         };
@@ -812,15 +824,24 @@ mod tests {
             floor_m2: floor,
             parking: 0,
             built_day: 5,
+            start_ms: 8 * 3_600_000,
+            build_ms: 4 * 3_600_000,
             home_m2: 0.0,
             public: None,
         });
-        // Put up on night 5, built through day 6, lived in from day 7.
-        for (day, homes) in [(5, 0.0), (6, 0.0), (7, 10.0), (30, 10.0)] {
+        // Started at 08:00 on day 5, four hours' work: lived in from noon.
+        let at = |d: u64, h: u64| d * MS_PER_DAY + h * 3_600_000;
+        for (t, homes) in [
+            (at(4, 23), 0.0),
+            (at(5, 9), 0.0),
+            (at(5, 11), 0.0),
+            (at(5, 12), 10.0),
+            (at(30, 0), 10.0),
+        ] {
             assert_eq!(
-                land.open_units_by_node(Use::Housing, 2, day)[1],
+                land.units_by_node_ready(Use::Housing, 2, t)[1],
                 homes,
-                "day {day}"
+                "at {t}"
             );
         }
         assert_eq!(land.units_by_node(Use::Housing, 2)[1], 10.0);
@@ -847,6 +868,8 @@ mod tests {
             floor_m2: [600.0, 0.0, 0.0, 0.0, 0.0],
             parking: 0,
             built_day: 4,
+            start_ms: 0,
+            build_ms: 0,
             home_m2: 0.0,
             public: None,
         };
@@ -891,6 +914,8 @@ mod tests {
             floor_m2: [240.0, 0.0, 0.0, 0.0, 0.0],
             parking: 0,
             built_day: 1,
+            start_ms: 0,
+            build_ms: 0,
             public: None,
             home_m2: 0.0,
         };

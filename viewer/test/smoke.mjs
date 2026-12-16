@@ -19,7 +19,7 @@ const growMs = performance.now() - t0;
 assert.ok(arrived > 0, "people move in");
 assert.equal(sim.households(), arrived);
 const buildings = sim.buildings();
-assert.ok(buildings instanceof Float32Array && buildings.length > 0 && buildings.length % 16 === 0);
+assert.ok(buildings instanceof Float32Array && buildings.length > 0 && buildings.length % 18 === 0);
 // The lot inspector: the first building's lot, found by a point on it.
 {
   const [x0, y0, x1, y1] = buildings;
@@ -137,7 +137,7 @@ assert.throws(() => Sim.load(new Uint8Array([1, 2, 3])), /not a Live City save/)
 console.log(`save: ${(saved.length / 1e6).toFixed(2)} MB in ${saveMs.toFixed(0)} ms (format ${Sim.save_version()})`);
 
 console.log(
-  `ok: ${sim.households()} households, ${buildings.length / 16} buildings, ` +
+  `ok: ${sim.households()} households, ${buildings.length / 18} buildings, ` +
     `10 growth days in ${growMs.toFixed(0)} ms, traffic day in ${trafficMs.toFixed(0)} ms ` +
     `(${stats.trips} trips, congestion ${stats.congestion_index})`,
 );
