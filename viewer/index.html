@@ -3,107 +3,121 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#121922" />
     <title>Live City</title>
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
     <canvas id="view"></canvas>
-    <!-- On small screens the panels fold away behind this bar. -->
-    <div id="topbar">
-      <button id="open-hud" aria-label="City panel" aria-expanded="false">☰ City</button>
-      <span id="mini">Day 0</span>
-      <button id="play-mini" aria-label="Run">▶</button>
-      <button id="open-side" aria-expanded="false">Policies</button>
-    </div>
-    <div id="hud">
+
+    <!--
+      The HUD. Top bar: city panel, clock and speed, city numbers, policies.
+      Left drawer (#hud): maps, land, today. Right drawer (#side): lines and
+      policies. Bottom dock (#tools): the tool palette in groups, and a tray
+      above it for the chosen tool's options and hint.
+    -->
+    <header id="topbar">
+      <button id="open-hud" class="bar-btn" data-icon="city" aria-expanded="false" title="City: new maps, land and today's clock">Live City</button>
+      <div id="clockbox" class="pill">
+        <button id="play" class="play" aria-label="Run" title="Run the city: it grows overnight and its people travel through each day (Space)"></button>
+        <div id="mini">
+          <span class="day">Day <b id="top-day">0</b></span>
+          <span id="top-clock" class="time">00:00</span>
+        </div>
+        <select id="speed" aria-label="Speed" title="How fast the clock runs">
+          <option value="10">10 s/s</option>
+          <option value="60">1 min/s</option>
+          <option value="300" selected>5 min/s</option>
+          <option value="1200">20 min/s</option>
+          <option value="3600">1 h/s</option>
+          <option value="fast">Growth only</option>
+        </select>
+        <i id="dayfill" aria-hidden="true"></i>
+      </div>
+      <ul id="chips" aria-label="City at a glance">
+        <li title="People living here"><span>People</span><b data-stat="people">0</b></li>
+        <li title="Buildings standing"><span>Buildings</span><b data-stat="buildings">0</b></li>
+        <li title="City budget balance per day"><span>Budget</span><b data-stat="budget">–</b></li>
+        <li title="Congestion: how much longer drives take than on empty streets"><span>Traffic</span><b data-stat="congestion">–</b></li>
+      </ul>
+      <button id="open-side" class="bar-btn" data-icon="policies" aria-expanded="false" title="Transit lines and policies">Policies</button>
+    </header>
+
+    <p id="status" role="status" aria-live="polite">Loading…</p>
+
+    <aside id="hud" class="panel" aria-label="City">
       <h1>Live City</h1>
-      <div class="buttons">
-        <button id="new-blank" title="Start again on an empty map">New blank map</button>
-        <button id="new-demo" title="Lay out a new town on the chosen land">Demo town</button>
-      </div>
-      <div class="land">
-        <label>Land <select id="landform" title="The land for a new blank map or demo town">
-          <option value="0">Flat</option>
-          <option value="1">Rolling hills</option>
-          <option value="2" selected>River valley</option>
-          <option value="3">Lakes</option>
-          <option value="4">Highlands</option>
-          <option value="5">Coast</option>
-        </select></label>
-        <button id="reroll" title="New land of the same kind (and a new town on it)">🎲 New land</button>
-      </div>
-      <dl>
-        <dt>Day</dt><dd id="day">0</dd>
-        <dt>Households</dt><dd id="households">0</dd>
-        <dt>People</dt><dd id="people">0</dd>
-        <dt>Buildings</dt><dd id="buildings">0</dd>
-        <dt>Budget / day</dt><dd id="budget">–</dd>
-        <dt>Congestion</dt><dd id="congestion">–</dd>
-      </dl>
-      <div class="buttons">
-        <button id="play" title="Run the city: it grows overnight and its people travel through each day">▶ Run</button>
-      </div>
+      <section>
+        <h2>New city</h2>
+        <div class="buttons">
+          <button id="new-blank" data-icon="blank" title="Start again on an empty map">New blank map</button>
+          <button id="new-demo" data-icon="town" title="Lay out a new town on the chosen land">Demo town</button>
+        </div>
+        <div class="land">
+          <label>Land <select id="landform" title="The land for a new blank map or demo town">
+            <option value="0">Flat</option>
+            <option value="1">Rolling hills</option>
+            <option value="2" selected>River valley</option>
+            <option value="3">Lakes</option>
+            <option value="4">Highlands</option>
+            <option value="5">Coast</option>
+          </select></label>
+          <button id="reroll" data-icon="dice" title="New land of the same kind (and a new town on it)">New land</button>
+        </div>
+      </section>
+      <section>
+        <h2>The city</h2>
+        <dl>
+          <dt>Day</dt><dd id="day">0</dd>
+          <dt>Households</dt><dd id="households">0</dd>
+          <dt>People</dt><dd id="people">0</dd>
+          <dt>Buildings</dt><dd id="buildings">0</dd>
+          <dt>Budget / day</dt><dd id="budget">–</dd>
+          <dt>Congestion</dt><dd id="congestion">–</dd>
+        </dl>
+      </section>
       <fieldset id="replay">
         <legend>Today</legend>
         <div class="clock"><span id="clock">00:00</span><span id="movers"></span></div>
-        <input type="range" id="time" min="0" max="86399" value="0" title="Scrub through today while paused" />
-        <label>Speed
-          <select id="speed">
-            <option value="10">10 s / s (watch the streets)</option>
-            <option value="60">1 min / s</option>
-            <option value="300" selected>5 min / s</option>
-            <option value="1200">20 min / s</option>
-            <option value="3600">1 hour / s</option>
-            <option value="fast">Growth only (no traffic)</option>
-          </select>
-        </label>
+        <input type="range" id="time" min="0" max="86399" value="0" title="Scrub through today while paused" aria-label="Time of day" />
         <p id="motion-note" class="note"></p>
       </fieldset>
-      <p id="status">Loading…</p>
-      <ul class="legend" title="How to tell buildings apart">
-        <li><b>Homes</b> pitched roofs, or flats with balconies</li>
-        <li><b>Shops</b> glass fronts and awnings</li>
-        <li><b>Offices</b> glass curtain walls</li>
-        <li><b>Workshops</b> sawtooth roofs</li>
-        <li><b>Civic</b> green copper roofs</li>
-      </ul>
-      <p class="gallery-link"><a href="./gallery.html" target="_blank">Every model, up close</a></p>
-    </div>
-    <div id="tools">
-      <div class="row">
-        <button data-tool="look" class="active" title="Pan and look around (Esc)">Look</button>
-        <span class="sep"></span>
-        <button data-tool="road" data-kind="1" title="Draw a local street (30 km/h)">Local street</button>
-        <button data-tool="road" data-kind="2" title="Draw an avenue (50 km/h, two lanes each way)">Avenue</button>
-        <button data-tool="road" data-kind="0" title="Draw a car-free street for walking and cycling">Car-free</button>
-        <button data-tool="road" data-kind="3" title="Draw an expressway (100 km/h, cars only)">Expressway</button>
-        <button data-tool="bulldoze" title="Click a street to remove it">Remove</button>
-        <button data-tool="signal" title="Click a junction to switch its traffic lights on or off">Traffic lights</button>
-        <span class="sep"></span>
-        <button data-tool="line" data-vehicle="1" title="Click stops along streets, then Finish">Tram line</button>
-        <button data-tool="line" data-vehicle="0" title="Click stops along streets, then Finish">Bus line</button>
-        <button data-tool="line" data-vehicle="2" title="Click stops anywhere on the map, then Finish">Metro line</button>
-        <span class="sep"></span>
-        <button id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
-        <span class="sep"></span>
-        <button id="show-traffic" class="layer" aria-pressed="false" title="Colour streets by how busy they were on the last traffic day">Traffic colours</button>
-        <button id="show-lines" class="layer" aria-pressed="true" title="Show or hide the transit lines drawn along the streets">Transit lines</button>
-      </div>
-      <div class="row options">
+      <p id="status-copy" class="note"></p>
+      <section>
+        <h2>Reading the map</h2>
+        <ul class="legend">
+          <li><b>Homes</b> pitched roofs, or flats with balconies</li>
+          <li><b>Shops</b> glass fronts and awnings</li>
+          <li><b>Offices</b> glass curtain walls</li>
+          <li><b>Workshops</b> sawtooth roofs</li>
+          <li><b>Civic</b> green copper roofs</li>
+        </ul>
+        <p class="gallery-link"><a href="./gallery.html" target="_blank">Every model, up close ↗</a></p>
+      </section>
+    </aside>
+
+    <!--
+      Tool palette. Each .group holds buttons with data-tool (the editor
+      wires every #tools button[data-tool]); data-icon picks an icon from
+      src/icons.ts and title becomes the tooltip. New tools: add a button to
+      the right group (or a new .group) and they are styled automatically.
+    -->
+    <nav id="tools" aria-label="Build tools">
+      <div class="row options" id="tray">
         <span id="shape-box" class="segmented" hidden>
           <button data-shape="straight" class="active" title="Straight streets, one after another (1)">Straight</button>
           <button data-shape="curve" title="A curve: start, bend point, end; the next curve carries on smoothly (2)">Curve</button>
           <button data-shape="freeform" title="A smooth road through every point you click (3)">Freeform</button>
           <button data-shape="circle" title="A ring road: centre, then radius. Streets it crosses meet it at junctions (4)">Circle</button>
         </span>
-        <span id="snap-box"><label>Snap <select id="snap">
+        <span id="snap-box" hidden><label>Snap <select id="snap">
           <option value="0">off</option>
           <option value="5">5 m</option>
           <option value="10" selected>10 m</option>
           <option value="50">50 m</option>
           <option value="100">100 m</option>
         </select></label>
-          <label title="Directions close to a 15 degree step from the street you start on snap onto it, shown by a blue guide line"><input type="checkbox" id="angles" checked /> 15° guides</label></span>
+          <label class="check" title="Directions close to a 15 degree step from the street you start on snap onto it, shown by a blue guide line"><input type="checkbox" id="angles" checked /> 15° guides</label></span>
         <label id="headway-box" hidden>Every <select id="headway">
           <option value="3">3 min</option>
           <option value="5">5 min</option>
@@ -111,13 +125,54 @@
           <option value="15">15 min</option>
           <option value="30">30 min</option>
         </select></label>
-        <button id="finish" hidden>Finish line</button>
-        <button id="stop-road" hidden>Stop</button>
+        <button id="finish" class="go" hidden>Finish line</button>
+        <button id="stop-road" class="danger" hidden>Stop</button>
         <span id="hint">Pick a tool to start building.</span>
         <span id="measure"></span>
       </div>
-    </div>
-    <div id="side">
+      <div class="row palette">
+        <div class="group" data-group="view">
+          <span class="group-label">View</span>
+          <div class="group-btns">
+            <button data-tool="look" data-icon="look" class="active" title="Pan and look around (Esc)">Look</button>
+          </div>
+        </div>
+        <div class="group" data-group="roads">
+          <span class="group-label">Roads</span>
+          <div class="group-btns">
+            <button data-tool="road" data-kind="1" data-icon="street" title="Draw a local street (30 km/h)">Local street</button>
+            <button data-tool="road" data-kind="2" data-icon="avenue" title="Draw an avenue (50 km/h, two lanes each way)">Avenue</button>
+            <button data-tool="road" data-kind="0" data-icon="carfree" title="Draw a car-free street for walking and cycling">Car-free</button>
+            <button data-tool="road" data-kind="3" data-icon="expressway" title="Draw an expressway (100 km/h, cars only)">Expressway</button>
+            <button data-tool="bulldoze" data-icon="remove" title="Click a street to remove it">Remove</button>
+            <button data-tool="signal" data-icon="signal" title="Click a junction to switch its traffic lights on or off">Lights</button>
+          </div>
+        </div>
+        <div class="group" data-group="transit">
+          <span class="group-label">Transit</span>
+          <div class="group-btns">
+            <button data-tool="line" data-vehicle="1" data-icon="tram" title="Tram line: click stops along streets, then Finish">Tram line</button>
+            <button data-tool="line" data-vehicle="0" data-icon="bus" title="Bus line: click stops along streets, then Finish">Bus line</button>
+            <button data-tool="line" data-vehicle="2" data-icon="metro" title="Metro line: click stations anywhere on the map, then Finish">Metro line</button>
+          </div>
+        </div>
+        <div class="group" data-group="edit">
+          <span class="group-label">Edit</span>
+          <div class="group-btns">
+            <button id="undo" data-icon="undo" title="Undo the last change (Ctrl+Z)" disabled>Undo</button>
+          </div>
+        </div>
+        <div class="group" data-group="layers">
+          <span class="group-label">Layers</span>
+          <div class="group-btns">
+            <button id="show-traffic" class="layer" data-icon="traffic" aria-pressed="false" title="Colour streets by how busy they were on the last traffic day">Traffic</button>
+            <button id="show-lines" class="layer" data-icon="lines" aria-pressed="true" title="Show or hide the transit lines drawn along the streets">Lines</button>
+          </div>
+        </div>
+      </div>
+    </nav>
+
+    <aside id="side" class="panel" aria-label="Transit lines and policies">
       <section id="lines-panel">
         <h2>Transit lines</h2>
         <ul id="line-list"><li class="empty">No lines yet.</li></ul>
@@ -127,7 +182,7 @@
         <p class="hint">Changes take effect from the next day.</p>
         <div id="policy-list"></div>
       </section>
-    </div>
+    </aside>
     <script type="module" src="./src/main.ts"></script>
   </body>
 </html>
