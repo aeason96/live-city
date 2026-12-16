@@ -1,9 +1,17 @@
 // Build tools: draw streets (straight, curved, freeform or circles),
-// remove them, draw transit lines, undo. The editor only collects clicks,
-// snaps them to guides and shows previews; the simulation decides how
-// streets snap, split and join (crates/network/src/streetmap.rs) and where
-// a curve's nodes go (crates/network/src/curve.rs).
-import type { CityScene } from "./scene";
+// remove them, draw transit lines, undo. The editor only collects clicks
+// and drags, snaps them to guides and shows previews; the simulation
+// decides how streets snap, split and join (crates/network/src/streetmap.rs)
+// and where a curve's nodes go (crates/network/src/curve.rs).
+//
+// Feedback, so it is always clear what a click did: a ghost of the road
+// follows the cursor; a ring under the cursor says what it will snap to
+// (green: joins a street or junction; blue: on an angle guide, which is
+// drawn; white: free or grid); every placed point stays marked; a road
+// that cannot be built turns red and says why; a road sent to the
+// simulation stays as a grey ghost until it is built, and edits made while
+// the simulation is busy wait their turn instead of being lost.
+import type { CityScene, PreviewLayer } from "./scene";
 import { lineColor } from "./scene";
 import type { DrawnLine, ToWorker } from "./protocol";
 import { bend, circle, dist, freeform, length, project, type Point } from "./curves";
@@ -12,6 +20,14 @@ type Tool = "look" | "road" | "bulldoze" | "line";
 /** How a road is drawn: matches the simulation's SHAPE_* constants by index. */
 const SHAPES = ["straight", "curve", "freeform", "circle"] as const;
 type RoadShape = (typeof SHAPES)[number];
+/** What a point snapped to. */
+type SnapKind = "node" | "street" | "guide" | "grid" | "free";
+interface Snap {
+  p: Point;
+  how: SnapKind;
+  /** For an angle guide: the guide's start and direction. */
+  guide?: [Point, Point];
+}
 
 /** Matches the simulation's snapping distance (streetmap::SNAP_M). */
 const SNAP_M = 15;
@@ -20,11 +36,22 @@ const STOP_PICK_M = 40;
 const ROAD_COLOR = ["#d9cfb8", "#8a8f94", "#6c7176", "#4f5459"].map((c) => parseInt(c.slice(1), 16));
 const ROAD_WIDTH = [4, 8, 14, 20];
 const VEHICLE_NAMES = ["bus", "tram", "metro"];
-/** Angle guides: directions snap to this step, degrees. */
+const JOIN_COLOR = 0x27ae60;
+const GUIDE_COLOR = 0x3498db;
+const FREE_COLOR = 0xffffff;
+const BAD_COLOR = 0xe74c3c;
+const PENDING_COLOR = 0x9aa0a6;
+/** Angle guides: directions near a multiple of this step snap to it, degrees. */
 const ANGLE_STEP = 15;
+/** How close (degrees) a direction must be to a guide to snap to it. */
+const ANGLE_PULL = 4;
 /** Circle radii the simulation accepts (curve::MIN_RADIUS_M, MAX_RADIUS_M). */
 const MIN_RADIUS = 10;
 const MAX_RADIUS = 2000;
+/** Shortest road worth building, metres (both ends would snap together). */
+const MIN_ROAD = 2;
+/** A drag paints a freeform road with a point this often, metres. */
+const PAINT_STEP_M = 45;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -48,39 +75,69 @@ export class Editor {
   /** Key of the last way asked for. */
   private asked = "";
   private cursor?: Point;
+  /** Screen position of the cursor, for picking streets. */
+  private screen?: Point;
   private positions: Float32Array = new Float32Array();
   /** [a, b, kind, edge] per street, as the simulation reports them. */
   private streets: Uint32Array = new Uint32Array();
   /** Nodes some street uses. */
   private used = new Uint8Array();
   private editable = false;
-  private downAt?: Point;
-  /** Pointers down on the map now, and whether this gesture used two. */
+  private canUndo = false;
+  /**
+   * Edits sent to the simulation and not yet back, oldest first: the road
+   * each builds (empty for other edits), and what to say if it changes
+   * nothing.
+   */
+  private pending: { road: Point[]; fail: string }[] = [];
+  /** A message that replaces the hint for a moment: what just happened. */
+  private note?: { text: string; bad: boolean };
+  private noteTimer = 0;
+
+  /** The pointer gesture under way. */
   private pointers = new Set<number>();
   private multiTouch = false;
+  private downAt?: Point;
+  private downGround?: Point;
+  private dragging = false;
+  /** The drag itself started the road, so letting go finishes it. */
+  private dragStarted = false;
 
   constructor(
     private view: CityScene,
     canvas: HTMLCanvasElement,
-    /** Sends an edit; false if the simulation is busy. */
-    private send: (m: ToWorker) => boolean,
+    /** Sends an edit. The page queues it if the simulation is busy. */
+    private send: (m: ToWorker) => void,
     /** Sends a question that changes nothing, such as a line's way. */
     private ask: (m: ToWorker) => void = () => {},
   ) {
     for (const b of document.querySelectorAll<HTMLButtonElement>("#tools button[data-tool]")) {
       b.onclick = () => this.choose(b);
     }
-    $("undo").onclick = () => this.send({ type: "undo" });
+    $("undo").onclick = () => this.undo();
     $("finish").onclick = () => (this.tool === "line" ? this.finishLine() : this.finishFreeform());
     for (const b of document.querySelectorAll<HTMLButtonElement>("#shape-box button[data-shape]")) {
       b.onclick = () => this.chooseShape(b.dataset.shape as RoadShape);
     }
     $("angles").onchange = () => this.showPreview();
+    $("snap").onchange = () => this.showPreview();
     $("stop-road").onclick = () => this.cancel();
+    // Markers keep their size on screen as the view zooms.
+    view.controls.addEventListener("change", () => {
+      if (this.tool !== "look") this.showPreview();
+    });
+
     canvas.addEventListener("pointerdown", (e) => {
       this.pointers.add(e.pointerId);
-      if (this.pointers.size > 1) this.multiTouch = true;
+      if (this.pointers.size > 1) {
+        // Two fingers move the map: drop the gesture.
+        this.multiTouch = true;
+        this.endDrag(false);
+      }
       this.downAt = [e.clientX, e.clientY];
+      this.downGround = e.button === 0 ? this.view.groundPoint(e.clientX, e.clientY) : undefined;
+      this.dragging = false;
+      this.dragStarted = false;
     });
     const lift = (e: PointerEvent) => {
       this.pointers.delete(e.pointerId);
@@ -90,31 +147,49 @@ export class Editor {
     };
     canvas.addEventListener("pointercancel", (e) => {
       lift(e);
+      this.endDrag(false);
       this.downAt = undefined;
     });
     canvas.addEventListener("pointerup", (e) => {
-      // A click or tap, not the end of a drag or a two-finger gesture.
       const multi = lift(e);
       const d = this.downAt;
       this.downAt = undefined;
-      if (multi || !d || Math.hypot(e.clientX - d[0], e.clientY - d[1]) > (e.pointerType === "touch" ? 12 : 5)) return;
+      if (multi || !d) return;
+      if (this.dragging) {
+        this.moveCursor(e.clientX, e.clientY);
+        this.endDrag(true);
+        return;
+      }
+      if (Math.hypot(e.clientX - d[0], e.clientY - d[1]) > slop(e)) return;
       if (e.button === 2) this.cancel();
       else if (e.button === 0) this.click(e.clientX, e.clientY);
     });
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     canvas.addEventListener("pointermove", (e) => {
-      // Touch has no hover: the preview follows taps only.
-      if (e.pointerType === "touch") return;
-      this.cursor = this.view.groundPoint(e.clientX, e.clientY);
+      const down = this.downAt && this.pointers.size === 1 && !this.multiTouch;
+      // Touch has no hover: the preview follows a finger only while it is down.
+      if (e.pointerType === "touch" && !down) return;
+      this.moveCursor(e.clientX, e.clientY);
+      if (down && this.downGround && !this.dragging && Math.hypot(e.clientX - this.downAt![0], e.clientY - this.downAt![1]) > slop(e)) {
+        this.startDrag();
+      }
+      if (this.dragging && this.tool === "road" && this.editable && this.shape === "freeform" && this.pts.length && this.cursor) {
+        const last = this.pts[this.pts.length - 1];
+        if (!last || dist(last, this.cursor) >= PAINT_STEP_M) this.pts.push(this.cursor);
+      }
       this.showPreview();
     });
     window.addEventListener("keydown", (e) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
-        this.send({ type: "undo" });
+        this.undo();
       } else if (e.key === "Escape") {
         if (this.pts.length || this.stops.length) this.cancel();
         else this.choose(document.querySelector<HTMLButtonElement>('#tools button[data-tool="look"]')!);
+      } else if (e.key === "Backspace" && (this.pts.length || this.stops.length)) {
+        e.preventDefault();
+        this.undo();
       } else if (e.key === "Enter" && this.tool === "line") {
         this.finishLine();
       } else if (e.key === "Enter" && this.tool === "road") {
@@ -122,20 +197,23 @@ export class Editor {
       } else if (this.tool === "road" && this.editable && !e.ctrlKey && !e.metaKey && !e.altKey) {
         // 1-4 pick the road shape, as on the shape buttons.
         const i = ["1", "2", "3", "4"].indexOf(e.key);
-        if (i >= 0 && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)) {
-          this.chooseShape(SHAPES[i]);
-        }
+        if (i >= 0) this.chooseShape(SHAPES[i]);
       }
     });
   }
 
   /** A new city: back to looking around. */
   reset() {
+    this.pending = [];
     this.cancel();
     this.choose(document.querySelector<HTMLButtonElement>('#tools button[data-tool="look"]')!);
   }
 
-  setNetwork(positions: Float32Array, streets: Uint32Array, drawn: DrawnLine[], canUndo: boolean, editable: boolean) {
+  /**
+   * The network after a new city (`edit` false) or after an edit. `ok` is
+   * false when the edit changed nothing.
+   */
+  setNetwork(positions: Float32Array, streets: Uint32Array, drawn: DrawnLine[], canUndo: boolean, editable: boolean, edit = true, ok = true) {
     this.positions = positions;
     this.streets = streets;
     this.used = new Uint8Array(positions.length / 2);
@@ -144,13 +222,43 @@ export class Editor {
       this.used[streets[i]] = 1;
       this.used[streets[i + 1]] = 1;
     }
+    if (!edit) this.pending = [];
+    else {
+      const done = this.pending.shift();
+      if (!ok) this.flash(done?.fail ?? "Nothing changed.", true);
+    }
     this.editable = editable;
     $("shape-box").hidden = !(this.tool === "road" && editable);
-    ($("undo") as HTMLButtonElement).disabled = !canUndo;
+    this.canUndo = canUndo;
     for (const b of document.querySelectorAll<HTMLButtonElement>('#tools button[data-tool="road"], #tools button[data-tool="line"]')) {
       b.disabled = !editable && !(b.dataset.tool === "road");
     }
     this.showLines(drawn);
+    this.hint();
+    this.showPreview();
+  }
+
+  /**
+   * Sends an edit; `road` is what it builds, kept as a ghost until the
+   * simulation answers, and `fail` what to say if it changes nothing.
+   */
+  private edit(m: ToWorker, road: Point[] = [], fail = "Nothing changed.") {
+    this.pending.push({ road, fail });
+    this.send(m);
+  }
+
+  /** Undo: the last placed point of the road being drawn, else the last edit. */
+  private undo() {
+    if (this.tool === "road" && this.pts.length) {
+      this.pts.pop();
+      if (!this.pts.length) this.tangent = undefined;
+    } else if (this.tool === "line" && this.stops.length) {
+      this.stops.pop();
+    } else {
+      this.edit({ type: "undo" }, [], "Nothing to undo.");
+      this.flash("Undone.", false);
+    }
+    this.hint();
     this.showPreview();
   }
 
@@ -167,34 +275,51 @@ export class Editor {
     $("shape-box").hidden = !(this.tool === "road" && this.editable);
     $("headway-box").hidden = this.tool !== "line";
     this.hint();
+    this.showPreview();
+  }
+
+  /** Shows `text` in place of the hint for a few seconds. */
+  private flash(text: string, bad: boolean) {
+    this.note = { text, bad };
+    clearTimeout(this.noteTimer);
+    this.noteTimer = window.setTimeout(() => {
+      this.note = undefined;
+      this.hint();
+    }, bad ? 4000 : 1500);
+    this.hint();
   }
 
   private hint() {
     const h = $("hint");
     const touch = matchMedia("(pointer: coarse)").matches;
     const editableHint = "Drawing new streets needs a blank map: press New blank map.";
-    switch (this.tool) {
-      case "look":
-        h.textContent = touch
-          ? "Drag to move, pinch to zoom, drag with two fingers to turn."
-          : "Drag or WASD to move, Q/E or middle-drag to turn, scroll or R/F to zoom.";
-        break;
-      case "road":
-        h.textContent = !this.editable
-          ? "Click a street to rebuild it as this kind. " + editableHint
-          : this.roadHint(touch);
-        break;
-      case "bulldoze":
-        h.textContent = "Click a street to remove it.";
-        break;
-      case "line":
-        h.textContent = this.stops.length
-          ? `${this.stops.length} stop${this.stops.length > 1 ? "s" : ""}. Click more stops, then Finish line (Enter).`
-          : this.vehicle === 2
-            ? "Click street corners for stations. Metro runs underground in straight lines."
-            : "Click street corners for stops. Vehicles follow the streets between them.";
-        break;
+    h.classList.toggle("bad", !!this.note?.bad);
+    h.classList.toggle("good", !!this.note && !this.note.bad);
+    if (this.note) {
+      h.textContent = this.note.text;
+    } else {
+      switch (this.tool) {
+        case "look":
+          h.textContent = touch
+            ? "Drag to move, pinch to zoom, drag with two fingers to turn."
+            : "Drag or WASD to move, Q/E or middle-drag to turn, scroll or R/F to zoom.";
+          break;
+        case "road":
+          h.textContent = !this.editable ? "Click a street to rebuild it as this kind. " + editableHint : this.roadHint(touch);
+          break;
+        case "bulldoze":
+          h.textContent = "Click a street to remove it.";
+          break;
+        case "line":
+          h.textContent = this.stops.length
+            ? `${this.stops.length} stop${this.stops.length > 1 ? "s" : ""}. Click more stops, then Finish line (Enter).`
+            : this.vehicle === 2
+              ? "Click street corners for stations. Metro runs underground in straight lines."
+              : "Click street corners for stops. Vehicles follow the streets between them.";
+          break;
+      }
     }
+    ($("undo") as HTMLButtonElement).disabled = !this.canUndo && !this.pts.length && !this.stops.length;
     const buildFree = this.tool === "road" && this.shape === "freeform" && this.pts.length >= 2;
     $("finish").hidden = !((this.tool === "line" && this.stops.length >= 2) || buildFree);
     $("finish").textContent = this.tool === "line" ? "Finish line" : "Build road";
@@ -205,25 +330,27 @@ export class Editor {
   /** What to do next with the road tool, for the shape and stage. */
   private roadHint(touch: boolean): string {
     const click = touch ? "Tap" : "Click";
-    const stop = touch ? "Stop cancels." : "Esc cancels.";
-    const move = touch ? "Two fingers move the map." : "Right-drag or WASD moves the map.";
+    const stop = touch ? "Stop cancels." : "Esc cancels, Backspace takes back a point.";
     const n = this.pts.length;
+    if (this.dragging && this.dragStarted) {
+      return this.shape === "curve" ? "Let go at the bend point, then click where the curve ends." : "Let go where the road ends.";
+    }
     switch (this.shape) {
       case "straight":
-        return n ? `${click} the next point. ${stop} ${move}` : `${click} to start a straight street. ${move}`;
+        return n ? `${click} the next point, or keep going from here. ${stop}` : `${click} to start a street, or drag from start to end.`;
       case "curve":
-        if (n === 0) return `${click} where the curve starts. ${move}`;
+        if (n === 0) return `${click} where the curve starts, or drag from the start to the bend point.`;
         if (n === 1)
           return this.tangent
-            ? `${click} how far the curve runs on before bending (it carries on smoothly). ${stop}`
+            ? `${click} how far the road runs on before it bends; it carries on smoothly from the last curve. ${stop}`
             : `${click} the bend point: the curve heads for it. ${stop}`;
         return `${click} where the curve ends. ${stop}`;
       case "freeform":
         return n === 0
-          ? `${click} points along the road; it bends smoothly through each. ${move}`
-          : `${click} more points. ${click} the last point again or press ${touch ? "Build road" : "Enter"} to build. ${stop}`;
+          ? `Drag to paint a road, or ${click.toLowerCase()} points it bends smoothly through.`
+          : `${click} more points, then ${touch ? "Build road" : "Enter, or click the last point again"}. ${stop}`;
       case "circle":
-        return n ? `${click} to set the radius. ${stop}` : `${click} the centre of a ring road. ${move}`;
+        return n ? `${click} to set the radius. ${stop}` : `${click} the centre of a ring road, or drag out from the centre.`;
     }
   }
 
@@ -239,8 +366,13 @@ export class Editor {
     this.pts = [];
     this.tangent = undefined;
     this.stops = [];
-    this.view.setPreview([], [], 0, 0);
     this.hint();
+    this.showPreview();
+  }
+
+  private moveCursor(x: number, y: number) {
+    this.screen = [x, y];
+    this.cursor = this.view.groundPoint(x, y);
   }
 
   private grid(): number {
@@ -250,26 +382,32 @@ export class Editor {
   /**
    * The point a click means, in order: a nearby junction or street end;
    * else the nearest point on a nearby street (a T-junction); else, going
-   * on from `from` with angle guides on, a point at a whole multiple of
-   * 15 degrees (measured from the street at `from`, if any) and a whole
-   * grid step away; else the snapped grid point.
+   * on from `from` with angle guides on, a direction within a few degrees
+   * of a multiple of 15 (measured from the street at `from`, if any)
+   * snaps onto it; else the snapped grid point, or the point itself.
    */
-  private snapPoint(p: Point, from?: Point): Point {
+  private snapPoint(p: Point, from?: Point): Snap {
     const n = this.nearestNode(p, SNAP_M);
-    if (n >= 0) return this.node(n);
+    if (n >= 0) return { p: this.node(n), how: "node" };
     const onStreet = this.nearestOnStreet(p, SNAP_M);
-    if (onStreet) return onStreet;
+    if (onStreet) return { p: onStreet, how: "street" };
     const grid = this.grid();
     if (from && ($("angles") as HTMLInputElement).checked && dist(p, from) > 1) {
       const base = this.baseAngle(from);
       const step = (ANGLE_STEP * Math.PI) / 180;
-      const a = base + Math.round((Math.atan2(p[1] - from[1], p[0] - from[0]) - base) / step) * step;
-      const unit = grid || 1;
-      const len = Math.max(unit, Math.round(dist(p, from) / unit) * unit);
-      return [from[0] + len * Math.cos(a), from[1] + len * Math.sin(a)];
+      const raw = Math.atan2(p[1] - from[1], p[0] - from[0]);
+      const a = base + Math.round((raw - base) / step) * step;
+      let off = Math.abs(raw - a) % (2 * Math.PI);
+      off = Math.min(off, 2 * Math.PI - off);
+      if (off <= (ANGLE_PULL * Math.PI) / 180) {
+        const unit = grid || 1;
+        const len = Math.max(unit, Math.round(dist(p, from) / unit) * unit);
+        const dir: Point = [Math.cos(a), Math.sin(a)];
+        return { p: [from[0] + len * dir[0], from[1] + len * dir[1]], how: "guide", guide: [from, dir] };
+      }
     }
-    if (!grid) return p;
-    return [Math.round(p[0] / grid) * grid, Math.round(p[1] / grid) * grid];
+    if (!grid) return { p, how: "free" };
+    return { p: [Math.round(p[0] / grid) * grid, Math.round(p[1] / grid) * grid], how: "grid" };
   }
 
   /** Direction the angle guides start from at `p`: the first street there, else east. */
@@ -299,13 +437,6 @@ export class Editor {
     return best;
   }
 
-  /** A circle's radius for a point the cursor is on: through a nearby node, else whole metres in grid steps of up to 5 m. */
-  private radius(centre: Point, p: Point): number {
-    const n = this.nearestNode(p, SNAP_M);
-    const r = n >= 0 ? dist(centre, this.node(n)) : Math.round(dist(centre, p) / Math.min(5, this.grid() || 1)) * Math.min(5, this.grid() || 1);
-    return Math.min(MAX_RADIUS, Math.max(MIN_RADIUS, r));
-  }
-
   /** The bend point of a curve continuing smoothly: on the ray along the last curve's end. */
   private onTangent(from: Point, p: Point): Point {
     const t = this.tangent!;
@@ -314,16 +445,45 @@ export class Editor {
   }
 
   /** Where the next click would go, for the current shape and stage. */
-  private target(p: Point): Point {
+  private target(p: Point): Snap {
     const n = this.pts.length;
-    if (this.shape === "curve" && n === 1 && this.tangent) return this.onTangent(this.pts[0], p);
+    if (this.shape === "curve" && n === 1 && this.tangent) {
+      const from = this.pts[0];
+      return { p: this.onTangent(from, p), how: "guide", guide: [from, this.tangent] };
+    }
     if (this.shape === "circle" && n === 1) {
+      // The rim passes through a nearby node, else the radius is whole
+      // grid steps of up to 5 m.
       const c = this.pts[0];
-      const r = this.radius(c, p);
+      const node = this.nearestNode(p, SNAP_M);
+      const unit = Math.min(5, this.grid() || 1);
+      const r = node >= 0 ? dist(c, this.node(node)) : Math.round(dist(c, p) / unit) * unit;
       const d = Math.max(dist(c, p), 1e-6);
-      return [c[0] + ((p[0] - c[0]) * r) / d, c[1] + ((p[1] - c[1]) * r) / d];
+      return { p: [c[0] + ((p[0] - c[0]) * r) / d, c[1] + ((p[1] - c[1]) * r) / d], how: node >= 0 ? "node" : "free" };
     }
     return this.snapPoint(p, n ? this.pts[n - 1] : undefined);
+  }
+
+  /** Why a click at `q` cannot be built now, if it cannot. */
+  private problem(q: Point): string | undefined {
+    const n = this.pts.length;
+    if (!n) return undefined;
+    const last = this.pts[n - 1];
+    switch (this.shape) {
+      case "straight":
+        return dist(q, last) < MIN_ROAD ? "Too short: move the end away from the start." : undefined;
+      case "curve":
+        if (n === 1) return dist(q, last) < MIN_ROAD ? "Put the bend point away from the start." : undefined;
+        return dist(q, this.pts[0]) < MIN_ROAD ? "The curve has to end away from where it starts." : undefined;
+      case "freeform":
+        return undefined;
+      case "circle": {
+        const r = dist(this.pts[0], q);
+        if (r < MIN_RADIUS) return `Too small: a ring needs a radius of at least ${MIN_RADIUS} m.`;
+        if (r > MAX_RADIUS) return `Too big: a ring can be at most ${MAX_RADIUS / 1000} km across the radius.`;
+        return undefined;
+      }
+    }
   }
 
   /** The road the preview shows if the next click lands on `q`. */
@@ -341,18 +501,51 @@ export class Editor {
     }
   }
 
-  /** Sends a road to the simulation; false if it was busy. */
-  private build(shape: RoadShape, points: number[]): boolean {
-    return this.send({ type: "drawShape", shape: SHAPES.indexOf(shape), points, kind: this.kind });
+  /** Sends a road to the simulation. */
+  private build(shape: RoadShape, points: number[], road: Point[]) {
+    this.edit({ type: "drawShape", shape: SHAPES.indexOf(shape), points, kind: this.kind }, road, "Nothing was built there: both ends snapped to the same point.");
   }
 
   private finishFreeform() {
     if (this.shape !== "freeform" || this.pts.length < 2) return;
-    if (this.build("freeform", this.pts.flat())) {
-      this.pts = [];
-      this.hint();
-      this.showPreview();
+    this.build("freeform", this.pts.flat(), freeform(this.pts));
+    this.pts = [];
+    this.hint();
+    this.showPreview();
+  }
+
+  private startDrag() {
+    this.dragging = true;
+    if (this.tool !== "road" || !this.editable || this.pts.length) return;
+    // A drag on empty ground starts a road at the press point.
+    const start = this.target(this.downGround!).p;
+    this.clickRoad(start);
+    this.dragStarted = true;
+    this.hint();
+  }
+
+  /** The end of a drag: `commit` places the point under the finger. */
+  private endDrag(commit: boolean) {
+    const was = this.dragging;
+    this.dragging = false;
+    if (!was || this.tool !== "road" || !this.editable) return;
+    if (!commit) {
+      if (this.dragStarted) this.cancel();
+      return;
     }
+    if (this.shape === "freeform") {
+      if (this.cursor && dist(this.cursor, this.pts[this.pts.length - 1]) > 1) {
+        this.pts.push(this.snapPoint(this.cursor).p);
+      }
+      if (this.dragStarted) this.finishFreeform();
+    } else if (this.cursor) {
+      this.clickRoad(this.target(this.cursor).p);
+      // A dragged straight street is one road; clicks go on from its end.
+      if (this.dragStarted && this.shape === "straight") this.pts = [];
+    }
+    this.dragStarted = false;
+    this.hint();
+    this.showPreview();
   }
 
   private nearestNode(p: Point, radius: number): number {
@@ -374,26 +567,36 @@ export class Editor {
   }
 
   private click(x: number, y: number) {
-    const p = this.view.groundPoint(x, y);
+    this.moveCursor(x, y);
+    const p = this.cursor;
     if (!p) return;
     switch (this.tool) {
       case "road": {
         if (!this.editable) {
           const street = this.view.pickStreet(x, y);
-          if (street) this.send({ type: "street", a: street[0], b: street[1], kind: this.kind });
+          if (street) {
+            this.edit({ type: "street", a: street[0], b: street[1], kind: this.kind });
+            this.flash("Rebuilding that street…", false);
+          }
           return;
         }
-        this.clickRoad(this.target(p));
+        this.clickRoad(this.target(p).p);
         break;
       }
       case "bulldoze": {
         const street = this.view.pickStreet(x, y);
-        if (street) this.send({ type: "street", a: street[0], b: street[1], kind: 4 });
+        if (street) {
+          this.edit({ type: "street", a: street[0], b: street[1], kind: 4 });
+          this.flash("Removing that street…", false);
+        } else this.flash("No street there to remove.", true);
         break;
       }
       case "line": {
         const n = this.nearestNode(p, STOP_PICK_M);
-        if (n < 0) return;
+        if (n < 0) {
+          this.flash("Stops go on street corners: click nearer to one.", true);
+          return;
+        }
         if (this.stops[this.stops.length - 1] === n) return;
         this.stops.push(n);
         break;
@@ -412,18 +615,25 @@ export class Editor {
       this.tangent = undefined;
       return;
     }
+    const why = this.problem(q);
+    if (why) {
+      this.flash(why, true);
+      return;
+    }
     const last = this.pts[n - 1];
     switch (this.shape) {
       case "straight":
         // Keep going from the end of each street.
-        if (dist(q, last) > 1 && this.build("straight", [...last, ...q])) this.pts = [q];
+        this.build("straight", [...last, ...q], [last, q]);
+        this.pts = [q];
         break;
       case "curve":
         if (n === 1) {
-          if (dist(q, last) > 1) this.pts.push(q);
-        } else if (dist(q, this.pts[0]) > 1 && this.build("curve", [...this.pts[0], ...this.pts[1], ...q])) {
+          this.pts.push(q);
+        } else {
+          const [a, c] = this.pts;
+          this.build("curve", [...a, ...c, ...q], bend(a, c, q));
           // The next curve leaves the way this one arrives.
-          const c = this.pts[1];
           const d = Math.max(dist(c, q), 1e-6);
           this.tangent = [(q[0] - c[0]) / d, (q[1] - c[1]) / d];
           this.pts = [q];
@@ -435,7 +645,9 @@ export class Editor {
         break;
       case "circle": {
         const c = this.pts[0];
-        if (this.build("circle", [c[0], c[1], dist(c, q)])) this.pts = [];
+        const r = dist(c, q);
+        this.build("circle", [c[0], c[1], r], circle(c, r));
+        this.pts = [];
         break;
       }
     }
@@ -444,9 +656,10 @@ export class Editor {
   /** Length (and radius or angle) of the road being drawn, beside the hint. */
   private showMeasure() {
     const m = $("measure");
-    m.textContent = "";
+    const waiting = this.pending.length ? `building ${this.pending.length}…` : "";
+    m.textContent = waiting;
     if (this.tool !== "road" || !this.editable || !this.pts.length || !this.cursor) return;
-    const q = this.target(this.cursor);
+    const q = this.target(this.cursor).p;
     const road = this.trace(q);
     const parts: string[] = [];
     if (this.shape === "circle") {
@@ -458,38 +671,67 @@ export class Editor {
       const deg = ((Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI + 360) % 360;
       if (this.shape === "straight") parts.push(`${Math.round(deg)}°`);
     }
+    if (waiting) parts.push(waiting);
     m.textContent = parts.join(" · ");
   }
 
   private finishLine() {
     if (this.stops.length < 2) return;
     const headway = Number(($("headway") as HTMLSelectElement).value);
-    if (this.send({ type: "addLine", vehicle: this.vehicle, stops: this.stops, headway })) {
-      this.stops = [];
-      this.hint();
-      this.showPreview();
-    }
+    this.edit({ type: "addLine", vehicle: this.vehicle, stops: this.stops, headway }, [], "No line added: it needs two different stops its vehicles can reach along the streets.");
+    this.stops = [];
+    this.flash("Adding the line…", false);
+    this.showPreview();
   }
 
   private showPreview() {
-    if (this.tool === "road" && this.pts.length) {
-      const q = this.cursor ? this.target(this.cursor) : undefined;
-      const dots = q ? [...this.pts, q] : this.pts;
-      this.view.setPreview(this.trace(q), dots, ROAD_COLOR[this.kind], ROAD_WIDTH[this.kind]);
-      this.showMeasure();
-    } else if (this.tool === "line" && this.stops.length) {
+    const px = this.view.metresPerPixel();
+    const layers: PreviewLayer[] = [];
+    // Roads on their way to the simulation.
+    for (const { road } of this.pending) {
+      if (road.length >= 2) layers.push({ line: road, width: ROAD_WIDTH[this.kind] ?? 8, color: PENDING_COLOR, opacity: 0.55 });
+    }
+    if (this.tool === "road" && this.editable) {
+      const snap = this.cursor ? this.target(this.cursor) : undefined;
+      const why = snap ? this.problem(snap.p) : undefined;
+      const color = why ? BAD_COLOR : ROAD_COLOR[this.kind];
+      if (snap?.guide) {
+        // The angle guide the cursor is on, drawn well past the cursor.
+        const [o, d] = snap.guide;
+        const far = Math.max(400, 3 * dist(o, snap.p));
+        layers.push({ line: [o, [o[0] + d[0] * far, o[1] + d[1] * far]], width: Math.max(1, 2 * px), color: GUIDE_COLOR, opacity: 0.5 });
+      }
+      if (this.pts.length) {
+        if (this.shape === "curve" && (this.pts.length === 2 || snap)) {
+          // The curve's frame: start, bend point, end.
+          const frame = snap ? [...this.pts, snap.p] : this.pts;
+          layers.push({ line: frame, width: Math.max(1, 1.5 * px), color: 0xffffff, opacity: 0.45 });
+        }
+        if (this.shape === "circle") layers.push({ line: snap ? [this.pts[0], snap.p] : [], width: Math.max(1, 1.5 * px), color: 0xffffff, opacity: 0.45 });
+        layers.push({ line: this.trace(snap?.p), width: ROAD_WIDTH[this.kind], color, opacity: 0.7 });
+        layers.push({ dots: this.pts, dot: 6 * px, color: 0xffffff, opacity: 0.95 });
+      }
+      if (snap) {
+        const ring = why ? BAD_COLOR : snap.how === "node" || snap.how === "street" ? JOIN_COLOR : snap.how === "guide" ? GUIDE_COLOR : FREE_COLOR;
+        layers.push({ rings: [snap.p], ring: 11 * px, color: ring, opacity: 0.95 });
+      }
+    } else if ((this.tool === "road" || this.tool === "bulldoze") && this.screen) {
+      // Rebuild or remove: light up the street under the cursor.
+      const street = this.view.pickStreet(this.screen[0], this.screen[1]);
+      if (street) {
+        const color = this.tool === "bulldoze" ? BAD_COLOR : ROAD_COLOR[this.kind];
+        layers.push({ line: [this.node(street[0]), this.node(street[1])], width: 16, color, opacity: 0.8 });
+      }
+    } else if (this.tool === "line") {
+      const color = lineColor(`x ${10 + this.vehicle}`, VEHICLE_NAMES[this.vehicle]);
       const pts = this.stops.map((n) => this.node(n));
       const hover = this.cursor ? this.nearestNode(this.cursor, STOP_PICK_M) : -1;
       const way = hover >= 0 && hover !== this.stops[this.stops.length - 1] ? [...this.stops, hover] : this.stops;
-      this.view.setPreview(this.wayOf(way), pts, lineColor(`x ${10 + this.vehicle}`, VEHICLE_NAMES[this.vehicle]), 5);
-    } else if (this.tool === "road" && this.cursor && this.editable) {
-      this.view.setPreview([], [this.snapPoint(this.cursor)], ROAD_COLOR[this.kind], 6);
-    } else if (this.tool === "line" && this.cursor) {
-      const hover = this.nearestNode(this.cursor, STOP_PICK_M);
-      this.view.setPreview([], hover >= 0 ? [this.node(hover)] : [], lineColor("x 0", VEHICLE_NAMES[this.vehicle]), 5);
-    } else {
-      this.view.setPreview([], [], 0, 0);
+      layers.push({ line: this.wayOf(way), width: 5, dots: pts, dot: 7 * px, color });
+      if (hover >= 0) layers.push({ rings: [this.node(hover)], ring: 11 * px, color: JOIN_COLOR, opacity: 0.95 });
     }
+    this.view.setPreviewLayers(layers);
+    this.showMeasure();
   }
 
   /**
@@ -533,9 +775,14 @@ export class Editor {
       const remove = document.createElement("button");
       remove.textContent = "✕";
       remove.title = `Remove ${line.name}`;
-      remove.onclick = () => this.send({ type: "removeLine", index: i });
+      remove.onclick = () => this.edit({ type: "removeLine", index: i });
       li.append(swatch, label, remove);
       list.appendChild(li);
     });
   }
+}
+
+/** How far a pointer may move and still be a click, pixels. */
+function slop(e: PointerEvent): number {
+  return e.pointerType === "touch" ? 12 : 5;
 }
