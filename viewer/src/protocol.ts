@@ -31,6 +31,8 @@ export type ToWorker =
   | { type: "inspectLot"; x: number; y: number }
   /** Makes the lot under (x, y) a park (`on`), or gives a park back to developers. */
   | { type: "park"; x: number; y: number; on: boolean }
+  /** A dragged park stroke, [x0, y0, x1, y1, ...]: each point laid out (or cleared) in order, answered once. */
+  | { type: "parkStroke"; points: number[]; on: boolean }
   /**
    * Puts the city's `kind` (2 school, 3 library, 4 clinic) on the lot
    * under (x, y); if that lot already holds one, gives it back to
