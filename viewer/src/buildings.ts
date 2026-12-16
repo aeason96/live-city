@@ -10,7 +10,8 @@
 // to wall along the street. Detached houses stand back behind a yard.
 // Draws the records it is given; no rules here.
 import * as THREE from "three";
-import { MeshBuilder, hash01, pick } from "./mesh";
+import { MeshBuilder, hash01, pick, type V3 } from "./mesh";
+import { glowAtNight, type WindowMode } from "./night";
 import {
   AWNING, BAY, CHIMNEY, CIVIC_WALL, COPPER, DOOR, DRIVE, ENTRANCE, FACADES, FLAT_ROOFS, FLAT_WALL, Frame, GARAGE_DOOR, GLAZING, HEDGE,
   HOUSE_ROOF, HOUSE_WALL, LAWN, OFFICE_WALL, PAVING, PLINTH, SHED_ROOF, SHED_WALL, SHOP_STOREY_M, SHOP_WALL, STOREY_M,
@@ -167,7 +168,13 @@ export function buildBuildings(
     const at = (u: number, v: number) => ground(x0 + ux * u + vx * v, y0 + uy * u + vy * v);
     const base = at(width / 2, 0);
     const foot = Math.min(at(0, 0), at(width, 0), at(0, depth), at(width, depth));
-    for (const b of Object.values(parts)) b.lift = base;
+    // Who uses it, for which windows are lit after dark.
+    const used = uses.reduce((a, b) => a + b, 0) || 1;
+    const win: V3 = [uses[HOUSING] / used, uses[RETAIL] / used, hash01(x0, y0, 11)];
+    for (const b of Object.values(parts)) {
+      b.lift = base;
+      b.win = win;
+    }
     if (base - foot > 0.3) f.walls(parts.plain, 0, 0, width, depth, foot - base - 0.5, 0, PLINTH);
     const wealth = records[r + WEALTH];
     const lane = records[r + LANE] === 1;
@@ -178,6 +185,7 @@ export function buildBuildings(
     const b = parts[facade];
     if (b.vertexCount === 0) continue;
     const mesh = new THREE.Mesh(b.geometry(), material(facade));
+    mesh.userData.facade = facade;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     group.add(mesh);
@@ -423,6 +431,7 @@ export class Site {
     const building = buildBuildings(record, toScene, ground);
     for (const m of building.children as THREE.Mesh[]) {
       const mat = (m.material as THREE.Material).clone();
+      nightLights(mat, m.userData.facade);
       mat.clippingPlanes = [this.plane];
       mat.clipShadows = true;
       m.material = mat;
@@ -518,25 +527,49 @@ const materials = new Map<Facade, THREE.Material>();
 function material(facade: Facade): THREE.Material {
   let m = materials.get(facade);
   if (!m) {
-    const map = facade === "plain" ? null : facadeTexture(facade);
+    const map = facade === "plain" ? null : facadeTexture(facade, false);
     m = new THREE.MeshLambertMaterial({ vertexColors: true, map });
+    nightLights(m, facade);
     materials.set(facade, m);
   }
   return m;
 }
 
+const masks = new Map<Facade, THREE.Texture>();
+
+/**
+ * Lights a facade's material after dark: its windows by who is in, and
+ * anything built to glow (lanterns, signs, lit doors).
+ */
+function nightLights(m: THREE.Material, facade: Facade) {
+  if (facade === "plain") return glowAtNight(m);
+  let mask = masks.get(facade);
+  if (!mask) masks.set(facade, (mask = facadeTexture(facade, true)));
+  const mode: WindowMode = facade === "shop" ? "shop" : facade === "office" || facade === "glass" ? "office" : "mixed";
+  glowAtNight(m, { mask, mode });
+}
+
 /**
  * A 128 px tile: one window bay by one storey, drawn on a canvas. White
- * where the wall is, so the building's colour shows through.
+ * where the wall is, so the building's colour shows through. With `mask`,
+ * white only where the glass is and black elsewhere: the panes that light
+ * up at night.
  */
-function facadeTexture(facade: Facade): THREE.Texture {
+function facadeTexture(facade: Facade, mask: boolean): THREE.Texture {
   const S = 128;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = S;
-  const g = canvas.getContext("2d")!;
+  const g = canvas.getContext("2d", { willReadFrequently: mask })!;
   g.fillStyle = "#ffffff";
   g.fillRect(0, 0, S, S);
+  // Glass is drawn in a colour nothing else uses, to find it again for the mask.
+  const MARK = "#ff00ff";
   const glass = (x: number, y: number, w: number, h: number) => {
+    if (mask) {
+      g.fillStyle = MARK;
+      g.fillRect(x, y, w, h);
+      return;
+    }
     const grad = g.createLinearGradient(0, y, 0, y + h);
     grad.addColorStop(0, "#38485a");
     grad.addColorStop(1, "#5d7286");
@@ -639,9 +672,18 @@ function facadeTexture(facade: Facade): THREE.Texture {
       g.fillRect(0, 122, S, 6);
       break;
   }
+  if (mask) {
+    const img = g.getImageData(0, 0, S, S);
+    const px = img.data;
+    for (let i = 0; i < px.length; i += 4) {
+      const on = px[i] === 255 && px[i + 1] === 0 && px[i + 2] === 255 ? 255 : 0;
+      px[i] = px[i + 1] = px[i + 2] = on;
+    }
+    g.putImageData(img, 0, 0);
+  }
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.colorSpace = mask ? THREE.NoColorSpace : THREE.SRGBColorSpace;
   tex.anisotropy = 8;
   return tex;
 }

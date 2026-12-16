@@ -157,6 +157,23 @@ what was laid out (land by landform and seed, streets, stations, lines,
 lights, policies): agents write one to make a test map and run it
 headless with `live-city layout`.
 
+## Day and night (viewer)
+
+The viewer lights the town for the clock (`viewer/src/daylight.ts`, tested
+by `viewer/test/daylight.mjs`). The sun follows its real path for a
+temperate town (45° N, a late-April day, solar noon at 12:30): it rises in
+the east about 05:40 and sets in the west about 19:20, its light reddening
+and shadows lengthening as it goes down; the sky runs through sunset and
+twilight to a night sky with stars and a moon, whose light is dim and
+blue. After dark the city lights up: windows by who is in (homes in the
+early morning and evening, shops while open, offices in the working day,
+one window at a time so the share lit matches), street lamps by street
+kind with pools of light on the ground, headlights and tail lights with
+beams on the road, lit transit windows, shop signs, izakaya lanterns and
+doors. All of it is drawn by the materials' own shaders from a few shared
+values, so night adds no lights and almost no draw calls, and a paused
+clock still draws nothing. Rendering only: no simulation rule reads it.
+
 ## Workflow
 
 Unit + oracle tests, scenario tests with realistic expected outcomes,

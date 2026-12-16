@@ -28,7 +28,17 @@ import {
   prism,
   type Lot,
 } from "./kit";
-import { pick } from "./mesh";
+import { pick, type MeshBuilder } from "./mesh";
+
+/**
+ * Builds what `draw` adds to `b` so that it glows in its own `color` after
+ * dark, `strength` times as bright: lit signs, paper lanterns, doors.
+ */
+function lit(b: MeshBuilder, color: THREE.Color, strength: number, draw: () => void) {
+  b.glow = [color.r * strength, color.g * strength, color.b * strength];
+  draw();
+  b.glow = null;
+}
 
 const CRAFTSMAN_WALL = hex([0x7d8b6a, 0x6b5848, 0xc49a4a, 0x5f7286, 0x9a6b4f, 0x8a8f78]);
 const TRIM = new THREE.Color(0xf1ece0);
@@ -455,7 +465,8 @@ export function falseFront(L: Lot) {
     f.slab(parts.plain, um - w * 0.24, -0.3, um + w * 0.24, 0.5, top + rise + 1.8, top + rise + 2.1, TRIM);
   }
   // Sign band above the shop window.
-  f.box(parts.plain, 0.6, -0.15, w - 0.6, 0, SHOP_STOREY_M - 0.1, SHOP_STOREY_M + 0.9, pick(SIGN, k(3)));
+  const band = pick(SIGN, k(3));
+  lit(parts.plain, band, 1.2, () => f.box(parts.plain, 0.6, -0.15, w - 0.6, 0, SHOP_STOREY_M - 0.1, SHOP_STOREY_M + 0.9, band));
 }
 
 /** Glass pavilion: glass walls under a thin roof that floats out past them. */
@@ -615,9 +626,11 @@ export function izakaya(L: Lot) {
   // A lit sliding door and a window beside it, in the front wall.
   const dw = Math.min(2.4, w * 0.4);
   const du = k(2) < 0.5 ? 0.6 : w - 0.6 - dw;
-  f.face(parts.plain, [[du, -0.04, 0.1], [du + dw, -0.04, 0.1], [du + dw, -0.04, 2.3], [du, -0.04, 2.3]], SHOJI, [0, -1, 0]);
+  lit(parts.plain, SHOJI, 0.9, () => {
+    f.face(parts.plain, [[du, -0.04, 0.1], [du + dw, -0.04, 0.1], [du + dw, -0.04, 2.3], [du, -0.04, 2.3]], SHOJI, [0, -1, 0]);
   const [wu0, wu1] = du < w / 2 ? [du + dw + 0.6, w - 0.6] : [0.6, du - 0.6];
-  if (wu1 - wu0 > 0.8) f.face(parts.plain, [[wu0, -0.04, 1], [wu1, -0.04, 1], [wu1, -0.04, 2.2], [wu0, -0.04, 2.2]], SHOJI, [0, -1, 0]);
+    if (wu1 - wu0 > 0.8) f.face(parts.plain, [[wu0, -0.04, 1], [wu1, -0.04, 1], [wu1, -0.04, 2.2], [wu0, -0.04, 2.2]], SHOJI, [0, -1, 0]);
+  });
   // The noren: a short split curtain across the top of the doorway.
   const noren = pick(NOREN, k(3));
   const strips = Math.max(2, Math.round(dw / 0.6));
@@ -631,7 +644,7 @@ export function izakaya(L: Lot) {
   // Red paper lanterns hung from the eave, either side of the door.
   const lantern = pick(LANTERN, k(4));
   for (const u of [Math.max(0.3, du - 0.35), Math.min(w - 0.3, du + dw + 0.35)]) {
-    prism(parts.plain, f, u, -0.45, 0.22, 2.0, 2.65, lantern, 8, true);
+    lit(parts.plain, lantern, 2, () => prism(parts.plain, f, u, -0.45, 0.22, 2.0, 2.65, lantern, 8, true));
     f.box(parts.plain, u - 0.02, -0.47, u + 0.02, -0.43, 2.65, ground - 0.15, EAVE);
   }
   // Floors above, with a vertical sign board standing out from the wall.
@@ -639,7 +652,7 @@ export function izakaya(L: Lot) {
   if (floors > 1) f.walls(parts.flat, 0, 0, w, d, ground, top, pick(IZAKAYA_UPPER, k(5)), BAY.flat, STOREY_M);
   const sign = pick(SIGN, k(6));
   const su = k(7) < 0.5 ? 0.25 : w - 0.4;
-  f.box(parts.plain, su, -0.75, su + 0.15, -0.05, ground + 0.3, Math.max(ground + 2.2, top - 0.4), sign);
+  lit(parts.plain, sign, 1.4, () => f.box(parts.plain, su, -0.75, su + 0.15, -0.05, ground + 0.3, Math.max(ground + 2.2, top - 0.4), sign));
   f.top(parts.plain, 0, 0, w, d, top, flatRoof(t));
   f.walls(parts.plain, 0, 0, w, d, top, top + 0.5, pick(IZAKAYA_UPPER, k(5)));
   // An air-conditioning unit or two on the roof.
