@@ -984,7 +984,7 @@ impl Sim {
         let park_rent =
             lc_land::develop::PARK_RENT * self.city.walk_parks().get(node).copied().unwrap_or(0.0);
         format!(
-            "{{\"lot\":{p},\"park_rent\":{park_rent:.1},\"verdict\":\"{}\",\"area_m2\":{:.1},\"rent\":{},\"scarcity\":{},\"required_margin\":{:.4},\"site_cost_share\":{:.4},\"pioneer\":{},\"rent_rise_needed\":{:.4},\"proposal\":{},\"standing\":{}}}",
+            "{{\"lot\":{p},\"verdict\":\"{}\",\"park_rent\":{park_rent:.1},\"area_m2\":{:.1},\"rent\":{},\"scarcity\":{},\"required_margin\":{:.4},\"site_cost_share\":{:.4},\"pioneer\":{},\"rent_rise_needed\":{:.4},\"proposal\":{},\"standing\":{}}}",
             a.verdict.name(),
             a.area_m2,
             per_use(&a.rent),
