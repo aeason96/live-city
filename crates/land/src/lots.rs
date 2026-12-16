@@ -14,6 +14,14 @@
 //! overlapping. A final check drops any lot that would still overlap a
 //! street or another lot (odd angles, dead ends), so the result is always
 //! clean.
+//!
+//! A curve (a chain of short streets bending gently either way, or
+//! running straight on) is laid out along its whole length. Frontage still
+//! bare after that, beside sharp corners or where a full-size lot did not
+//! fit, gets the biggest smaller lot that does. Last, lots in a block
+//! deeper than two lots reach further back, up to
+//! [`LotParams::max_depth_m`], round a yard in the middle, so no big
+//! block is left as a field no lot owns.
 
 use lc_network::NodeId;
 
@@ -74,6 +82,11 @@ pub struct LotParams {
     pub depth_m: f32,
     /// Shallowest lot worth keeping.
     pub min_depth_m: f32,
+    /// Deepest a lot may reach into a big block.
+    pub max_depth_m: f32,
+    /// Yard kept open in the middle of a block whose lots reach deeper
+    /// than `depth_m`, back to back.
+    pub courtyard_m: f32,
 }
 
 impl Default for LotParams {
@@ -83,6 +96,8 @@ impl Default for LotParams {
             min_frontage_m: 6.0,
             depth_m: 28.0,
             min_depth_m: 8.0,
+            max_depth_m: 48.0,
+            courtyard_m: 30.0,
         }
     }
 }
@@ -232,11 +247,12 @@ pub fn frontage_lots(
     let grid = Grid::new(positions, streets);
     let mut placed = Placed::default();
 
-    // The inside of a curve: `h` arrives at a node where only one other
-    // street goes on, turning gently towards the block. A curve is a chain
-    // of short streets, too short one by one to hold a lot once the
-    // corners are trimmed, so lots run along the whole chain instead.
-    let bends_inward = |h: usize| -> bool {
+    // A curve: `h` arrives at a node where only one other street goes on,
+    // turning gently either way (or running straight on). A curve is a
+    // chain of short streets, too short one by one to hold a lot once the
+    // corners are trimmed, so lots run along the whole chain instead, on
+    // the inside of the bend and on the outside alike.
+    let goes_on = |h: usize| -> bool {
         let v = to(h) as usize;
         let hn = next(h);
         if around[v].len() != 2 || hn == h ^ 1 {
@@ -248,7 +264,7 @@ pub fn frontage_lots(
             && (a.setback_m - b.setback_m).abs() < 0.01
             && a.lot_frontage_m == b.lot_frontage_m;
         let deg = interior_angle(mul(dir(h), -1.0), dir(hn)).to_degrees();
-        alike && (MIN_BEND_DEG..179.0).contains(&deg)
+        alike && (MIN_BEND_DEG..=360.0 - MIN_BEND_DEG).contains(&deg)
     };
 
     // Usable frontage of one side: where lots may start and end along its
@@ -316,10 +332,12 @@ pub fn frontage_lots(
     // fronts run. Point j starts side `chain[j]`; the last point ends the
     // last side (back at the first point for a closed ring).
     let curve_line = |chain: &[usize], closed: bool| -> Option<Vec<P>> {
+        // Where the offset lines of two sides in a row meet; where they
+        // run straight on, the second's start.
         let corner = |a: usize, b: usize| -> Option<P> {
             let (p, u) = offset_line(a);
             let (q, v) = offset_line(b);
-            meet(p, u, q, v)
+            Some(meet(p, u, q, v).unwrap_or(q))
         };
         let mut pts = Vec::with_capacity(chain.len() + 1);
         if closed {
@@ -349,16 +367,16 @@ pub fn frontage_lots(
         if !usable(i) || !streets[i].frontage {
             continue;
         }
-        if hp != usize::MAX && bends_inward(hp) {
+        if hp != usize::MAX && goes_on(hp) {
             // Laid out with the curve it belongs to.
             on_curve[h] = true;
             continue;
         }
-        if bends_inward(h) {
+        if goes_on(h) {
             // The start of a curve: follow it to its end.
             let mut chain = vec![h];
             let mut k = next(h);
-            while bends_inward(*chain.last().unwrap()) && k != h {
+            while goes_on(*chain.last().unwrap()) && k != h {
                 chain.push(k);
                 k = next(k);
             }
@@ -475,8 +493,133 @@ pub fn frontage_lots(
             &params,
         );
     }
+    // Whatever frontage is still bare (beside a sharp corner, on short
+    // pieces of a curve, where a full-size lot would have reached into a
+    // street or a neighbour) gets the biggest lot that fits there.
+    for h in 0..he_count {
+        let i = h / 2;
+        if !usable(i) || !streets[i].frontage {
+            continue;
+        }
+        let (o, d) = offset_line(h);
+        let n = left(d);
+        let length = len(sub(pos(to(h)), pos(from(h))));
+        let (frontage, min_frontage) = widths(i);
+        let mut t = 0.0f32;
+        while t + min_frontage <= length {
+            // Already a lot just behind the sidewalk here: move on.
+            let probe = add(add(o, mul(d, t + 0.5)), mul(n, 0.5));
+            let dot_rect = [
+                add(probe, [-0.2, -0.2]),
+                add(probe, [0.2, -0.2]),
+                add(probe, [0.2, 0.2]),
+                add(probe, [-0.2, 0.2]),
+            ];
+            if !placed.clear(&dot_rect) {
+                t += 1.0;
+                continue;
+            }
+            let fitted = fit_lot(
+                t,
+                (frontage, min_frontage),
+                length,
+                (o, d),
+                [from(h), to(h)],
+                i,
+                &mut placed,
+                &grid,
+                &params,
+            );
+            t += fitted.unwrap_or(1.0);
+        }
+    }
+    // Lots in a big block reach deeper, so its middle is not left over
+    // as a field nobody owns: back to back they still leave a yard. Lots
+    // with open country behind them keep their depth.
+    for k in 0..placed.lots.len() {
+        let lot = placed.lots[k];
+        let own = placed.own[k];
+        let [p, q] = lot.front;
+        let d = unit(sub(q, p));
+        let mid = mul(add(p, q), 0.5);
+        let far = OPEN_COUNTRY_M;
+        let reach = grid.ray(mid, left(d), own, far);
+        if reach >= far {
+            // Open country behind: not a block.
+            continue;
+        }
+        let mut depth = params
+            .max_depth_m
+            .min(0.5 * (reach - params.courtyard_m))
+            .floor();
+        while depth > lot.depth_m {
+            let deeper = Lot {
+                depth_m: depth,
+                ..lot
+            };
+            if placed.replace(k, deeper, &grid) {
+                break;
+            }
+            depth -= FIT_STEP_M;
+        }
+    }
     placed.lots
 }
+
+/// The biggest lot whose front starts `t` along the offset line `(o, d)`
+/// of street `own` (running `length` from node `ends[0]` to `ends[1]`)
+/// that fits: as wide as `widths.0` and as deep as the block allows,
+/// narrower and shallower down to the least worth keeping. Adds it and
+/// returns its width.
+#[allow(clippy::too_many_arguments)]
+fn fit_lot(
+    t: f32,
+    (frontage, min_frontage): (f32, f32),
+    length: f32,
+    (o, d): (P, P),
+    ends: [NodeId; 2],
+    own: usize,
+    placed: &mut Placed,
+    grid: &Grid,
+    params: &LotParams,
+) -> Option<f32> {
+    let s = &grid.streets[own];
+    let room = (length - t).min(frontage);
+    let mut w = room;
+    while w >= min_frontage - 1e-3 {
+        let p = add(o, mul(d, t));
+        let q = add(o, mul(d, t + w));
+        let mid = mul(add(p, q), 0.5);
+        let reach = grid.ray(mid, left(d), own, 2.0 * params.depth_m + 30.0);
+        let mut depth = params.depth_m.min(reach * 0.5);
+        while depth >= params.min_depth_m {
+            let lot = Lot {
+                node: if t + 0.5 * w < 0.5 * length {
+                    ends[0]
+                } else {
+                    ends[1]
+                },
+                street: [s.a, s.b],
+                front: [p, q],
+                depth_m: depth,
+            };
+            if placed.try_add(lot, own, grid) {
+                return Some(w);
+            }
+            depth -= FIT_STEP_M;
+        }
+        w -= FIT_STEP_M;
+    }
+    None
+}
+
+/// How far behind a lot the next street may be for the lot to stand in a
+/// block rather than with open country behind it, metres.
+const OPEN_COUNTRY_M: f32 = 400.0;
+
+/// How much narrower or shallower each try to fit a lot into a gap is,
+/// metres.
+const FIT_STEP_M: f32 = 2.0;
 
 /// How far behind the turning head a fan lot at a dead end may sit, more
 /// than the street's own setback, metres: room for a front garden.
@@ -604,6 +747,15 @@ fn lay_along<F: Fn(usize) -> NodeId, G: Fn(usize) -> NodeId, H: Fn(NodeId) -> P>
             continue;
         }
         let d = unit(chord);
+        // On the outside of a bend the chord cuts towards the street:
+        // move the front back until the curve no longer bulges past it.
+        let bulge = line
+            .iter()
+            .zip(&at)
+            .filter(|&(_, &a)| a > t && a < t + w)
+            .map(|(&v, _)| dot(sub(v, p), left(d)))
+            .fold(0.0f32, f32::max);
+        let (p, q) = (add(p, mul(left(d), bulge)), add(q, mul(left(d), bulge)));
         let mid = mul(add(p, q), 0.5);
         let reach = grid.ray(mid, left(d), i, 2.0 * params.depth_m + 30.0);
         let depth = params.depth_m.min(reach * 0.5);
@@ -629,25 +781,50 @@ fn lay_along<F: Fn(usize) -> NodeId, G: Fn(usize) -> NodeId, H: Fn(NodeId) -> P>
 }
 
 /// Least angle on the block's side at a node where a street bends towards
-/// its block for the bend to count as part of one curve, degrees: about
-/// what a curve drawn with the road tools turns at a node, with room.
+/// its block (or most, 360° less this, where it bends away) for the bend
+/// to count as part of one curve, degrees: about what a curve drawn with
+/// the road tools turns at a node, with room.
 const MIN_BEND_DEG: f32 = 150.0;
 
 /// Lots laid out so far, with a coarse index to find overlaps quickly.
 #[derive(Default)]
 struct Placed {
     lots: Vec<Lot>,
+    /// The street each lot faces, by index.
+    own: Vec<usize>,
     cells: std::collections::BTreeMap<(i32, i32), Vec<usize>>,
 }
 
 impl Placed {
     fn clear(&self, rect: &[P; 4]) -> bool {
+        self.clear_but(rect, usize::MAX)
+    }
+
+    /// Whether `rect` overlaps no lot but lot `skip`.
+    fn clear_but(&self, rect: &[P; 4], skip: usize) -> bool {
         !cells_of(rect).iter().any(|c| {
             self.cells.get(c).is_some_and(|ids| {
                 ids.iter()
-                    .any(|&j| rects_overlap(rect, &self.lots[j].corners()))
+                    .any(|&j| j != skip && rects_overlap(rect, &self.lots[j].corners()))
             })
         })
+    }
+
+    /// Puts `lot` in place of lot `k` (facing the same street) if it
+    /// reaches into no street and no other lot.
+    fn replace(&mut self, k: usize, lot: Lot, grid: &Grid) -> bool {
+        let rect = lot.corners();
+        if grid.hits_street(&rect, self.own[k]) || !self.clear_but(&rect, k) {
+            return false;
+        }
+        for c in cells_of(&rect) {
+            let ids = self.cells.entry(c).or_default();
+            if !ids.contains(&k) {
+                ids.push(k);
+            }
+        }
+        self.lots[k] = lot;
+        true
     }
 
     /// Adds `lot` (facing street `own`) unless it reaches into a street or
@@ -661,6 +838,7 @@ impl Placed {
             self.cells.entry(c).or_default().push(self.lots.len());
         }
         self.lots.push(lot);
+        self.own.push(own);
         true
     }
 }
@@ -814,6 +992,45 @@ pub fn clear_of(fresh: Vec<Lot>, kept: &[Lot]) -> Vec<Lot> {
             })
         })
         .collect()
+}
+
+/// Share of the land just behind the sidewalks that lies on some lot:
+/// points every metre along each side of every street with frontage, 2,
+/// 8 and 14 m behind its setback, that are clear of every street.
+pub fn frontage_cover(positions: &[P], streets: &[StreetSide], lots: &[Lot]) -> f32 {
+    let grid = Grid::new(positions, streets);
+    let mut placed = Placed::default();
+    for (k, l) in lots.iter().enumerate() {
+        for c in cells_of(&l.corners()) {
+            placed.cells.entry(c).or_default().push(k);
+        }
+    }
+    placed.lots = lots.to_vec();
+    let (mut land, mut covered) = (0usize, 0usize);
+    for s in streets.iter().filter(|s| s.frontage) {
+        let (a, b) = (positions[s.a as usize], positions[s.b as usize]);
+        let d = unit(sub(b, a));
+        for side in [1.0f32, -1.0] {
+            let n = mul(left(d), side);
+            for k in 0..len(sub(b, a)) as usize {
+                for back in [2.0, 8.0, 14.0] {
+                    let p = add(add(a, mul(d, k as f32 + 0.5)), mul(n, s.setback_m + back));
+                    let dot = [
+                        add(p, [-0.1, -0.1]),
+                        add(p, [0.1, -0.1]),
+                        add(p, [0.1, 0.1]),
+                        add(p, [-0.1, 0.1]),
+                    ];
+                    if grid.hits_street(&dot, usize::MAX) {
+                        continue;
+                    }
+                    land += 1;
+                    covered += !placed.clear(&dot) as usize;
+                }
+            }
+        }
+    }
+    covered as f32 / land.max(1) as f32
 }
 
 const CELL_M: f32 = 50.0;
@@ -1269,6 +1486,81 @@ mod tests {
             lot_frontage_m: None,
         }];
         assert!(frontage_lots(&pos, &streets, LotParams::default()).is_empty());
+    }
+
+    #[test]
+    fn rings_and_spokes_are_lined_all_round() {
+        // A town like Harbour Point: rings drawn as curves, crossed by
+        // spokes from a square in the middle.
+        let mut map = StreetMap::default();
+        for r in [90.0f32, 170.0, 260.0] {
+            let n = (r / 8.0) as usize;
+            let ring: Vec<P> = (0..n)
+                .map(|k| {
+                    let a = k as f32 / n as f32 * std::f32::consts::TAU;
+                    [r * a.cos(), r * a.sin()]
+                })
+                .collect();
+            let kind = if r > 200.0 {
+                StreetKind::Avenue
+            } else {
+                StreetKind::Local
+            };
+            map.draw_path(&ring, true, kind);
+        }
+        for k in 0..10 {
+            let a = (k as f32 + 0.3) / 10.0 * std::f32::consts::TAU;
+            let (c, s) = (a.cos(), a.sin());
+            map.draw(
+                [30.0 * c, 30.0 * s],
+                [330.0 * c, 330.0 * s],
+                StreetKind::Local,
+            );
+        }
+        let streets: Vec<StreetSide> = map
+            .streets
+            .iter()
+            .map(|s| StreetSide {
+                a: s.a,
+                b: s.b,
+                setback_m: s.kind.setback_m(),
+                frontage: true,
+                lot_frontage_m: s.kind.lot_frontage_m(),
+            })
+            .collect();
+        let lots = frontage_lots(&map.nodes, &streets, LotParams::default());
+        check_clean(&map.nodes, &streets, &lots);
+        // Before, the outside of every ring and the sharp corners where
+        // spokes cross were left bare: 70% had lots, now 85%.
+        let cover = frontage_cover(&map.nodes, &streets, &lots);
+        assert!(
+            cover > 0.8,
+            "{:.0}% of the frontage has lots",
+            100.0 * cover
+        );
+    }
+
+    #[test]
+    fn big_blocks_get_deeper_lots_round_a_yard() {
+        // 200 m blocks: lots reach as deep as they may and still leave a
+        // yard in the middle; small blocks keep their 28 m lots.
+        for (spacing, want) in [(100.0f32, 28.0f32), (200.0, 48.0)] {
+            let (pos, streets) = grid(3, 3, spacing, 6.5);
+            let lots = frontage_lots(&pos, &streets, LotParams::default());
+            check_clean(&pos, &streets, &lots);
+            let c = spacing;
+            let mid_side = lots
+                .iter()
+                .filter(|l| {
+                    let m = mul(add(l.front[0], l.front[1]), 0.5);
+                    (m[0] - 1.5 * c).abs() < 10.0 && m[1] > c && m[1] < 2.0 * c
+                })
+                .collect::<Vec<_>>();
+            assert!(!mid_side.is_empty());
+            for l in mid_side {
+                assert!((l.depth_m - want).abs() < 1.0, "{spacing}: {l:?}");
+            }
+        }
     }
 
     #[test]

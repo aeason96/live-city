@@ -12,7 +12,7 @@ pub mod parcels;
 
 pub use accessibility::{accessibility, reach, AccessGraph, AccessParams, NO_PLACE};
 pub use develop::{develop, BuildRules, Location, Market, RoundReport};
-pub use lots::{frontage_lots, Lot, LotParams, StreetSide};
+pub use lots::{frontage_cover, frontage_lots, Lot, LotParams, StreetSide};
 pub use parcels::{
     Building, BuildingId, Land, Parcel, ParcelId, ParkCell, Public, Use, LARGE_HOME_M2,
     PARK_CELL_M, PUBLICS, USES,
