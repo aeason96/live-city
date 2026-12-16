@@ -1,27 +1,53 @@
 //! A ready-made town laid out to fit the land: the "Demo town" of the
 //! viewer, on generated terrain.
 //!
-//! The town is a street grid turned to a seeded angle around the flattest,
-//! driest spot near the middle of the map. A street is laid only where the
-//! land allows: not on steep slopes, not through water. Avenues (every
-//! fourth line) may cross short stretches of water on bridges; local
-//! streets stop at the shore. The town's edge wanders, streets cut off from
-//! the main town are left out, and trams and a bus run along the avenues.
-//! Everything follows from the seed, so the same seed and land always give
-//! the same town.
+//! The plan borrows the way real towns grew rather than copying any one
+//! of them. Around the flattest, driest spot near the middle of the map:
+//!
+//! - an **old town**: a market square ringed by a car-free street, crooked
+//!   lanes running out from it, a lane circling halfway out, and narrow
+//!   alleys (yokocho, medieval lanes) cutting the blocks between;
+//! - a **ring boulevard** where the old walls stood, an avenue all round
+//!   the old town;
+//! - **radial boulevards** running from the old town's gates out to the
+//!   edge of town, crossing an **outer ring** avenue at **roundabouts**;
+//! - between the boulevards, **districts** each laid out as its own grid at
+//!   its own angle and block size: aligned with a boulevard, running out
+//!   from the centre, or (on a hillside) along the contours so its streets
+//!   stay gentle; one district near the centre has an alley down the middle
+//!   of every block;
+//! - a car-free **promenade** along any river, lake or sea front in town.
+//!
+//! A street is laid only where the land allows: not on slopes steeper than
+//! [`MAX_STREET_GRADE`], not through water. Avenues bridge water up to
+//! [`MAX_BRIDGE_M`]; other streets stop at the shore. Streets cut off from
+//! the main town are left out. Trams run out along the boulevards and
+//! round the old town's ring, buses round the outer ring and across town,
+//! each from a station at its first stop. Junctions where an avenue meets
+//! another street get traffic signals, except at roundabouts. Everything
+//! follows from the seed, so the same seed and land always give the same
+//! town.
 
 use crate::{City, LineSpec, StreetKind, Terrain};
 use lc_network::rng::Rng;
 use lc_network::terrain::Landform;
 use lc_network::NodeId;
 use lc_transit::Vehicle;
+use std::f32::consts::{PI, TAU};
 
 /// Steepest street the town builds, rise over run.
 pub const MAX_STREET_GRADE: f32 = 0.12;
 /// Longest stretch of water an avenue bridges, metres.
 pub const MAX_BRIDGE_M: f32 = 300.0;
+/// Radius of a roundabout's ring road, metres.
+pub const ROUNDABOUT_M: f32 = 24.0;
 /// Export jobs the demo town starts with.
 const BASE_JOBS: u32 = 3_000;
+/// How far inside a district's edge its own streets stop, metres: close
+/// enough that their ends join the boulevard or ring alongside.
+const DISTRICT_MARGIN_M: f32 = 9.0;
+/// A promenade runs this far inland from the water's edge, metres.
+const PROMENADE_M: f32 = 24.0;
 
 type P = [f32; 2];
 
@@ -38,127 +64,870 @@ pub fn demo_town(seed: u64, form: Landform, size_m: f32, margin_m: f32) -> City 
     town_on(seed, terrain, size_m)
 }
 
-/// A demo town laid out on `terrain`, within `[0, size_m]²`.
-pub fn town_on(seed: u64, terrain: Terrain, size_m: f32) -> City {
-    let mut rng = Rng::new(seed ^ 0xD3E0_7041_5EED_C17E);
-    let centre = find_centre(&terrain, size_m, &mut rng);
-    let angle = rng.unit_f64() as f32 * std::f32::consts::FRAC_PI_2;
-    let (u, v) = ([angle.cos(), angle.sin()], [-angle.sin(), angle.cos()]);
-    let block = [
-        100.0 + 40.0 * rng.unit_f64() as f32,
-        100.0 + 40.0 * rng.unit_f64() as f32,
-    ];
-    // The town's edge: about 1.4 km out, wandering with direction.
-    let reach = 1_400.0;
-    let phases: Vec<f32> = (0..3)
-        .map(|_| rng.unit_f64() as f32 * std::f32::consts::TAU)
-        .collect();
-    let edge = |p: P| -> bool {
-        let (dx, dy) = (p[0] - centre[0], p[1] - centre[1]);
-        let phi = dy.atan2(dx);
-        let wobble = 0.16 * (2.0 * phi + phases[0]).sin()
-            + 0.1 * (3.0 * phi + phases[1]).sin()
-            + 0.06 * (5.0 * phi + phases[2]).sin();
-        dx.hypot(dy) <= reach * (0.8 + wobble)
-    };
-    let at = |a: f32, b: f32| -> P {
-        [
-            centre[0] + u[0] * a + v[0] * b,
-            centre[1] + u[1] * a + v[1] * b,
-        ]
-    };
-    let inside = |p: P| p.iter().all(|&c| (150.0..=size_m - 150.0).contains(&c));
+/// Where a demo town's parts go: its centre, the rings and the radial
+/// boulevards. Distances are from the centre; directions are radians
+/// anticlockwise from east.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub centre: P,
+    /// Radius of the old town's market square, metres.
+    pub square_m: f32,
+    /// Mean radius of the ring boulevard round the old town, metres.
+    pub old_town_m: f32,
+    /// How far the town reaches on average, metres.
+    pub reach_m: f32,
+    /// Directions of the radial boulevards, ascending.
+    pub spokes: Vec<f32>,
+    old_phase: [f32; 2],
+    edge_phase: [f32; 3],
+}
 
-    let mut city = City::blank(seed, BASE_JOBS);
-    city.set_terrain(Some(terrain));
-    let terrain = city.terrain.clone().expect("just set");
-    let mut map = city.street_map.take().expect("a blank city has a map");
-    let n = (reach * 1.3 / block[0].min(block[1])).ceil() as i32;
-    // Lines along u (k = 0) and along v (k = 1), each at offset i blocks.
-    for k in 0..2 {
-        let (along, across) = (block[k], block[1 - k]);
-        for i in -n..=n {
-            let kind = if i % 4 == 0 {
-                StreetKind::Avenue
-            } else {
-                StreetKind::Local
-            };
-            let point = |j: i32| {
-                let (a, b) = (j as f32 * along, i as f32 * across);
-                if k == 0 {
-                    at(a, b)
-                } else {
-                    at(b, a)
-                }
-            };
-            let ok: Vec<bool> = (-n..n)
-                .map(|j| {
-                    let (p, q) = (point(j), point(j + 1));
-                    inside(p) && inside(q) && edge(p) && edge(q) && fits(&terrain, p, q)
-                })
-                .collect();
-            let wet: Vec<bool> = (-n..n)
-                .map(|j| crosses_water(&terrain, point(j), point(j + 1)))
-                .collect();
-            // Avenues bridge short stretches of water between dry land.
-            let mut usable: Vec<bool> = ok.iter().zip(&wet).map(|(&o, &w)| o && !w).collect();
-            if kind == StreetKind::Avenue {
-                let mut j = 0;
-                while j < wet.len() {
-                    if !wet[j] {
-                        j += 1;
-                        continue;
-                    }
-                    let start = j;
-                    while j < wet.len() && wet[j] {
-                        j += 1;
-                    }
-                    let span = (j - start) as f32 * along;
-                    let landed = start > 0 && j < wet.len() && usable[start - 1] && usable[j];
-                    if landed && span <= MAX_BRIDGE_M && ok[start..j].iter().all(|&o| o) {
-                        usable[start..j].iter_mut().for_each(|x| *x = true);
-                    }
-                }
-            }
-            // Draw each run of usable segments as one street.
+impl Plan {
+    /// Lays out the plan of the town for `seed` on `terrain` within
+    /// `[0, size_m]²`.
+    pub fn new(seed: u64, terrain: &Terrain, size_m: f32) -> Plan {
+        let mut rng = Rng::new(seed ^ 0xD3E0_7041_5EED_C17E);
+        let centre = find_centre(terrain, size_m, &mut rng);
+        let mut u = || rng.unit_f64() as f32;
+        let square_m = 38.0 + 12.0 * u();
+        let old_town_m = 260.0 + 80.0 * u();
+        let old_phase = [u() * TAU, u() * TAU];
+        let edge_phase = [u() * TAU, u() * TAU, u() * TAU];
+        let n = 5 + (u() * 3.0) as usize;
+        let gap = TAU / n as f32;
+        let turn = u() * TAU;
+        let spokes = (0..n)
+            .map(|k| turn + k as f32 * gap + (u() - 0.5) * 0.4 * gap)
+            .collect();
+        Plan {
+            centre,
+            square_m,
+            old_town_m,
+            reach_m: 1_400.0,
+            spokes,
+            old_phase,
+            edge_phase,
+        }
+    }
+
+    /// The point `r` metres from the centre in direction `phi`.
+    pub fn at(&self, phi: f32, r: f32) -> P {
+        [
+            self.centre[0] + r * phi.cos(),
+            self.centre[1] + r * phi.sin(),
+        ]
+    }
+
+    /// Distance and direction of `p` from the centre.
+    pub fn polar(&self, p: P) -> (f32, f32) {
+        let (dx, dy) = (p[0] - self.centre[0], p[1] - self.centre[1]);
+        (dx.hypot(dy), dy.atan2(dx))
+    }
+
+    /// Radius of the old town's ring boulevard in direction `phi`: the
+    /// line of the old walls, not quite round.
+    pub fn old_ring_m(&self, phi: f32) -> f32 {
+        let [a, b] = self.old_phase;
+        self.old_town_m * (1.0 + 0.05 * (2.0 * phi + a).sin() + 0.03 * (3.0 * phi + b).sin())
+    }
+
+    /// How far the town reaches in direction `phi`: its edge wanders.
+    pub fn edge_m(&self, phi: f32) -> f32 {
+        let [a, b, c] = self.edge_phase;
+        self.reach_m
+            * (0.85
+                + 0.12 * (2.0 * phi + a).sin()
+                + 0.07 * (3.0 * phi + b).sin()
+                + 0.04 * (5.0 * phi + c).sin())
+    }
+
+    /// Radius of the outer ring avenue in direction `phi`: about 60% of
+    /// the way out, following the shape of the town.
+    pub fn outer_ring_m(&self, phi: f32) -> f32 {
+        (0.6 * self.edge_m(phi)).max(1.8 * self.old_town_m)
+    }
+}
+
+/// Wraps an angle difference into `[0, TAU)`.
+fn wrap(a: f32) -> f32 {
+    a.rem_euclid(TAU)
+}
+
+fn dist(p: P, q: P) -> f32 {
+    (q[0] - p[0]).hypot(q[1] - p[1])
+}
+
+/// A road to lay, as a polyline, before the land has had its say.
+struct Road {
+    points: Vec<P>,
+    closed: bool,
+    kind: StreetKind,
+}
+
+/// The roads of a town, as the land allows them.
+struct Layout<'a> {
+    terrain: &'a Terrain,
+    size_m: f32,
+    roads: Vec<Road>,
+}
+
+impl Layout<'_> {
+    fn inside(&self, p: P) -> bool {
+        p.iter()
+            .all(|&c| (150.0..=self.size_m - 150.0).contains(&c))
+    }
+
+    /// Adds the stretches of the polyline `points` (a ring if `closed`)
+    /// that the land allows: every piece between consecutive points must
+    /// be gentle enough and dry, except that an avenue bridges up to
+    /// [`MAX_BRIDGE_M`] of water between two dry stretches.
+    fn add(&mut self, points: &[P], closed: bool, kind: StreetKind) {
+        let mut pts = points.to_vec();
+        if closed {
+            pts.push(pts[0]);
+        }
+        if pts.len() < 2 {
+            return;
+        }
+        let pieces = pts.len() - 1;
+        let t = self.terrain;
+        let ok: Vec<bool> = (0..pieces)
+            .map(|j| {
+                let (p, q) = (pts[j], pts[j + 1]);
+                self.inside(p) && self.inside(q) && fits(t, p, q)
+            })
+            .collect();
+        let wet: Vec<bool> = (0..pieces)
+            .map(|j| crosses_water(t, pts[j], pts[j + 1]))
+            .collect();
+        let mut usable: Vec<bool> = ok.iter().zip(&wet).map(|(&o, &w)| o && !w).collect();
+        if kind == StreetKind::Avenue {
             let mut j = 0;
-            while j < usable.len() {
-                if !usable[j] {
+            while j < pieces {
+                if !wet[j] {
                     j += 1;
                     continue;
                 }
                 let start = j;
-                while j < usable.len() && usable[j] {
+                while j < pieces && wet[j] {
                     j += 1;
                 }
-                let (a, b) = (start as i32 - n, j as i32 - n);
-                map.draw(point(a), point(b), kind);
+                let span: f32 = (start..j).map(|k| dist(pts[k], pts[k + 1])).sum();
+                let landed = start > 0 && j < pieces && usable[start - 1] && usable[j];
+                if landed && span <= MAX_BRIDGE_M && ok[start..j].iter().all(|&o| o) {
+                    usable[start..j].iter_mut().for_each(|x| *x = true);
+                }
+            }
+        }
+        if closed && usable.iter().all(|&u| u) {
+            let mut ring = simplify(&pts);
+            ring.pop();
+            if ring.len() >= 3 {
+                self.roads.push(Road {
+                    points: ring,
+                    closed: true,
+                    kind,
+                });
+            }
+            return;
+        }
+        // A broken ring starts at a gap, so no stretch is cut in two.
+        let first = if closed {
+            usable.iter().position(|&u| !u).unwrap_or(0)
+        } else {
+            0
+        };
+        let order: Vec<usize> = (0..pieces).map(|k| (first + k) % pieces).collect();
+        let mut run: Vec<P> = Vec::new();
+        for (k, &j) in order.iter().enumerate() {
+            if usable[j] {
+                if run.is_empty() {
+                    run.push(pts[j]);
+                }
+                run.push(pts[j + 1]);
+            }
+            if !usable[j] || k + 1 == order.len() {
+                if run.len() >= 2 {
+                    self.roads.push(Road {
+                        points: simplify(&run),
+                        closed: false,
+                        kind,
+                    });
+                }
+                run.clear();
             }
         }
     }
-    // An end snapped to a nearby junction can pull a local street over
-    // the water's edge: only avenues bridge.
+}
+
+/// Drops points where a polyline runs on straight (turning under half a
+/// degree), so a straight street is drawn as one road, not many.
+fn simplify(pts: &[P]) -> Vec<P> {
+    let mut out: Vec<P> = Vec::with_capacity(pts.len());
+    for (k, &p) in pts.iter().enumerate() {
+        if k == 0 || k + 1 == pts.len() {
+            out.push(p);
+            continue;
+        }
+        let a = out[out.len() - 1];
+        let q = pts[k + 1];
+        let (d1, d2) = ([p[0] - a[0], p[1] - a[1]], [q[0] - p[0], q[1] - p[1]]);
+        let cross = d1[0] * d2[1] - d1[1] * d2[0];
+        let dot = d1[0] * d2[0] + d1[1] * d2[1];
+        if cross.atan2(dot).abs() > 0.5f32.to_radians() {
+            out.push(p);
+        }
+    }
+    out.dedup_by(|a, b| dist(*a, *b) < 0.5);
+    out
+}
+
+/// Points along the arc at radius `r(phi)` from direction `from` to `to`
+/// (radians, `to` > `from`), about `step_m` apart, ends included.
+fn arc(plan: &Plan, from: f32, to: f32, r: impl Fn(f32) -> f32, step_m: f32) -> Vec<P> {
+    let mid = r(0.5 * (from + to));
+    let n = ((to - from) * mid / step_m).ceil().max(1.0) as usize;
+    (0..=n)
+        .map(|k| {
+            let phi = from + (to - from) * k as f32 / n as f32;
+            plan.at(phi, r(phi))
+        })
+        .collect()
+}
+
+/// Points along the straight line from `p` to `q`, about `step_m` apart.
+fn line(p: P, q: P, step_m: f32) -> Vec<P> {
+    let n = (dist(p, q) / step_m).ceil().max(1.0) as usize;
+    (0..=n)
+        .map(|k| {
+            let f = k as f32 / n as f32;
+            [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]
+        })
+        .collect()
+}
+
+/// A lane of the old town: its points from the square out to the ring.
+struct Lane {
+    points: Vec<P>,
+}
+
+impl Lane {
+    /// The point on the lane `r` metres from the centre, between its
+    /// points (lanes run steadily outward).
+    fn at_radius(&self, plan: &Plan, r: f32) -> Option<P> {
+        self.points.windows(2).find_map(|w| {
+            let (ra, rb) = (plan.polar(w[0]).0, plan.polar(w[1]).0);
+            (ra <= r && r <= rb && rb > ra).then(|| {
+                let f = (r - ra) / (rb - ra);
+                [
+                    w[0][0] + (w[1][0] - w[0][0]) * f,
+                    w[0][1] + (w[1][1] - w[0][1]) * f,
+                ]
+            })
+        })
+    }
+}
+
+/// A town laid out on `terrain`, within `[0, size_m]²`.
+pub fn town_on(seed: u64, terrain: Terrain, size_m: f32) -> City {
+    let plan = Plan::new(seed, &terrain, size_m);
+    let mut rng = Rng::new(seed ^ 0x0A1D_70E1_57AE_E75A);
+    let mut lay = Layout {
+        terrain: &terrain,
+        size_m,
+        roads: Vec::new(),
+    };
+    let n = plan.spokes.len();
+    let spoke = |k: usize| plan.spokes[k % n] + if k >= n { TAU } else { 0.0 };
+
+    // The old town's market square: a car-free street round a few
+    // straight sides.
+    let corners = 5 + rng.below(2) as usize;
+    let turn = rng.unit_f64() as f32 * TAU;
+    let square: Vec<P> = (0..corners)
+        .map(|k| {
+            let phi =
+                turn + (k as f32 + 0.35 * (rng.unit_f64() as f32 - 0.5)) * TAU / corners as f32;
+            plan.at(phi, plan.square_m * (0.85 + 0.3 * rng.unit_f64() as f32))
+        })
+        .collect();
+    lay.add(&square, true, StreetKind::CarFree);
+
+    // The ring boulevard where the walls stood.
+    let walls = arc(&plan, 0.0, TAU, |phi| plan.old_ring_m(phi), 30.0);
+    lay.add(&walls[..walls.len() - 1], true, StreetKind::Avenue);
+
+    // Crooked lanes from the square to the ring: one through each gate
+    // (where a boulevard leaves) and more between wide-apart gates.
+    let mut lane_dirs: Vec<(f32, bool)> = Vec::new();
+    for k in 0..n {
+        let (a, b) = (spoke(k), spoke(k + 1));
+        lane_dirs.push((a, true));
+        let gap = b - a;
+        let extra = (gap / 0.75) as usize;
+        for e in 1..=extra {
+            let f = e as f32 / (extra + 1) as f32 + 0.1 * (rng.unit_f64() as f32 - 0.5);
+            lane_dirs.push((a + gap * f, false));
+        }
+    }
+    let mut lanes: Vec<Lane> = Vec::new();
+    for &(dir, gate) in &lane_dirs {
+        let r0 = plan.square_m;
+        let r1 = plan.old_ring_m(dir);
+        let steps = ((r1 - r0) / 35.0).ceil().max(2.0) as usize;
+        let mut drift = vec![0.0f32; steps + 1];
+        for k in 1..=steps {
+            drift[k] = (drift[k - 1] + 18.0 * (rng.unit_f64() as f32 - 0.5)).clamp(-22.0, 22.0);
+        }
+        if gate {
+            // Through a gate the lane meets its boulevard head on.
+            let end = drift[steps];
+            for (k, d) in drift.iter_mut().enumerate() {
+                *d -= end * k as f32 / steps as f32;
+            }
+        }
+        let points: Vec<P> = (0..=steps)
+            .map(|k| {
+                let r = r0 + (r1 - r0) * k as f32 / steps as f32;
+                let phi = dir + drift[k] / r;
+                let r = if k == steps { plan.old_ring_m(phi) } else { r };
+                plan.at(phi, r)
+            })
+            .collect();
+        lay.add(&points, false, StreetKind::Local);
+        lanes.push(Lane { points });
+    }
+
+    // A lane circling halfway out, and alleys across the blocks between
+    // lanes: one round each band, and one out to the ring where the
+    // blocks are wide.
+    let mid_m = 0.55 * plan.old_town_m;
+    let wob = rng.unit_f64() as f32 * TAU;
+    let mid_r = |phi: f32| mid_m * (1.0 + 0.06 * (3.0 * phi + wob).sin());
+    let mid = arc(&plan, 0.0, TAU, mid_r, 25.0);
+    lay.add(&mid[..mid.len() - 1], true, StreetKind::Local);
+    for k in 0..lanes.len() {
+        let (a, b) = (&lanes[k], &lanes[(k + 1) % lanes.len()]);
+        for r in [
+            0.5 * (plan.square_m + mid_m),
+            0.5 * (mid_m * 1.06 + plan.old_town_m * 0.95),
+        ] {
+            let (Some(p), Some(q)) = (a.at_radius(&plan, r), b.at_radius(&plan, r)) else {
+                continue;
+            };
+            let (pa, pb) = (plan.polar(p).1, plan.polar(q).1);
+            let span = wrap(pb - pa);
+            let bulge = 6.0 * (rng.unit_f64() as f32 - 0.5);
+            let mut points = arc(
+                &plan,
+                pa,
+                pa + span,
+                |phi| r + bulge * ((phi - pa) / span * PI).sin(),
+                20.0,
+            );
+            let last = points.len() - 1;
+            (points[0], points[last]) = (p, q);
+            lay.add(&points, false, StreetKind::Alley);
+        }
+        let (pa, pb) = (
+            plan.polar(a.points[a.points.len() - 1]).1,
+            plan.polar(b.points[b.points.len() - 1]).1,
+        );
+        let span = wrap(pb - pa);
+        if span * mid_m > 110.0 {
+            let phi = pa + 0.5 * span;
+            let points = line(
+                plan.at(phi, mid_r(phi)),
+                plan.at(phi, plan.old_ring_m(phi)),
+                30.0,
+            );
+            lay.add(&points, false, StreetKind::Alley);
+        }
+    }
+
+    // Radial boulevards from the gates to the edge of town, each crossing
+    // the outer ring at a roundabout where the ground there allows one.
+    let mut roundabouts: Vec<P> = Vec::new();
+    let mut cut = vec![0.0f32; n];
+    for (k, cut) in cut.iter_mut().enumerate() {
+        let dir = spoke(k);
+        let ring = plan.outer_ring_m(dir);
+        let o = plan.at(dir, ring);
+        let disc: Vec<P> = (0..20)
+            .map(|j| {
+                let a = j as f32 * TAU / 20.0;
+                [o[0] + ROUNDABOUT_M * a.cos(), o[1] + ROUNDABOUT_M * a.sin()]
+            })
+            .collect();
+        let dry_and_level = lay.inside(o)
+            && (0..disc.len()).all(|j| {
+                let (p, q) = (disc[j], disc[(j + 1) % disc.len()]);
+                fits(&terrain, p, q) && !crosses_water(&terrain, p, q) && fits(&terrain, o, p)
+            });
+        let from = plan.at(dir, plan.old_ring_m(dir));
+        let to = plan.at(dir, plan.edge_m(dir));
+        if dry_and_level {
+            roundabouts.push(o);
+            *cut = ROUNDABOUT_M / ring;
+            lay.add(&disc, true, StreetKind::Avenue);
+            lay.add(
+                &line(from, plan.at(dir, ring - ROUNDABOUT_M), 50.0),
+                false,
+                StreetKind::Avenue,
+            );
+            lay.add(
+                &line(plan.at(dir, ring + ROUNDABOUT_M), to, 50.0),
+                false,
+                StreetKind::Avenue,
+            );
+        } else {
+            lay.add(&line(from, to, 50.0), false, StreetKind::Avenue);
+        }
+    }
+    // The outer ring, from roundabout to roundabout.
+    for k in 0..n {
+        let (a, b) = (spoke(k) + cut[k], spoke(k + 1) - cut[(k + 1) % n]);
+        let points = arc(&plan, a, b, |phi| plan.outer_ring_m(phi), 30.0);
+        lay.add(&points, false, StreetKind::Avenue);
+    }
+
+    // Districts between the boulevards, inside and outside the outer
+    // ring, each its own grid. One district by the old town has an alley
+    // down the middle of every block.
+    let alley_district = rng.below(n as u64) as usize;
+    for k in 0..n {
+        let (a, b) = (spoke(k), spoke(k + 1));
+        for outer in [false, true] {
+            district(
+                &mut lay,
+                &plan,
+                &mut rng,
+                a,
+                b,
+                outer,
+                !outer && k == alley_district,
+            );
+        }
+    }
+
+    promenades(&mut lay, &plan);
+
+    // Lay the streets.
+    let mut city = City::blank(seed, BASE_JOBS);
+    city.set_terrain(Some(terrain.clone()));
+    let mut map = city.street_map.take().expect("a blank city has a map");
+    let roads: Vec<(Vec<P>, bool, StreetKind)> = lay
+        .roads
+        .into_iter()
+        .map(|r| (r.points, r.closed, r.kind))
+        .collect();
+    map.draw_paths(&roads);
+    // An end snapped to a nearby junction can pull a street over the
+    // water's edge (only avenues bridge) or up a slope a little steeper
+    // than the town builds: such a street is left out.
     let nodes = map.nodes.clone();
     map.streets.retain(|s| {
-        s.kind == StreetKind::Avenue
-            || !crosses_water(&terrain, nodes[s.a as usize], nodes[s.b as usize])
+        let (p, q) = (nodes[s.a as usize], nodes[s.b as usize]);
+        if crosses_water(&terrain, p, q) {
+            return s.kind == StreetKind::Avenue;
+        }
+        let rise = (terrain.ground_at(q) - terrain.ground_at(p)).abs();
+        rise <= MAX_STREET_GRADE * dist(p, q).max(1.0) + 0.05
     });
     keep_largest_component(&mut map);
     prune_dead_ends(&mut map, 3);
     city.street_map = Some(map);
     city.rebuild_network();
 
-    // Trams along the two central avenues and a bus on a parallel one.
-    let lines = [
-        ("Tram 1", Vehicle::Tram, 0usize, 0i32, 6u32),
-        ("Tram 2", Vehicle::Tram, 1, 0, 6),
-        ("Bus 3", Vehicle::Bus, 0, 4, 10),
-        ("Bus 4", Vehicle::Bus, 1, -4, 10),
+    // Roundabouts keep traffic moving without signals.
+    let map = city.street_map.as_ref().expect("just laid");
+    let mut on_ring: Vec<u32> = Vec::new();
+    for s in &map.streets {
+        for node in [s.a, s.b] {
+            let p = map.nodes[node as usize];
+            if roundabouts
+                .iter()
+                .any(|&o| (dist(o, p) - ROUNDABOUT_M).abs() < 1.5)
+            {
+                on_ring.push(node);
+            }
+        }
+    }
+    on_ring.sort_unstable();
+    on_ring.dedup();
+    for node in on_ring {
+        city.signal_overrides.insert(node, false);
+    }
+
+    transit(&mut city, &plan);
+    // The ready-made town is the starting point: nothing to undo.
+    city.history.clear();
+    city
+}
+
+/// How a district's streets are laid out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Style {
+    /// A straight grid at the angle given.
+    Grid(f32),
+    /// A grid whose streets one way sway gently from side to side: a
+    /// garden suburb.
+    Wavy(f32),
+    /// Streets round the centre in arcs, with radial streets across them:
+    /// a canal-belt plan.
+    Belts,
+}
+
+/// Lays out one district: the land between boulevards `a` and `b`
+/// (directions, `b` > `a`), inside the outer ring or (`outer`) beyond it.
+/// On a hillside the streets run along the contours (steep cross streets
+/// fall away where the land is too steep); on level ground the district
+/// picks a grid lined up with a boulevard or running out from the centre,
+/// arcs round the centre, or (further out) gently curving streets. With
+/// `alleys`, an alley runs down the middle of every block.
+fn district(
+    lay: &mut Layout,
+    plan: &Plan,
+    rng: &mut Rng,
+    a: f32,
+    b: f32,
+    outer: bool,
+    alleys: bool,
+) {
+    let width = b - a;
+    let r_in = |phi: f32| {
+        if outer {
+            plan.outer_ring_m(phi)
+        } else {
+            plan.old_ring_m(phi)
+        }
+    };
+    let r_out = |phi: f32| {
+        if outer {
+            plan.edge_m(phi)
+        } else {
+            plan.outer_ring_m(phi)
+        }
+    };
+    let m = DISTRICT_MARGIN_M;
+    let within = |p: P| {
+        let (r, phi) = plan.polar(p);
+        let d = wrap(phi - a);
+        let edge = if outer { 0.0 } else { m };
+        d < width
+            && r * d.min(PI / 2.0).sin() >= m
+            && r * (width - d).min(PI / 2.0).sin() >= m
+            && r >= r_in(phi) + m
+            && r <= r_out(phi) - edge
+    };
+    // The lie of the land: the mean uphill direction over the district.
+    let t = lay.terrain;
+    let (mut gx, mut gy, mut count) = (0.0f32, 0.0f32, 0.0f32);
+    for i in 1..6 {
+        for j in 1..6 {
+            let phi = a + width * i as f32 / 6.0;
+            let r = r_in(phi) + (r_out(phi) - r_in(phi)) * j as f32 / 6.0;
+            let p = plan.at(phi, r);
+            if t.is_water(p) {
+                continue;
+            }
+            let d = 12.5;
+            gx += (t.ground_at([p[0] + d, p[1]]) - t.ground_at([p[0] - d, p[1]])) / (2.0 * d);
+            gy += (t.ground_at([p[0], p[1] + d]) - t.ground_at([p[0], p[1] - d])) / (2.0 * d);
+            count += 1.0;
+        }
+    }
+    let (gx, gy) = (gx / count.max(1.0), gy / count.max(1.0));
+    let mid = a + 0.5 * width;
+    let pick = rng.below(6);
+    let style = if gx.hypot(gy) > 0.035 {
+        // Along the contours: level streets, short steep ones between.
+        let contour = gy.atan2(gx) + PI / 2.0;
+        if outer && pick.is_multiple_of(2) {
+            Style::Wavy(contour)
+        } else {
+            Style::Grid(contour)
+        }
+    } else if alleys {
+        Style::Grid(mid)
+    } else {
+        match (outer, pick) {
+            (_, 0) => Style::Grid(a),
+            (_, 1) => Style::Grid(b),
+            (false, 2) | (true, 2 | 3) => Style::Wavy(mid + PI / 2.0),
+            (false, 3) => Style::Belts,
+            _ => Style::Grid(mid),
+        }
+    };
+    let mut size = || 85.0 + 50.0 * rng.unit_f64() as f32;
+    let (bu, bv) = if outer {
+        // Bigger blocks further out.
+        (size() * 1.15, size() * 1.15)
+    } else if alleys {
+        (size().max(110.0), 0.5 * size().max(110.0))
+    } else {
+        (size(), size())
+    };
+    let sway = [
+        rng.unit_f64() as f32 * TAU,
+        350.0 + 250.0 * rng.unit_f64() as f32,
+        18.0 + 14.0 * rng.unit_f64() as f32,
     ];
-    for (name, vehicle, k, i, headway_min) in lines {
-        let (dir, off) = if k == 0 { (u, v) } else { (v, u) };
-        let offset = i as f32 * block[1 - k];
-        let stops = stops_along(&city, centre, dir, off, offset, 400.0);
+    let anchor = plan.at(mid, 0.5 * (r_in(mid) + r_out(mid)));
+    let anchor = [
+        anchor[0] + (rng.unit_f64() as f32 - 0.5) * bu,
+        anchor[1] + (rng.unit_f64() as f32 - 0.5) * bv,
+    ];
+    let reach = plan.reach_m * 1.3;
+    let step = 4.0;
+    // Every street as a fine polyline, cut to the district below.
+    let mut streets: Vec<(Vec<P>, StreetKind, f32)> = Vec::new();
+    match style {
+        Style::Grid(angle) | Style::Wavy(angle) => {
+            let (u, v) = ([angle.cos(), angle.sin()], [-angle.sin(), angle.cos()]);
+            let wavy = matches!(style, Style::Wavy(_));
+            // Family 0 runs along u, spaced bv apart; family 1 along v, bu
+            // apart.
+            for family in 0..2 {
+                let (dir, across, spacing) = if family == 0 { (u, v, bv) } else { (v, u, bu) };
+                let lines = (reach / spacing).ceil() as i32;
+                for i in -lines..=lines {
+                    let offset = i as f32 * spacing;
+                    let kind = if alleys && family == 0 && i.rem_euclid(2) == 1 {
+                        StreetKind::Alley
+                    } else if !alleys && family == 0 && i == 0 {
+                        // The district's high street.
+                        StreetKind::Avenue
+                    } else {
+                        StreetKind::Local
+                    };
+                    let [phase, wave, amp] = sway;
+                    let bend = |s: f32| {
+                        if wavy && family == 0 {
+                            amp * (TAU * s / wave + phase + 0.7 * i as f32).sin()
+                        } else {
+                            0.0
+                        }
+                    };
+                    let samples = (2.0 * reach / step) as i32;
+                    let pts: Vec<P> = (0..=samples)
+                        .map(|k| {
+                            let s = -reach + k as f32 * step;
+                            let o = offset + bend(s);
+                            [
+                                anchor[0] + across[0] * o + dir[0] * s,
+                                anchor[1] + across[1] * o + dir[1] * s,
+                            ]
+                        })
+                        .collect();
+                    let gap = if wavy && family == 0 {
+                        25.0
+                    } else {
+                        0.5 * spacing.max(bu.max(bv))
+                    };
+                    streets.push((pts, kind, gap));
+                }
+            }
+        }
+        Style::Belts => {
+            // Arcs following the old town's ring, bv apart...
+            let mut k = 1;
+            loop {
+                let off = k as f32 * bv;
+                if (0..=8).all(|j| {
+                    let phi = a + width * j as f32 / 8.0;
+                    r_in(phi) + off > r_out(phi)
+                }) {
+                    break;
+                }
+                let n = (width * (r_in(mid) + off) / step).ceil() as usize;
+                let pts = (0..=n)
+                    .map(|j| {
+                        let phi = a + width * j as f32 / n as f32;
+                        plan.at(phi, r_in(phi) + off)
+                    })
+                    .collect();
+                let kind = if k == 2 {
+                    StreetKind::Avenue
+                } else {
+                    StreetKind::Local
+                };
+                streets.push((pts, kind, 25.0));
+                k += 1;
+            }
+            // ...and radial streets about bu apart at mid-district.
+            let r_mid = 0.5 * (r_in(mid) + r_out(mid));
+            let count = (width * r_mid / bu).round().max(2.0) as usize;
+            for j in 1..count {
+                let phi = a + width * j as f32 / count as f32;
+                let (p, q) = (plan.at(phi, r_in(phi)), plan.at(phi, r_out(phi)));
+                streets.push((line(p, q, step), StreetKind::Local, 0.5 * bu));
+            }
+        }
+    }
+    for (pts, kind, gap) in streets {
+        // Each stretch inside the district, at least 30 m long.
+        let mut run: Vec<P> = Vec::new();
+        for (k, &p) in pts.iter().enumerate() {
+            let inside = within(p);
+            if inside {
+                run.push(p);
+            }
+            if !inside || k + 1 == pts.len() {
+                if run.len() >= 2 && dist(run[0], run[run.len() - 1]) >= 30.0 {
+                    lay.add(&resample(&run, gap), false, kind);
+                }
+                run.clear();
+            }
+        }
+    }
+}
+
+/// A car-free promenade along the water wherever the town meets a river,
+/// lake or the sea: looking out from the centre, a little inland from the
+/// near shore, and from the far shore if the town reaches across.
+fn promenades(lay: &mut Layout, plan: &Plan) {
+    let t = lay.terrain;
+    let rays = 240;
+    let step = 4.0;
+    let mut near: Vec<Option<P>> = Vec::with_capacity(rays);
+    let mut far: Vec<Option<P>> = Vec::with_capacity(rays);
+    for k in 0..rays {
+        let phi = k as f32 * TAU / rays as f32;
+        let edge = plan.edge_m(phi);
+        let mut r = plan.square_m;
+        let mut shore: Option<f32> = None;
+        let mut across: Option<f32> = None;
+        while r < edge + PROMENADE_M {
+            let wet = t.is_water(plan.at(phi, r));
+            match (shore, wet) {
+                (None, true) => shore = Some(r),
+                (Some(_), false) => {
+                    across = Some(r);
+                    break;
+                }
+                _ => {}
+            }
+            r += step;
+        }
+        near.push(
+            shore
+                .filter(|&s| s - PROMENADE_M > plan.square_m + 20.0 && s - PROMENADE_M < edge)
+                .map(|s| plan.at(phi, s - PROMENADE_M)),
+        );
+        far.push(
+            across
+                .filter(|&s| s + PROMENADE_M < edge)
+                .map(|s| plan.at(phi, s + PROMENADE_M)),
+        );
+    }
+    for side in [near, far] {
+        // Join neighbouring rays' points; a jump means another shore.
+        let first = side.iter().position(|p| p.is_none()).unwrap_or(0);
+        let mut run: Vec<P> = Vec::new();
+        for k in 0..=rays {
+            let p = side[(first + k) % rays];
+            let joined = match (run.last(), p) {
+                (Some(&q), Some(p)) => dist(p, q) < 60.0,
+                _ => false,
+            };
+            if !joined || k == rays {
+                if run.len() >= 2 {
+                    // The shore is read off a 25 m grid: smooth the steps.
+                    let smooth: Vec<P> = (0..run.len())
+                        .map(|j| {
+                            let (lo, hi) = (j.saturating_sub(3), (j + 3).min(run.len() - 1));
+                            let w = (hi - lo + 1) as f32;
+                            let sum = run[lo..=hi]
+                                .iter()
+                                .fold([0.0, 0.0], |s, p| [s[0] + p[0], s[1] + p[1]]);
+                            [sum[0] / w, sum[1] / w]
+                        })
+                        .collect();
+                    let pts = resample(&smooth, 25.0);
+                    if pts.len() >= 2 && dist(pts[0], pts[pts.len() - 1]) > 100.0 {
+                        lay.add(&pts, false, StreetKind::CarFree);
+                    }
+                }
+                run.clear();
+            }
+            if let Some(p) = p {
+                if k < rays {
+                    run.push(p);
+                }
+            }
+        }
+    }
+}
+
+/// The polyline `pts` with points at least `gap_m` apart (ends kept).
+fn resample(pts: &[P], gap_m: f32) -> Vec<P> {
+    let mut out = vec![pts[0]];
+    for &p in &pts[1..pts.len() - 1] {
+        if dist(*out.last().expect("not empty"), p) >= gap_m {
+            out.push(p);
+        }
+    }
+    let last = pts[pts.len() - 1];
+    if out.len() > 1 && dist(out[out.len() - 1], last) < 0.5 * gap_m {
+        out.pop();
+    }
+    out.push(last);
+    out
+}
+
+/// Trams out along the boulevards and round the old town's ring, a bus
+/// round the outer ring and one more across town, each from a station at
+/// its first stop. A line keeps only the stretch where every hop runs
+/// along the streets with no detour (and, for trams, no car-free street
+/// or alley), so it never jumps a gap the land left.
+fn transit(city: &mut City, plan: &Plan) {
+    let n = plan.spokes.len();
+    let spoke = |k: usize| plan.spokes[k % n];
+    // Out along boulevard `a`, round the old town's ring the short way,
+    // out along boulevard `b`.
+    let across = |a: usize, b: usize| -> Vec<P> {
+        let (da, db) = (spoke(a), spoke(b));
+        let mut pts: Vec<P> = Vec::new();
+        let r_out = |d: f32| plan.edge_m(d) - 80.0;
+        let spaced = |d: f32| {
+            let r0 = plan.old_ring_m(d);
+            let count = ((r_out(d) - r0) / 420.0).floor().max(0.0) as usize;
+            (1..=count)
+                .map(|k| plan.at(d, r0 + (r_out(d) - r0) * k as f32 / count as f32))
+                .collect::<Vec<P>>()
+        };
+        let mut out_a = spaced(da);
+        out_a.reverse();
+        pts.extend(out_a);
+        let mut turn = wrap(db - da);
+        if turn > PI {
+            turn -= TAU;
+        }
+        let hops = (turn.abs() / 0.6).ceil().max(1.0) as usize;
+        for k in 0..=hops {
+            let d = da + turn * k as f32 / hops as f32;
+            pts.push(plan.at(d, plan.old_ring_m(d)));
+        }
+        pts.extend(spaced(db));
+        pts
+    };
+    let half = n / 2;
+    let ring_from = spoke(0) + 0.5 * (spoke(1) - spoke(0));
+    let outer: Vec<P> = (0..=12)
+        .map(|k| {
+            let d = ring_from + k as f32 * 0.8 * TAU / 12.0;
+            plan.at(d, plan.outer_ring_m(d))
+        })
+        .collect();
+    let lines = [
+        ("Tram 1", Vehicle::Tram, across(0, half), 6u32),
+        ("Tram 2", Vehicle::Tram, across(1, 1 + half), 6),
+        ("Bus 3", Vehicle::Bus, outer, 10),
+        ("Bus 4", Vehicle::Bus, across(2, 2 + half), 10),
+    ];
+    for (name, vehicle, waypoints, headway_min) in lines {
+        let stops = good_stretch(city, vehicle, &waypoints);
         if stops.len() >= 3 {
             city.place_station(stops[0], vehicle);
             city.add_line(LineSpec {
@@ -169,9 +938,48 @@ pub fn town_on(seed: u64, terrain: Terrain, size_m: f32) -> City {
             });
         }
     }
-    // The ready-made town is the starting point: nothing to undo.
-    city.history.clear();
-    city
+}
+
+/// The stops for a `vehicle` near `waypoints`: the street corner nearest
+/// each, keeping the longest stretch where every hop is a fair ride.
+fn good_stretch(city: &City, vehicle: Vehicle, waypoints: &[P]) -> Vec<NodeId> {
+    let map = city.street_map.as_ref().expect("a demo town has a map");
+    let mut nodes: Vec<NodeId> = waypoints
+        .iter()
+        .filter_map(|&p| map.nearest_node(p, 30.0))
+        .collect();
+    nodes.dedup();
+    let fair = |a: NodeId, b: NodeId| -> bool {
+        let Some(hops) = city.line_hops(vehicle, &[a, b]) else {
+            return false;
+        };
+        let hop = &hops[0];
+        let straight = dist(map.nodes[a as usize], map.nodes[b as usize]);
+        let on_track = vehicle != Vehicle::Tram
+            || hop.nodes.windows(2).all(|w| {
+                map.find(w[0], w[1]).is_some_and(|i| {
+                    matches!(map.streets[i].kind, StreetKind::Avenue | StreetKind::Local)
+                })
+            });
+        on_track && hop.metres <= 1.5 * straight + 60.0
+    };
+    let mut best: Vec<NodeId> = Vec::new();
+    let mut run: Vec<NodeId> = Vec::new();
+    for &node in &nodes {
+        match run.last() {
+            Some(&last) if !fair(last, node) => {
+                if run.len() > best.len() {
+                    best = std::mem::take(&mut run);
+                }
+                run = vec![node];
+            }
+            _ => run.push(node),
+        }
+    }
+    if run.len() > best.len() {
+        best = run;
+    }
+    best
 }
 
 /// The flattest, driest spot near the middle of the map, scored on a
@@ -301,48 +1109,6 @@ fn prune_dead_ends(map: &mut crate::StreetMap, rounds: usize) {
     }
 }
 
-/// Nodes on the line `centre + offset·off + s·dir`, in order of `s`, about
-/// `spacing_m` apart: stops for a line down that avenue.
-fn stops_along(city: &City, centre: P, dir: P, off: P, offset: f32, spacing_m: f32) -> Vec<NodeId> {
-    let pos = city.network.positions();
-    let mut on: Vec<(f32, NodeId)> = (0..pos.len() as NodeId)
-        .filter(|&n| !city.network.out_edges(n).is_empty())
-        .filter_map(|n| {
-            let p = pos[n as usize];
-            let (dx, dy) = (p[0] - centre[0], p[1] - centre[1]);
-            let across = dx * off[0] + dy * off[1] - offset;
-            (across.abs() < 1.0).then(|| (dx * dir[0] + dy * dir[1], n))
-        })
-        .collect();
-    on.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    // The avenue may break where the land did not allow it: run only along
-    // its longest unbroken stretch, so the line never jumps a gap.
-    let map = city.street_map.as_ref().expect("a demo town has a map");
-    let mut best: &[(f32, NodeId)] = &[];
-    let mut start = 0;
-    for k in 1..=on.len() {
-        let joined = k < on.len() && map.find(on[k - 1].1, on[k].1).is_some();
-        if !joined {
-            let run = &on[start..k];
-            let length = |r: &[(f32, NodeId)]| r.last().map_or(0.0, |l| l.0 - r[0].0);
-            if length(run) > length(best) {
-                best = run;
-            }
-            start = k;
-        }
-    }
-    let mut stops = Vec::new();
-    let mut last = f32::MIN;
-    for (k, &(s, n)) in best.iter().enumerate() {
-        // Stops about `spacing_m` apart, and one at the far end.
-        if s - last >= spacing_m || (k + 1 == best.len() && s - last >= spacing_m / 2.0) {
-            stops.push(n);
-            last = s;
-        }
-    }
-    stops
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,34 +1148,32 @@ mod tests {
                     );
                 }
             }
-            // Each line runs along one unbroken avenue: between consecutive
-            // stops, the straight line stays on streets (never over a gap).
+            // Each line rides along the streets from stop to stop with no
+            // detour (it never jumps a gap the land left), and trams keep
+            // off car-free streets and alleys.
             for line in &city.lines {
-                for w in line.stops.windows(2) {
+                let hops = city.line_hops(line.vehicle, &line.stops);
+                let hops =
+                    hops.unwrap_or_else(|| panic!("{form:?}: {} stops not joined", line.name));
+                for (h, w) in hops.iter().zip(line.stops.windows(2)) {
                     let (p, q) = (map.nodes[w[0] as usize], map.nodes[w[1] as usize]);
-                    let walk = lc_network::dijkstra(&city.network, w[0], lc_network::Profile::Car)
-                        [w[1] as usize];
-                    assert!(walk.is_some(), "{form:?}: {} stops not joined", line.name);
                     let straight = (q[0] - p[0]).hypot(q[1] - p[1]);
-                    let mut on_street = true;
-                    for k in 1..20 {
-                        let f = k as f32 / 20.0;
-                        let x = [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
-                        let near = map.streets.iter().any(|s| {
-                            let (a, b) = (map.nodes[s.a as usize], map.nodes[s.b as usize]);
-                            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-                            let t = (((x[0] - a[0]) * dx + (x[1] - a[1]) * dy)
-                                / (dx * dx + dy * dy).max(1e-6))
-                            .clamp(0.0, 1.0);
-                            (x[0] - a[0] - t * dx).hypot(x[1] - a[1] - t * dy) < 1.0
-                        });
-                        on_street &= near;
-                    }
                     assert!(
-                        on_street,
-                        "{form:?}: {} jumps a gap over {straight} m",
-                        line.name
+                        h.metres <= 1.5 * straight + 60.0,
+                        "{form:?}: {} rides {} m between stops {straight} m apart",
+                        line.name,
+                        h.metres
                     );
+                    if line.vehicle == Vehicle::Tram {
+                        for s in h.nodes.windows(2) {
+                            let kind = map.streets[map.find(s[0], s[1]).unwrap()].kind;
+                            assert!(
+                                matches!(kind, StreetKind::Avenue | StreetKind::Local),
+                                "{form:?}: {} runs along a {kind:?} street",
+                                line.name
+                            );
+                        }
+                    }
                 }
             }
             // One piece: every street reachable from every other on foot.
