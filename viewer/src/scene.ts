@@ -4,11 +4,13 @@ import * as THREE from "three";
 import { MapControls } from "three/examples/jsm/controls/MapControls.js";
 import { BUILT_DAY, STRIDE as BUILDING_STRIDE, Site, buildBuildings } from "./buildings";
 import { hash01, liftGeometry } from "./mesh";
-import type { Line } from "./protocol";
+import type { Line, Station } from "./protocol";
 import { Roads } from "./roads";
 import { SignalHeads } from "./signals";
 import { Land, StreetLevels, type TerrainData } from "./terrain";
 import { Fleet } from "./vehicles";
+import { CARRIAGEWAY_M, SURFACE_Y } from "./roads";
+import { stationGeometry, stopGeometry, tramTrack, type TransitKind } from "./stations";
 
 /** Most device pixels drawn per CSS pixel. */
 const MAX_PIXEL_RATIO = 2;
@@ -92,6 +94,9 @@ export class CityScene {
   private sites: { site: Site; start: number; end: number }[] = [];
   private sun: THREE.DirectionalLight;
   private lines = new THREE.Group();
+  /** Stations, stops and tram track: built things, always shown. */
+  private transit = new THREE.Group();
+  private transitMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   private preview = new THREE.Group();
   private fleet = new Fleet(20000, 400);
   private signalHeads = new SignalHeads();
@@ -135,7 +140,7 @@ export class CityScene {
     s.far = 8000;
     this.scene.add(sun);
 
-    this.scene.add(this.fleet.cars, this.fleet.transit, this.fleet.walkers, this.fleet.cyclists, this.lines, this.preview, this.signalHeads.group);
+    this.scene.add(this.fleet.cars, this.fleet.transit, this.fleet.walkers, this.fleet.cyclists, this.lines, this.transit, this.preview, this.signalHeads.group);
 
     window.addEventListener("resize", () => this.resize());
     this.resize();
@@ -299,6 +304,7 @@ export class CityScene {
     heights: Float32Array = new Float32Array(),
     bridges?: Uint8Array,
     signals: Uint32Array = new Uint32Array(),
+    stations: Station[] = [],
   ) {
     this.invalidate();
     this.positions = positions;
@@ -309,9 +315,39 @@ export class CityScene {
     const pos = (n: number) => toScene(positions[2 * n], positions[2 * n + 1], this.centre);
     this.signalHeads.set(signals, streets, positions, pos, this.sceneLift);
     clearGroup(this.lines);
+    for (const child of this.transit.children) (child as THREE.Mesh).geometry?.dispose();
+    this.transit.clear();
+    // Streets at each node, for which way a station faces and how wide the street is.
+    const around = new Map<number, [number, number][]>();
+    for (let i = 0; i < streets.length; i += 4) {
+      if (streets[i + 2] === 4) continue; // removed
+      for (const [a, b] of [[streets[i], streets[i + 1]], [streets[i + 1], streets[i]]]) {
+        const list = around.get(a) ?? [];
+        list.push([b, streets[i + 2]]);
+        around.set(a, list);
+      }
+    }
+    const kerb = (a: number, b: number) => (CARRIAGEWAY_M[around.get(a)?.find(([n]) => n === b)?.[1] ?? 1] ?? 8) / 2;
+    const isStation = new Set(stations.map((st) => `${st.vehicle}:${st.node}`));
+    /** A model in its local frame (x along `a` to `b`, z out from the right kerb) placed at node `a`. */
+    const place = (geo: THREE.BufferGeometry, a: number, b: number, back = false) => {
+      const [ax, az] = pos(a);
+      const [bx, bz] = pos(b);
+      const len = Math.hypot(bx - ax, bz - az) || 1;
+      let [dx, dz] = [(bx - ax) / len, (bz - az) / len];
+      if (back) [dx, dz] = [-dx, -dz];
+      const off = kerb(a, b);
+      const m = new THREE.Mesh(geo, this.transitMat);
+      const [x, z] = [ax - dz * off, az + dx * off];
+      m.position.set(x, this.sceneLift(ax, az), z);
+      m.rotation.y = Math.atan2(-dz, dx);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      this.transit.add(m);
+    };
     // Each frequency line is one route per direction: draw each name once.
     const seen = new Set<string>();
-    const stopGeo = new THREE.CylinderGeometry(4.5, 4.5, 1, 16);
+    const startColor = new Map<string, number>();
     for (const line of lines) {
       if (seen.has(line.name)) continue;
       seen.add(line.name);
@@ -332,20 +368,46 @@ export class CityScene {
       });
       liftGeometry(geo, this.sceneLift);
       this.lines.add(new THREE.Mesh(geo, mat));
+      if (way.length < 2) continue;
+      const kind = line.vehicle as TransitKind;
+      const accent = new THREE.Color(color);
+      // A station faces the way its first line leaves.
+      const key = `${line.vehicle}:${way[0]}`;
+      if (!startColor.has(key)) startColor.set(key, color);
+      // Stops between stations: a shelter or platform on the right-hand kerb.
       for (const node of line.nodes) {
-        const stop = new THREE.Mesh(stopGeo, mat);
-        const [x, z] = pos(node);
-        stop.position.set(x, 0.5 + this.sceneLift(x, z), z);
-        this.lines.add(stop);
+        if (isStation.has(`${line.vehicle}:${node}`)) continue;
+        const i = way.indexOf(node);
+        if (i < 0) continue;
+        const next = i + 1 < way.length ? way[i + 1] : way[i - 1];
+        place(stopGeometry(kind, accent), node, next, i + 1 >= way.length);
       }
-      // A terminus at each end, where vehicles lay over between trips.
-      if (way.length >= 2) {
-        const ends: [number, number][] = [
-          [way[0], way[1]],
-          [way[way.length - 1], way[way.length - 2]],
-        ];
-        for (const [end, next] of ends) this.lines.add(terminus(pos(end), pos(next), line.vehicle, color, this.sceneLift));
+      // A line end with no station: a stand where vehicles lay over.
+      for (const [end, next] of [
+        [way[0], way[1]],
+        [way[way.length - 1], way[way.length - 2]],
+      ] as [number, number][]) {
+        if (!isStation.has(`${line.vehicle}:${end}`)) this.lines.add(terminus(pos(end), pos(next), line.vehicle, color, this.sceneLift));
       }
+      if (kind === "tram") {
+        const geo = tramTrack(way.map(pos), SURFACE_Y.road);
+        liftGeometry(geo, this.sceneLift);
+        const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 }));
+        m.receiveShadow = true;
+        this.transit.add(m);
+      }
+    }
+    for (const st of stations) {
+      const kind = st.vehicle as TransitKind;
+      const key = `${st.vehicle}:${st.node}`;
+      // The way its line leaves, else along any street there.
+      const line = lines.find((l) => l.vehicle === st.vehicle && (l.path?.length ? l.path : l.nodes)[0] === st.node);
+      const way = line ? (line.path?.length ? line.path : line.nodes) : undefined;
+      // Metro runs straight underground: its stations line up with a street instead.
+      const next = way && way.length > 1 && kind !== "metro" ? way[1] : around.get(st.node)?.[0]?.[0];
+      if (next === undefined) continue;
+      const color = startColor.get(key) ?? STATION_COLOR[kind];
+      place(stationGeometry(kind, new THREE.Color(color), kerb(st.node, next)), st.node, next);
     }
   }
 
@@ -570,6 +632,9 @@ export interface PreviewLayer {
   color: number;
   opacity?: number;
 }
+
+/** A station's colour before any line starts there. */
+const STATION_COLOR: Record<TransitKind, number> = { bus: 0x2e86c1, tram: 0xc0392b, metro: 0x8e44ad };
 
 export function lineColor(name: string, vehicle: string): number {
   const palette = LINE_PALETTE[vehicle] ?? LINE_PALETTE.rail;

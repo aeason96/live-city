@@ -31,6 +31,7 @@ function sendNetwork(edit: boolean, ok = true) {
       terrain,
       lines: JSON.parse(sim.lines_json()),
       drawn: JSON.parse(sim.drawn_lines_json()),
+      stations: JSON.parse(sim.stations_json()),
       canUndo: sim.can_undo(),
       editable: sim.editable(),
       worldSize: sim.world_size(),
@@ -100,6 +101,12 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         break;
       case "linePath":
         post({ type: "linePath", key: m.key, path: Array.from(sim?.line_path(m.vehicle, new Uint32Array(m.stops)) ?? []) });
+        break;
+      case "placeStation":
+        sendNetwork(true, (sim?.place_station(m.vehicle, m.node) ?? -1) >= 0);
+        break;
+      case "removeStation":
+        sendNetwork(true, sim?.remove_station(m.index) ?? false);
         break;
       case "removeLine":
         sendNetwork(true, sim?.remove_line(m.index) ?? false);

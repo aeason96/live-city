@@ -62,6 +62,9 @@ for (let i = 0; i <= 6; i++) {
 assert.equal(blank.node_positions().length, 2 * 49);
 const west = blank.nearest_node(0, 300, 5);
 const east = blank.nearest_node(600, 300, 5);
+assert.ok(!blank.add_line(1, new Uint32Array([west, east]), 5), "lines start at a station");
+assert.equal(blank.place_station(1, west), 0);
+assert.deepEqual(JSON.parse(blank.stations_json()), [{ node: west, vehicle: "tram" }]);
 assert.ok(blank.add_line(1, new Uint32Array([west, east]), 5));
 for (let d = 0; d < 5; d++) blank.grow_day();
 assert.ok(blank.households() > 0, "people move into the drawn town");

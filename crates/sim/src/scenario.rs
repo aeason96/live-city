@@ -101,6 +101,7 @@ pub fn all() -> Vec<Scenario> {
         signals_hold_traffic_and_walkers(),
         bus_lines_follow_the_streets(),
         vehicles_lay_over_at_termini(),
+        lines_start_at_stations(),
         alleys_fill_with_small_shops(),
         towns_trade_commuters_with_the_region(),
     ]
@@ -496,6 +497,7 @@ fn drawn_town(seed: u64, headway_min: u32) -> City {
     let stops: Vec<u32> = (0..=10)
         .map(|i| map.nearest_node([i as f32 * 400.0, 400.0], 1.0).unwrap())
         .collect();
+    assert!(city.place_station(stops[0], Vehicle::Tram).is_some());
     assert!(city.add_line(crate::LineSpec {
         name: "Tram A".into(),
         vehicle: Vehicle::Tram,
@@ -1006,6 +1008,7 @@ fn bus_lines_follow_the_streets() -> Scenario {
             let stops = [[0.0, 0.0], [500.0, 300.0], [1000.0, 1000.0]]
                 .map(|p| map.nearest_node(p, 1.0).unwrap())
                 .to_vec();
+            assert!(city.place_station(stops[0], Vehicle::Bus).is_some());
             assert!(city.add_line(crate::LineSpec {
                 name: "Bus 1".into(),
                 vehicle: Vehicle::Bus,
@@ -1089,6 +1092,7 @@ fn vehicles_lay_over_at_termini() -> Scenario {
             let stops = [[0.0, 0.0], [800.0, 100.0], [1600.0, 200.0]]
                 .map(|p| map.nearest_node(p, 1.0).unwrap())
                 .to_vec();
+            assert!(city.place_station(stops[0], Vehicle::Bus).is_some());
             assert!(city.add_line(crate::LineSpec {
                 name: "Bus 1".into(),
                 vehicle: Vehicle::Bus,
@@ -1127,6 +1131,88 @@ fn vehicles_lay_over_at_termini() -> Scenario {
                     g("most_vehicles_7_to_21"),
                     g("fleet_needed")
                 ));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// A 800 m grid of local streets with a car-free street across the middle.
+fn station_town(seed: u64) -> City {
+    let mut city = City::blank(seed, 0);
+    for i in 0..=4 {
+        let c = i as f32 * 200.0;
+        let kind = if i == 2 {
+            crate::StreetKind::CarFree
+        } else {
+            crate::StreetKind::Local
+        };
+        city.draw_street([0.0, c], [800.0, c], kind);
+        city.draw_street([c, 0.0], [c, 800.0], crate::StreetKind::Local);
+    }
+    city
+}
+
+fn lines_start_at_stations() -> Scenario {
+    Scenario {
+        name: "lines_start_at_stations",
+        description: "Transit is built from stations: a bus line drawn where no bus station stands is refused, the same line from a bus station runs, a bus station cannot stand on a car-free street, every metro stop becomes a subway station, and removing a station takes the lines based there with it.",
+        seed: 9,
+        days: 0,
+        build: station_town,
+        measure: |city| {
+            let mut city = station_town(city.seed);
+            let map = city.street_map.clone().unwrap();
+            let at = |x: f32, y: f32| map.nearest_node([x, y], 1.0).unwrap();
+            let bus = |stops: Vec<u32>| crate::LineSpec {
+                name: "Bus 1".into(),
+                vehicle: Vehicle::Bus,
+                stops,
+                headway_min: 10,
+            };
+            let mut m = Metrics::default();
+            let stops = vec![at(0.0, 0.0), at(400.0, 0.0), at(800.0, 400.0)];
+            m.set("bus_line_without_station", city.add_line(bus(stops.clone())) as u8 as f64);
+            // Mid-block on the car-free street: only walkers and cyclists use it.
+            let car_free = at(100.0, 400.0);
+            m.set("bus_station_on_car_free_street", city.place_station(car_free, Vehicle::Bus).is_some() as u8 as f64);
+            let st = city.place_station(stops[0], Vehicle::Bus).unwrap();
+            m.set("bus_line_from_station", city.add_line(bus(stops)) as u8 as f64);
+            m.set("routes_running", city.timetable.routes.len() as f64);
+            let first = at(0.0, 800.0);
+            city.place_station(first, Vehicle::Metro).unwrap();
+            let metro_stops = vec![first, at(400.0, 400.0), at(800.0, 0.0)];
+            city.add_line(crate::LineSpec {
+                name: "Metro 2".into(),
+                vehicle: Vehicle::Metro,
+                stops: metro_stops,
+                headway_min: 5,
+            });
+            m.set(
+                "subway_stations",
+                city.stations.iter().filter(|s| s.vehicle == Vehicle::Metro).count() as f64,
+            );
+            city.remove_station(st);
+            m.set("bus_lines_after_removing_station", city.lines.iter().filter(|l| l.vehicle == Vehicle::Bus).count() as f64);
+            m.set("lines_after_removing_station", city.lines.len() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("bus_line_without_station") != 0.0 {
+                return Err("a bus line ran with no bus station".into());
+            }
+            if g("bus_station_on_car_free_street") != 0.0 {
+                return Err("a bus station stood on a car-free street".into());
+            }
+            if g("bus_line_from_station") != 1.0 || g("routes_running") != 2.0 {
+                return Err("the bus line from its station does not run both ways".into());
+            }
+            if g("subway_stations") != 3.0 {
+                return Err(format!("{} subway stations for a three-stop metro line", g("subway_stations")));
+            }
+            if g("bus_lines_after_removing_station") != 0.0 || g("lines_after_removing_station") != 1.0 {
+                return Err("removing the bus station should take its line and leave the metro".into());
             }
             Ok(())
         },
