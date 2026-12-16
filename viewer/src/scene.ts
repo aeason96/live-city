@@ -253,11 +253,12 @@ export class CityScene {
     for (const line of lines) {
       if (seen.has(line.name)) continue;
       seen.add(line.name);
-      const n = line.nodes.length;
+      // Along the streets the vehicles take, not straight from stop to stop.
+      const way = line.path?.length ? line.path : line.nodes;
       const color = lineColor(line.name, line.vehicle);
-      const geo = ribbons(n - 1, (i) => {
-        const [ax, az] = pos(line.nodes[i]);
-        const [bx, bz] = pos(line.nodes[i + 1]);
+      const geo = ribbons(way.length - 1, (i) => {
+        const [ax, az] = pos(way[i]);
+        const [bx, bz] = pos(way[i + 1]);
         return { ax, az, bx, bz, width: 2.4, y: 0.35 };
       }, this.drapeStep);
       // A coloured track down the street, drawn over the road markings.

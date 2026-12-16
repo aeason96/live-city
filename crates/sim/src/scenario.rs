@@ -98,6 +98,7 @@ pub fn all() -> Vec<Scenario> {
         builders_prefer_flat_ground(),
         demo_towns_grow_on_any_land(),
         curved_streets_work_like_straight_ones(),
+        bus_lines_follow_the_streets(),
     ]
 }
 
@@ -978,6 +979,86 @@ fn demo_towns_grow_on_any_land() -> Scenario {
                 if g("lines") < 2.0 || g("transit_share") <= 0.0 {
                     return Err(format!("the {label} town's trams and buses carry almost nobody"));
                 }
+            }
+            Ok(())
+        },
+    }
+}
+
+fn bus_lines_follow_the_streets() -> Scenario {
+    Scenario {
+        name: "bus_lines_follow_the_streets",
+        description: "A bus line drawn by clicking only three stops across a 1 km grid runs along the streets between them, never across a block: its way is street by street, its scheduled ride is the street distance at bus speed (2 km, not the 1.4 km straight line), and the corners it passes are not stops.",
+        seed: 5,
+        days: 0,
+        build: |seed| {
+            let mut city = City::blank(seed, 0);
+            for i in 0..=10 {
+                let c = i as f32 * 100.0;
+                city.draw_street([0.0, c], [1000.0, c], crate::StreetKind::Local);
+                city.draw_street([c, 0.0], [c, 1000.0], crate::StreetKind::Local);
+            }
+            let map = city.street_map.as_ref().unwrap();
+            let stops = [[0.0, 0.0], [500.0, 300.0], [1000.0, 1000.0]]
+                .map(|p| map.nearest_node(p, 1.0).unwrap())
+                .to_vec();
+            assert!(city.add_line(crate::LineSpec {
+                name: "Bus 1".into(),
+                vehicle: Vehicle::Bus,
+                stops,
+                headway_min: 10,
+            }));
+            city
+        },
+        measure: |city| {
+            let tt = &city.timetable;
+            let route = &tt.routes[0];
+            let pos = city.network.positions();
+            let (mut way_m, mut crow_m, mut off_street) = (0.0, 0.0, 0);
+            for (i, hop) in route.path.iter().enumerate() {
+                for w in hop.windows(2) {
+                    let (p, q) = (pos[w[0] as usize], pos[w[1] as usize]);
+                    way_m += (p[0] - q[0]).hypot(p[1] - q[1]) as f64;
+                    if !city.network.out_edges(w[0]).iter().any(|e| e.to == w[1]) {
+                        off_street += 1;
+                    }
+                }
+                let node = |k: usize| pos[tt.stops[route.stops[k] as usize].node as usize];
+                let (p, q) = (node(i), node(i + 1));
+                crow_m += (p[0] - q[0]).hypot(p[1] - q[1]) as f64;
+            }
+            let trip = &route.trips[0];
+            let ride_ms: u64 = trip.windows(2).map(|w| w[1].0 - w[0].1).sum();
+            let mut m = Metrics::default();
+            m.set("stops", tt.stops.len() as f64);
+            m.set("corners_passed", route.path.iter().map(|h| h.len() - 2).sum::<usize>() as f64);
+            m.set("off_street_steps", off_street as f64);
+            m.set("way_m", way_m);
+            m.set("straight_line_m", crow_m);
+            m.set("ride_minutes", ride_ms as f64 / 60_000.0);
+            m.set(
+                "street_minutes_at_bus_speed",
+                way_m / crate::editor::running_speed_mps(Vehicle::Bus) as f64 / 60.0,
+            );
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("off_street_steps") > 0.0 {
+                return Err(format!("{} steps cut across blocks", g("off_street_steps")));
+            }
+            if (g("way_m") - 2_000.0).abs() > 1.0 {
+                return Err(format!("the way is {:.0} m, not 2,000 m by the streets", g("way_m")));
+            }
+            if (g("ride_minutes") - g("street_minutes_at_bus_speed")).abs() > 0.05 {
+                return Err(format!(
+                    "the ride takes {:.2} min, not the {:.2} min the streets take",
+                    g("ride_minutes"),
+                    g("street_minutes_at_bus_speed")
+                ));
+            }
+            if g("stops") != 3.0 || g("corners_passed") < 10.0 {
+                return Err("only the clicked corners should be stops".into());
             }
             Ok(())
         },

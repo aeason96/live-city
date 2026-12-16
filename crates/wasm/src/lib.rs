@@ -256,11 +256,8 @@ impl Sim {
     /// leaving each end every `headway_min` minutes. `vehicle`: 0 bus,
     /// 1 tram, 2 metro. Returns false if the line is not valid.
     pub fn add_line(&mut self, vehicle: u32, stops: Vec<u32>, headway_min: u32) -> bool {
-        let vehicle = match vehicle {
-            0 => Vehicle::Bus,
-            1 => Vehicle::Tram,
-            2 => Vehicle::Metro,
-            _ => return false,
+        let Some(vehicle) = vehicle_of(vehicle) else {
+            return false;
         };
         let label = match vehicle {
             Vehicle::Bus => "Bus",
@@ -276,6 +273,25 @@ impl Sim {
         });
         self.refresh();
         ok
+    }
+
+    /// The way a line of `vehicle` (0 bus, 1 tram, 2 metro) through `stops`
+    /// would run, as the nodes it passes, stops included: buses and trams
+    /// follow the streets. Empty if it cannot run, e.g. a stop no bus can
+    /// reach. For the preview while a line is drawn.
+    pub fn line_path(&self, vehicle: u32, stops: Vec<u32>) -> Vec<u32> {
+        let Some(vehicle) = vehicle_of(vehicle) else {
+            return Vec::new();
+        };
+        let mut stops = stops;
+        stops.dedup();
+        match self.city.line_hops(vehicle, &stops) {
+            Some(hops) => join_hops(
+                hops.iter().map(|h| h.nodes.as_slice()),
+                stops.first().copied(),
+            ),
+            None => Vec::new(),
+        }
     }
 
     /// Removes the drawn line at `index` (its position in `drawn_lines_json`).
@@ -381,8 +397,9 @@ impl Sim {
         out
     }
 
-    /// Transit lines as JSON:
-    /// `[{"name": "Tram 1", "vehicle": "tram", "nodes": [..]}, ...]`.
+    /// Transit lines as JSON: `[{"name": "Tram 1", "vehicle": "tram",
+    /// "nodes": [..], "path": [..]}, ...]`: `nodes` are the stops, `path`
+    /// every node the vehicles pass along the streets, stops included.
     pub fn lines_json(&self) -> String {
         let tt = &self.city.timetable;
         let items: Vec<String> = tt
@@ -396,9 +413,10 @@ impl Sim {
                     .map(|&s| tt.stops[s as usize].node.to_string())
                     .collect();
                 format!(
-                    "{{\"name\":{},\"vehicle\":\"{vehicle}\",\"nodes\":[{}]}}",
+                    "{{\"name\":{},\"vehicle\":\"{vehicle}\",\"nodes\":[{}],\"path\":[{}]}}",
                     json_string(&r.name),
-                    nodes.join(",")
+                    nodes.join(","),
+                    route_path(r, tt).join(",")
                 )
             })
             .collect();
@@ -542,9 +560,16 @@ impl Sim {
         for v in today.into_iter().chain(yesterday) {
             let route = &tt.routes[v.route as usize];
             let i = v.stop_index as usize;
-            let a = tt.stops[route.stops[i] as usize].node;
-            let b = tt.stops[route.stops[(i + 1).min(route.stops.len() - 1)] as usize].node;
-            self.push_mover(&mut out, a, b, v.fraction);
+            match route.path.get(i) {
+                // Along the streets between the stops, at the same share of
+                // the way as of the run time.
+                Some(hop) => self.push_along(&mut out, hop, v.fraction),
+                None => {
+                    let a = tt.stops[route.stops[i] as usize].node;
+                    let b = tt.stops[route.stops[(i + 1).min(route.stops.len() - 1)] as usize].node;
+                    self.push_mover(&mut out, a, b, v.fraction);
+                }
+            }
             out.push(match route.vehicle {
                 Vehicle::Bus => 0.0,
                 Vehicle::Tram => 1.0,
@@ -675,6 +700,25 @@ impl Sim {
         }
     }
 
+    /// A vehicle `frac` of the way along `nodes` by length.
+    fn push_along(&self, out: &mut Vec<f32>, nodes: &[u32], frac: f32) {
+        let pos = self.city.network.positions();
+        let seg = |w: &[u32]| {
+            let (p, q) = (pos[w[0] as usize], pos[w[1] as usize]);
+            (q[0] - p[0]).hypot(q[1] - p[1])
+        };
+        let total: f32 = nodes.windows(2).map(seg).sum();
+        let mut left = frac.clamp(0.0, 1.0) * total;
+        let last = nodes.len().saturating_sub(2);
+        for (k, w) in nodes.windows(2).enumerate() {
+            let len = seg(w);
+            if left <= len || k == last {
+                return self.push_mover(out, w[0], w[1], (left / len.max(1e-6)).min(1.0));
+            }
+            left -= len;
+        }
+    }
+
     fn push_mover(&self, out: &mut Vec<f32>, a: u32, b: u32, frac: f32) {
         let pos = self.city.network.positions();
         let ([ax, ay], [bx, by]) = (pos[a as usize], pos[b as usize]);
@@ -703,6 +747,36 @@ fn street_kind(kind: u32) -> Option<StreetKind> {
         STREET_REMOVED => StreetKind::Removed,
         _ => return None,
     })
+}
+
+/// A line vehicle by its number from the viewer: 0 bus, 1 tram, 2 metro.
+fn vehicle_of(n: u32) -> Option<Vehicle> {
+    match n {
+        0 => Some(Vehicle::Bus),
+        1 => Some(Vehicle::Tram),
+        2 => Some(Vehicle::Metro),
+        _ => None,
+    }
+}
+
+/// Hops joined into one run of nodes, each shared stop once.
+fn join_hops<'a>(hops: impl Iterator<Item = &'a [u32]>, first: Option<u32>) -> Vec<u32> {
+    let mut out: Vec<u32> = first.into_iter().collect();
+    for hop in hops {
+        out.extend_from_slice(&hop[1..]);
+    }
+    out
+}
+
+/// Every node route `r` passes, stops included, as strings for JSON.
+fn route_path(r: &lc_transit::Route, tt: &lc_transit::Timetable) -> Vec<String> {
+    let first = r.stops.first().map(|&s| tt.stops[s as usize].node);
+    let nodes = if r.path.is_empty() {
+        r.stops.iter().map(|&s| tt.stops[s as usize].node).collect()
+    } else {
+        join_hops(r.path.iter().map(|h| h.as_slice()), first)
+    };
+    nodes.iter().map(|n| n.to_string()).collect()
 }
 
 fn vehicle_name(v: Vehicle) -> &'static str {
@@ -1037,6 +1111,43 @@ mod tests {
             real[0],
             real[1]
         );
+    }
+
+    #[test]
+    fn buses_run_and_show_along_the_streets_between_stops() {
+        let mut sim = Sim::blank(9);
+        sim.set_slow_motion(1.0);
+        for i in 0..=3 {
+            let v = i as f32 * 100.0;
+            assert!(sim.draw_street(0.0, v, 300.0, v, STREET_LOCAL));
+            assert!(sim.draw_street(v, 0.0, v, 300.0, STREET_LOCAL));
+        }
+        // Opposite corners of the whole grid: 424 m across, 600 m by road.
+        let a = sim.nearest_node(0.0, 0.0, 5.0) as u32;
+        let b = sim.nearest_node(300.0, 300.0, 5.0) as u32;
+        let preview = sim.line_path(0, vec![a, b]);
+        assert_eq!(preview.len(), 7, "six blocks along the streets");
+        assert!(sim.add_line(0, vec![a, b], 5));
+        let lines = sim.lines_json();
+        let want = preview
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(lines.contains(&format!("\"path\":[{want}]")), "{lines}");
+        assert!(lines.contains(&format!("\"nodes\":[{a},{b}]")));
+        // Every bus in service is on a street (x or y a multiple of 100),
+        // never cutting across a block.
+        let mut seen = 0;
+        for q in 0..600 {
+            let t = 5.0 * 3.6e6 + q as f64 * 1_000.0;
+            for v in sim.transit_at(t).chunks(MOVER_STRIDE + 1) {
+                let on = |c: f32| (c / 100.0 - (c / 100.0).round()).abs() < 1e-3;
+                assert!(on(v[0]) || on(v[1]), "bus off the street at {v:?}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 100);
     }
 
     #[test]

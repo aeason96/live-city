@@ -46,6 +46,11 @@ pub struct Route {
     /// `trips[t][i]` = (arrival, departure) of trip `t` at `stops[i]`.
     /// Trips are sorted by departure from the first stop.
     pub trips: Vec<Vec<(Time, Time)>>,
+    /// The way vehicles run between stops: `path[i]` lists the network
+    /// nodes from `stops[i]` to `stops[i + 1]`, both included. Empty when
+    /// the route runs straight from stop to stop (metro, rail, or routes
+    /// built without a street path).
+    pub path: Vec<Vec<NodeId>>,
 }
 
 /// One leg of a transit journey.
@@ -142,8 +147,30 @@ impl Timetable {
             vehicle,
             stops,
             trips,
+            path: Vec::new(),
         });
         id
+    }
+
+    /// Sets the way `route` runs between its stops (see [`Route::path`]).
+    ///
+    /// # Panics
+    /// If there is not one hop per pair of consecutive stops, or a hop does
+    /// not start and end at its stops' nodes.
+    pub fn set_path(&mut self, route: RouteId, path: Vec<Vec<NodeId>>) {
+        let r = &self.routes[route as usize];
+        assert_eq!(path.len() + 1, r.stops.len(), "one hop per pair of stops");
+        for (i, hop) in path.iter().enumerate() {
+            let (a, b) = (
+                self.stops[r.stops[i] as usize].node,
+                self.stops[r.stops[i + 1] as usize].node,
+            );
+            assert!(
+                hop.len() >= 2 && hop[0] == a && hop[hop.len() - 1] == b,
+                "hop {i} must run from its stop to the next"
+            );
+        }
+        self.routes[route as usize].path = path;
     }
 
     /// Adds a line running in both directions at a fixed headway.

@@ -14,12 +14,17 @@ const playMini = $<HTMLButtonElement>("play-mini");
 const showTraffic = $<HTMLButtonElement>("show-traffic");
 const showLines = $<HTMLButtonElement>("show-lines");
 const status = $("status");
-const editor = new Editor(view, $<HTMLCanvasElement>("view"), (m) => {
-  if (busy || ahead) return false;
-  setBusy(true);
-  send(m);
-  return true;
-});
+const editor = new Editor(
+  view,
+  $<HTMLCanvasElement>("view"),
+  (m) => {
+    if (busy || ahead) return false;
+    setBusy(true);
+    send(m);
+    return true;
+  },
+  send,
+);
 const fmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
 let playing = false;
@@ -103,6 +108,10 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     setBusy(false);
     // Running when the streets changed: re-plan the rest of today on them.
     if (m.edit && playing && !fast()) replanToday();
+    return;
+  }
+  if (m.type === "linePath") {
+    editor.routePreview(m.key, m.path);
     return;
   }
   if (m.type === "policies") {
