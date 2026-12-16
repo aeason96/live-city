@@ -105,6 +105,7 @@ pub fn all() -> Vec<Scenario> {
         bus_lines_follow_the_streets(),
         vehicles_lay_over_at_termini(),
         lines_start_at_stations(),
+        stations_fit_beside_streets(),
         car_free_streets_are_trails(),
         alleys_fill_with_small_shops(),
         round_plazas_fill(),
@@ -1568,6 +1569,78 @@ fn car_free_streets_are_trails() -> Scenario {
                     "only {} lots in the blocks beside the trail",
                     g("lots_beside_car_free_street")
                 ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn stations_fit_beside_streets() -> Scenario {
+    Scenario {
+        name: "stations_fit_beside_streets",
+        description: "A station is a building beside its street and needs room: pointed at a corner of a grid it slides along the street until it is clear of the junction; a second one pointed at the same spot moves on to free ground rather than overlap the first; one pointed at a stretch too short for it is refused; and after weeks of growth no lot is laid out, or built, on the ground the stations take.",
+        seed: 9,
+        days: 0,
+        build: |seed| {
+            // The station grid, with jobs to draw people in.
+            let mut city = City::blank(seed, 1_500);
+            let grid = station_town(seed);
+            city.street_map = grid.street_map;
+            city.rebuild_network();
+            // At a corner, then the same spot again, on the 200 m streets.
+            city.place_station_at([200.0, 195.0], Vehicle::Bus);
+            city.place_station_at([200.0, 195.0], Vehicle::Tram);
+            city.place_station_at([600.0, 605.0], Vehicle::Metro);
+            // A 30 m spur: too short for any station.
+            city.draw_street([800.0, 400.0], [830.0, 400.0], crate::StreetKind::Local);
+            city.place_station_at([815.0, 395.0], Vehicle::Bus);
+            for _ in 0..20 {
+                city.grow_day(0.2);
+            }
+            city
+        },
+        measure: |city| {
+            let mut m = Metrics::default();
+            let feet: Vec<_> = city.stations.iter().filter_map(|st| city.station_footprint(st)).collect();
+            m.set("stations", city.stations.len() as f64);
+            let mut overlaps = 0;
+            for i in 0..feet.len() {
+                for j in i + 1..feet.len() {
+                    overlaps += crate::station_site::quads_overlap(&feet[i], &feet[j]) as u32;
+                }
+            }
+            m.set("stations_overlapping", overlaps as f64);
+            // Clear of the junctions: no station ground within 4 m of a
+            // crossing street's kerb (4 m half-width).
+            let pos = city.network.positions();
+            let junction_near = feet.iter().filter(|f| {
+                (0..pos.len()).any(|n| {
+                    city.network.out_edges(n as u32).len() >= 6
+                        && crate::station_site::quads_overlap(f, &[[pos[n][0] - 8.0, pos[n][1] - 8.0], [pos[n][0] + 8.0, pos[n][1] - 8.0], [pos[n][0] + 8.0, pos[n][1] + 8.0], [pos[n][0] - 8.0, pos[n][1] + 8.0]])
+                })
+            });
+            m.set("stations_on_junctions", junction_near.count() as f64);
+            let lots_on = city.land.parcels.iter().filter(|p| p.depth_m > 0.0 && feet.iter().any(|f| crate::station_site::quads_overlap(&p.corners(), f))).count();
+            m.set("lots_on_station_ground", lots_on as f64);
+            m.set("buildings", city.land.buildings.len() as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("stations") != 3.0 {
+                return Err(format!("{} stations stand: expected the bus, tram and subway stations, and none on the short spur", g("stations")));
+            }
+            if g("stations_overlapping") != 0.0 {
+                return Err(format!("{} pairs of stations overlap", g("stations_overlapping")));
+            }
+            if g("stations_on_junctions") != 0.0 {
+                return Err(format!("{} stations stand on a junction", g("stations_on_junctions")));
+            }
+            if g("lots_on_station_ground") != 0.0 {
+                return Err(format!("{} lots are laid out on station ground", g("lots_on_station_ground")));
+            }
+            if g("buildings") < 20.0 {
+                return Err(format!("only {} buildings: the town did not grow round the stations", g("buildings")));
             }
             Ok(())
         },

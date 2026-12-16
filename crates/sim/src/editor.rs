@@ -7,6 +7,7 @@
 //! node ids; per-edge state (learned driving times, the last day's traffic)
 //! is reset because edge order changes.
 
+use crate::station_site::Siting;
 use crate::{City, StreetKind, StreetMap, Terrain};
 use lc_network::curve::Shape;
 use lc_network::{shortest_path_m, Graph, Modes, NodeId};
@@ -30,6 +31,11 @@ pub struct LineSpec {
 pub struct Station {
     pub node: NodeId,
     pub vehicle: Vehicle,
+    /// How it stands beside its street, for a station the player placed
+    /// on a street (see [`City::place_station_at`]); `None` for one placed
+    /// at a node, which faces the way its line leaves.
+    #[serde(default)]
+    pub siting: Option<Siting>,
 }
 
 /// Dwell at every stop, ms.
@@ -188,7 +194,11 @@ impl City {
             return None;
         }
         self.snapshot();
-        self.stations.push(Station { node, vehicle });
+        self.stations.push(Station {
+            node,
+            vehicle,
+            siting: None,
+        });
         Some(self.stations.len() - 1)
     }
 
@@ -204,7 +214,12 @@ impl City {
             l.vehicle != st.vehicle
                 || (l.stops.first() != Some(&st.node) && l.stops.last() != Some(&st.node))
         });
-        self.rebuild_timetable();
+        if st.siting.is_some() {
+            // Its ground goes back to lots.
+            self.rebuild_network();
+        } else {
+            self.rebuild_timetable();
+        }
         true
     }
 
@@ -239,6 +254,7 @@ impl City {
                     self.stations.push(Station {
                         node: s,
                         vehicle: Vehicle::Metro,
+                        siting: None,
                     });
                 }
             }
@@ -303,7 +319,7 @@ impl City {
         true
     }
 
-    fn snapshot(&mut self) {
+    pub(crate) fn snapshot(&mut self) {
         let map = self.street_map.clone().unwrap_or_default();
         self.history
             .push((map, self.lines.clone(), self.stations.clone()));

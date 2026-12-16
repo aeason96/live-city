@@ -484,6 +484,13 @@ export class CityScene {
     for (const st of stations) {
       const kind = st.vehicle as TransitKind;
       const key = `${st.vehicle}:${st.node}`;
+      if (st.dir) {
+        // Placed beside its street: it stands where the simulation sited it.
+        const [x, y] = [positions[2 * st.node], positions[2 * st.node + 1]];
+        const color = startColor.get(key) ?? STATION_COLOR[kind];
+        this.transit.add(this.sitedStation(kind, new THREE.Color(color), [x, y], st.dir, st.outline ?? []));
+        continue;
+      }
       // The way its line leaves, else along any street there.
       const line = lines.find((l) => l.vehicle === st.vehicle && (l.path?.length ? l.path : l.nodes)[0] === st.node);
       const way = line ? (line.path?.length ? line.path : line.nodes) : undefined;
@@ -567,6 +574,32 @@ export class CityScene {
       o.renderOrder = GHOST_ORDER;
     });
     this.ghost.add(model);
+  }
+
+  /**
+   * A station of `kind` whose stop is at `at` on its street's centre line
+   * (simulation metres), facing `dir` along the street and standing on the
+   * right of it; `outline` is the ground it takes (`Sim.station_site`),
+   * whose front starts at the kerb.
+   */
+  sitedStation(kind: TransitKind, accent: THREE.Color, at: [number, number], dir: [number, number], outline: number[]): THREE.Mesh {
+    const [dx, dy] = dir;
+    // Right of the way it faces, in simulation metres (y north).
+    const [rx, ry] = [dy, -dx];
+    const kerb = outline.length >= 2 ? (outline[0] - at[0]) * rx + (outline[1] - at[1]) * ry : 4;
+    const m = new THREE.Mesh(stationGeometry(kind, accent, kerb), this.transitMat);
+    const [sx, sz] = toScene(at[0] + rx * kerb, at[1] + ry * kerb, this.centre);
+    m.position.set(sx, this.streetHeight(at[0], at[1]), sz);
+    // Scene z runs south: the model's x axis turns to (dx, -dy).
+    m.rotation.y = Math.atan2(dy, dx);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    return m;
+  }
+
+  /** A station as `sitedStation` places it, in its colour before any line starts there. */
+  siteModel(kind: TransitKind, at: [number, number], dir: [number, number], outline: number[]): THREE.Object3D {
+    return this.sitedStation(kind, new THREE.Color(STATION_COLOR[kind]), at, dir, outline);
   }
 
   /**

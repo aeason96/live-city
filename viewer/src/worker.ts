@@ -182,6 +182,12 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
       case "placeStation":
         sendNetwork(true, (sim?.place_station(m.vehicle, m.node) ?? -1) >= 0);
         break;
+      case "placeStationAt":
+        sendNetwork(true, (sim?.place_station_at(m.vehicle, m.x, m.y) ?? -1) >= 0);
+        break;
+      case "stationSite":
+        post({ type: "stationSite", key: m.key, site: Array.from(sim?.station_site(m.vehicle, m.x, m.y) ?? []) });
+        break;
       case "removeStation":
         sendNetwork(true, sim?.remove_station(m.index) ?? false);
         break;

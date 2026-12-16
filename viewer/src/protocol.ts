@@ -23,6 +23,10 @@ export type ToWorker =
   | { type: "removeLine"; index: number }
   /** Places a station for `vehicle` (0 bus, 1 tram, 2 metro) at `node`. */
   | { type: "placeStation"; vehicle: number; node: number }
+  /** A station beside the street pointed at, where it fits: see `Sim.place_station_at`. */
+  | { type: "placeStationAt"; vehicle: number; x: number; y: number }
+  /** Where such a station would stand: see `Sim.station_site`. Changes nothing. */
+  | { type: "stationSite"; vehicle: number; x: number; y: number; key: string }
   /** Removes station `index` and the lines that start or end there. */
   | { type: "removeStation"; index: number }
   /** Asks the way a line through `stops` would run, for the preview. */
@@ -79,6 +83,10 @@ export interface Line {
 export interface Station {
   node: number;
   vehicle: "bus" | "tram" | "metro";
+  /** For a station placed beside its street: the way it faces along it, standing on its right. */
+  dir?: [number, number];
+  /** The ground it takes, [x0, y0, .. x3, y3] metres; empty if it has no street. */
+  outline?: number[];
 }
 
 /** A line as the player drew it. */
@@ -204,6 +212,8 @@ export type FromWorker =
     }
   /** The way asked for with `linePath`; empty if the line cannot run. */
   | { type: "linePath"; key: string; path: number[] }
+  /** The answer to `stationSite`: see `Sim.station_site`; empty if no street is near. */
+  | { type: "stationSite"; key: string; site: number[] }
   | { type: "saved"; key: string; summary: SaveSummary; bytes: Uint8Array }
   | { type: "layout"; name: string; json: string }
   /** A save file was read; `summary` is what it says about itself. */
