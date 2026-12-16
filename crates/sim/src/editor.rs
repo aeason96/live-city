@@ -13,7 +13,7 @@ use lc_network::{shortest_path_m, Graph, Modes, NodeId};
 use lc_transit::{Timetable, Vehicle};
 
 /// A transit line as the player drew it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LineSpec {
     pub name: String,
     pub vehicle: Vehicle,
@@ -26,7 +26,7 @@ pub struct LineSpec {
 /// A transit station: where a line's vehicles are based and its first trip
 /// starts. Buses have a bus station, trams a tram station, metro trains a
 /// subway station (and every metro stop is one).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Station {
     pub node: NodeId,
     pub vehicle: Vehicle,
@@ -67,7 +67,7 @@ pub fn street_modes(vehicle: Vehicle) -> Option<Modes> {
 }
 
 /// One stretch of a line between consecutive stops.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Hop {
     /// Nodes the vehicle passes, from one stop to the next, both included.
     pub nodes: Vec<NodeId>,

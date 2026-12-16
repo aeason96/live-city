@@ -6,7 +6,7 @@
 //! behaviour rather than from a scripted bonus.
 
 /// Every lever the player can pull, in one place.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Policies {
     // Transport pricing.
     /// Money per transit trip.
@@ -48,7 +48,7 @@ impl Default for Policies {
 }
 
 /// Unit costs of running the city.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Costs {
     /// Maintenance per lane-km of road per year.
     pub road_lane_km_year: f64,

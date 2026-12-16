@@ -104,6 +104,23 @@ assert.ok(!lakeTown.can_undo(), "the ready-made town is not undoable");
 for (let d = 0; d < 3; d++) lakeTown.grow_day();
 assert.ok(lakeTown.households() > 0, "people move into the lakeside town");
 
+// Save and load: the lakeside town comes back as it was, and grows on
+// the same way as the one never saved.
+lakeTown.live_day();
+const t2 = performance.now();
+const saved = lakeTown.save(JSON.stringify({ name: "Lakeside" }));
+const saveMs = performance.now() - t2;
+assert.ok(saved instanceof Uint8Array);
+assert.equal(JSON.parse(Sim.save_label(saved)).name, "Lakeside");
+const reloaded = Sim.load(saved);
+assert.equal(reloaded.day(), lakeTown.day());
+assert.deepEqual(reloaded.buildings(), lakeTown.buildings());
+assert.deepEqual(reloaded.cars_at(8 * 3.6e6, reloaded.day()), lakeTown.cars_at(8 * 3.6e6, lakeTown.day()));
+assert.equal(reloaded.live_day(), lakeTown.live_day());
+assert.deepEqual(reloaded.buildings(), lakeTown.buildings());
+assert.throws(() => Sim.load(new Uint8Array([1, 2, 3])), /not a Live City save/);
+console.log(`save: ${(saved.length / 1e6).toFixed(2)} MB in ${saveMs.toFixed(0)} ms (format ${Sim.save_version()})`);
+
 console.log(
   `ok: ${sim.households()} households, ${buildings.length / 13} buildings, ` +
     `10 growth days in ${growMs.toFixed(0)} ms, traffic day in ${trafficMs.toFixed(0)} ms ` +

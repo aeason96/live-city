@@ -5,6 +5,7 @@ pub mod access;
 pub mod demo;
 pub mod editor;
 pub mod foot;
+pub mod save;
 pub mod scenario;
 
 pub use editor::{LineSpec, Station};
@@ -34,7 +35,7 @@ pub const TICK_MS: SimTime = MS_PER_SECOND;
 
 /// The full state of one city. Everything the simulation knows lives here,
 /// so a save file is a serialization of this struct.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct City {
     pub seed: u64,
     pub now: SimTime,
@@ -84,6 +85,7 @@ pub struct City {
     pub last_foot: Option<foot::RecordedFoot>,
     /// Walking and cycling routers do not depend on congestion, so they are
     /// reused across days until the network or timetable changes.
+    #[serde(skip)]
     static_routers: Option<StaticRouters>,
     /// The editable street map, for cities drawn by the player. When set,
     /// `network` is always built from it.
@@ -93,6 +95,7 @@ pub struct City {
     /// Transit stations the player placed. Every line starts at one.
     pub stations: Vec<Station>,
     /// Earlier (map, lines, stations) states, for undo.
+    #[serde(skip)]
     history: Vec<(StreetMap, Vec<LineSpec>, Vec<Station>)>,
     /// The land under the city: hills, lakes and rivers. `None` is flat,
     /// dry land everywhere.
@@ -139,7 +142,7 @@ const GATEWAY_SECTORS: usize = 8;
 pub const LEASE_UP_DAYS: f32 = 5.0;
 
 /// Every car journey of the last traffic day with its link exit times.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RecordedDrive {
     pub journeys: Vec<CarJourney>,
     pub trace: lc_movement::Trace,
@@ -203,7 +206,7 @@ pub struct CarAt {
 }
 
 /// Summary of one simulated day of traffic.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct DayStats {
     pub day: u64,
     pub car_trips: usize,

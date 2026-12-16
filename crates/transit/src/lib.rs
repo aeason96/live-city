@@ -22,7 +22,7 @@ pub const NEVER: Time = Time::MAX;
 
 /// What kind of vehicle serves a route. Affects comfort weighting in mode
 /// choice and how the viewer draws it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Vehicle {
     Bus,
     Tram,
@@ -30,7 +30,7 @@ pub enum Vehicle {
     Rail,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stop {
     pub name: String,
     /// Network node where passengers enter and leave the stop on foot.
@@ -38,7 +38,7 @@ pub struct Stop {
 }
 
 /// A sequence of stops served by trips that never overtake each other.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Route {
     pub name: String,
     pub vehicle: Vehicle,
@@ -90,7 +90,7 @@ impl Journey {
 }
 
 /// All transit service for one simulated day.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Timetable {
     pub stops: Vec<Stop>,
     pub routes: Vec<Route>,

@@ -67,6 +67,25 @@
           <button id="reroll" data-icon="dice" title="New land of the same kind (and a new town on it)">New land</button>
         </div>
       </section>
+      <!--
+        Saved cities: saves live in this browser (IndexedDB, see
+        src/saves.ts) and can be downloaded as .livecity files and opened
+        on another device. The city also autosaves as it runs.
+      -->
+      <section id="saves-panel">
+        <h2>Saved cities</h2>
+        <div class="save-row">
+          <input id="save-name" type="text" maxlength="40" spellcheck="false" autocomplete="off" aria-label="City name" placeholder="City name" />
+          <button id="save-now" data-icon="save" title="Save this city in this browser under this name (a save with the same name is replaced)">Save</button>
+        </div>
+        <div class="buttons">
+          <button id="save-download" data-icon="download" title="Download this city as a file, to keep or to open on another device">Download</button>
+          <button id="save-open" data-icon="upload" title="Open a .livecity file saved from Live City">Open file</button>
+        </div>
+        <ul id="save-list" class="save-list" aria-label="Saved cities"></ul>
+        <p id="autosave-note" class="note"></p>
+        <input id="save-file" type="file" accept=".livecity" hidden />
+      </section>
       <section>
         <h2>The city</h2>
         <dl>
@@ -203,6 +222,14 @@
           <span class="start-label">Land</span>
           <div id="land-chips" class="chips-row" role="radiogroup" aria-label="Land"></div>
         </div>
+        <!-- Shown when there are saved cities: carry on with the newest, or pick another. -->
+        <div id="start-saves" class="start-saves" hidden>
+          <button id="start-continue" class="choice featured continue">
+            <span class="choice-art" data-art="resume"></span>
+            <span class="choice-text"><b>Continue</b><span id="start-continue-note"></span></span>
+          </button>
+          <ul id="start-save-list" class="save-list" aria-label="Other saved cities"></ul>
+        </div>
         <div class="start-choices">
           <button id="start-blank" class="choice">
             <span class="choice-art" data-art="blank"></span>
@@ -213,7 +240,7 @@
             <span class="choice-text"><b>Demo city</b><span id="start-demo-note">A town 50 days old: streets, transit and a few thousand people already living there.</span></span>
           </button>
         </div>
-        <p class="start-foot"><a href="./gallery.html" target="_blank">Every model, up close ↗</a></p>
+        <p class="start-foot"><button id="start-open" class="linkish">Open a city file…</button> · <a href="./gallery.html" target="_blank">Every model, up close ↗</a></p>
       </div>
     </div>
     <div id="loading" class="overlay" role="status" aria-live="polite" hidden>

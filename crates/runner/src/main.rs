@@ -7,10 +7,19 @@
 //!   live-city bench-routing [N]  Benchmark routing on an N x N grid city (default 316)
 //!   live-city bench-day [H] [S]  Time two simulated days with H households (default 43000,
 //!                                about 100k people); fail if a day takes over S seconds
+//!   live-city new-demo <out> [land] [seed] [days]
+//!                                Save a generated demo town (land 0 flat .. 5 coast, default 2
+//!                                river valley; seed 7) grown for `days` days (default 50)
+//!   live-city play <save> [days] [out]
+//!                                Load a save (e.g. downloaded from the viewer), run `days` live
+//!                                days (default 1), print each day's metrics as JSON lines, and
+//!                                save the result to `out` if given
 
 mod bench;
+mod saves;
 
 use lc_sim::scenario;
+use std::path::Path;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -75,8 +84,53 @@ fn main() -> ExitCode {
                 _ => ExitCode::SUCCESS,
             }
         }
+        Some("new-demo") => {
+            let Some(out) = args.get(1) else {
+                eprintln!("usage: live-city new-demo <out> [land] [seed] [days]");
+                return ExitCode::from(2);
+            };
+            let arg = |i: usize, default: u64| {
+                args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default)
+            };
+            let city = saves::demo(arg(3, 7), arg(2, 2) as usize, arg(4, 50) as u32);
+            match saves::write(&city, "Demo town", Path::new(out)) {
+                Ok(()) => {
+                    println!("{}", saves::day_metrics(&city).to_json());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("play") => {
+            let Some(path) = args.get(1) else {
+                eprintln!("usage: live-city play <save> [days] [out]");
+                return ExitCode::from(2);
+            };
+            let mut city = match saves::read(Path::new(path)) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let days: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
+            for _ in 0..days {
+                city.live_day(0.1);
+                println!("{}", saves::day_metrics(&city).to_json().replace('\n', ""));
+            }
+            if let Some(out) = args.get(3) {
+                if let Err(e) = saves::write(&city, "Played", Path::new(out)) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            ExitCode::SUCCESS
+        }
         _ => {
-            eprintln!("usage: live-city <list | run <scenario> | run-all | bench-routing [N] | bench-day [H]>");
+            eprintln!("usage: live-city <list | run <scenario> | run-all | bench-routing [N] | bench-day [H] | new-demo <out> | play <save> [days] [out]>");
             ExitCode::from(2)
         }
     }

@@ -23,7 +23,7 @@ use lc_transit::{Raptor, StopId, Timetable};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TravelMode {
     Walk,
     Bike,
@@ -42,7 +42,7 @@ impl TravelMode {
 
 /// Behavioural parameters. Policies (fares, parking prices, fuel tax) feed
 /// in here. Weights are relative to one minute riding in a vehicle.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ChoiceParams {
     /// Weight of walking minutes on a walk trip.
     pub walk_trip_weight: f64,
@@ -116,7 +116,7 @@ impl Default for ChoiceParams {
 
 /// Where flexible activities can happen, with attractiveness weights
 /// (later: floor space of shops, restaurants, parks from buildings).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Opportunities {
     pub shop: Vec<(NodeId, f32)>,
     pub eat: Vec<(NodeId, f32)>,
@@ -366,7 +366,7 @@ impl<'a> Pricer<'a> {
 }
 
 /// A trip someone intends to make today.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Trip {
     pub person: PersonId,
     pub from: NodeId,

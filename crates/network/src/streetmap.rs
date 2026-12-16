@@ -27,7 +27,7 @@ pub const JOIN_M: f32 = 2.0;
 pub const MIN_SEGMENT_M: f32 = 1.0;
 
 /// What a street is built as.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum StreetKind {
     /// Gone: nobody can use it.
     Removed,
@@ -128,7 +128,7 @@ pub const ALLEY_SPEED_MPS: f32 = 3.0;
 pub const ALLEY_LOT_FRONTAGE_M: f32 = 7.0;
 
 /// A two-way street between two nodes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Street {
     pub a: NodeId,
     pub b: NodeId,
@@ -136,7 +136,7 @@ pub struct Street {
 }
 
 /// Nodes with positions in metres, and the streets joining them.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StreetMap {
     pub nodes: Vec<[f32; 2]>,
     pub streets: Vec<Street>,
