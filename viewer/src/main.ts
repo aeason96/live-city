@@ -188,6 +188,26 @@ function handle(m: FromWorker) {
     showPolicies(m.values);
     return;
   }
+  if (m.type === "land") {
+    // A park laid out or cleared.
+    editor.setParks(m.parks, m.ok);
+    if (pending) {
+      // Tomorrow was already worked out without this park: work it out
+      // again with it, as after a street edit.
+      pending = undefined;
+      view.setParks(m.parks);
+      setBusy(false);
+      ahead = true;
+      send({ type: "traffic" });
+      return;
+    }
+    view.setParks(m.parks);
+    if (m.ok) view.setBuildings(m.buildings, buildingsToday);
+    setBudget(m.budget);
+    setBusy(false);
+    if (m.ok) autosaveSoon(AUTOSAVE_AFTER_EDIT_MS);
+    return;
+  }
   if (m.type === "lot") {
     editor.showLot(m.outline);
     showLot($("lot-body"), m.report);
@@ -211,6 +231,14 @@ function handle(m: FromWorker) {
   applyState(m);
 }
 
+/** The day whose construction sites go up as the clock runs, as last given to `view.setBuildings`. */
+let buildingsToday = -1;
+
+function setBudget(b: { balance: number }) {
+  const bal = b.balance;
+  setStat("budget", `${bal < 0 ? "−" : "+"}${fmt.format(Math.abs(bal))}`, bal < 0 ? "down" : bal > 0 ? "up" : undefined);
+}
+
 function applyState(m: State) {
   setStat("day", String(m.day));
   setStat("households", fmt.format(m.households));
@@ -218,11 +246,13 @@ function applyState(m: State) {
   showClock();
   setStat("people", fmt.format(m.people));
   setStat("buildings", fmt.format(m.buildings.length / BUILDING_STRIDE));
-  const bal = m.budget.balance;
-  setStat("budget", `${bal < 0 ? "−" : "+"}${fmt.format(Math.abs(bal))}`, bal < 0 ? "down" : bal > 0 ? "up" : undefined);
+  setBudget(m.budget);
   // On a running day, today's new buildings go up as the clock runs.
   // Those put up overnight carry yesterday's day number.
-  view.setBuildings(m.buildings, m.traffic ? m.day - 1 : -1);
+  buildingsToday = m.traffic ? m.day - 1 : -1;
+  view.setBuildings(m.buildings, buildingsToday);
+  view.setParks(m.parks);
+  editor.setParks(m.parks);
   if (m.traffic) {
     volume = m.traffic.volume;
     const s = m.traffic.stats;

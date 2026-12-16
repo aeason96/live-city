@@ -4,6 +4,7 @@ import * as THREE from "three";
 import { MapControls } from "three/examples/jsm/controls/MapControls.js";
 import { BUILT_DAY, STRIDE as BUILDING_STRIDE, Site, buildBuildings } from "./buildings";
 import { hash01, liftGeometry } from "./mesh";
+import { buildParks } from "./parks";
 import type { Line, Station } from "./protocol";
 import type { Box } from "./terrain";
 import { Roads, junctions, pairKey, recordsByPair } from "./roads";
@@ -105,6 +106,7 @@ export class CityScene {
   private drawnStreets = new Map<number, { sig: string; box: Box }>();
   private streetRecords?: Uint32Array;
   private buildings?: THREE.Group;
+  private parks?: THREE.Group;
   /** Buildings going up today, with when work starts and ends (s). */
   private sites: { site: Site; start: number; end: number }[] = [];
   private sun: THREE.DirectionalLight;
@@ -692,6 +694,22 @@ export class CityScene {
    * on `today` are drawn as construction sites; [`setTimeOfDay`] then
    * raises them through the working day. Without `today`, all are finished.
    */
+  /** The city's parks: 8 floats per park, its lot's corners (see `Sim.parks`). */
+  setParks(records: Float32Array) {
+    this.invalidate();
+    if (this.parks) {
+      this.scene.remove(this.parks);
+      this.parks.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          (o.material as THREE.Material).dispose();
+        }
+      });
+    }
+    this.parks = buildParks(records, (x, y) => toScene(x, y, this.centre), (x, y) => this.groundHeight(x, y));
+    this.scene.add(this.parks);
+  }
+
   setBuildings(records: Float32Array, today = -1) {
     this.invalidate();
     if (this.buildings) {

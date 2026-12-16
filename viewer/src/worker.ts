@@ -63,17 +63,19 @@ function sendState(start: number, run?: (sim: Sim) => string) {
   const json = run?.(sim);
   const traffic = json ? { stats: JSON.parse(json), volume: sim.link_volume() } : undefined;
   const buildings = sim.buildings();
+  const parks = sim.parks();
   const msg: FromWorker = {
     type: "state",
     day: sim.day(),
     households: sim.households(),
     people: sim.people(),
     buildings,
+    parks,
     budget: JSON.parse(sim.budget_json()),
     traffic,
     ms: performance.now() - start,
   };
-  const transfer: Transferable[] = [buildings.buffer];
+  const transfer: Transferable[] = [buildings.buffer, parks.buffer];
   if (traffic) transfer.push(traffic.volume.buffer);
   post(msg, transfer);
 }
@@ -217,6 +219,14 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
           break;
         }
         post({ type: "lot", outline: Array.from(sim.lot_outline(lot)), report: JSON.parse(sim.lot_report(lot)) });
+        break;
+      }
+      case "park": {
+        if (!sim) break;
+        const ok = sim.set_park_at(m.x, m.y, m.on);
+        const buildings = sim.buildings();
+        const parks = sim.parks();
+        post({ type: "land", buildings, parks, ok, budget: JSON.parse(sim.budget_json()) }, [buildings.buffer, parks.buffer]);
         break;
       }
       case "policy":

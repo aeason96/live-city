@@ -69,6 +69,14 @@ pub struct Parcel {
     pub vehicle_access: bool,
 }
 
+/// Land the city keeps for everyone instead of leaving to developers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Public {
+    /// Grass, trees and paths, open to all. Homes within a short walk of
+    /// one are worth more, and people go there in their free time.
+    Park,
+}
+
 /// A building: a footprint, a height and floor space per use.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Building {
@@ -83,9 +91,30 @@ pub struct Building {
     /// the next day, and it takes residents and workers from the night
     /// after that (see [`Building::is_open`]).
     pub built_day: u32,
+    /// Set on land the city keeps for the public (a park); `None` for
+    /// everything developers build. Developers never buy or replace it.
+    #[serde(default)]
+    pub public: Option<Public>,
 }
 
 impl Building {
+    /// A park filling lot `parcel` of `area_m2`, laid out on `day`.
+    pub fn park(parcel: ParcelId, area_m2: f32, day: u32) -> Building {
+        Building {
+            parcel,
+            footprint_m2: area_m2,
+            floors: 0,
+            floor_m2: [0.0; 5],
+            parking: 0,
+            built_day: day,
+            public: Some(Public::Park),
+        }
+    }
+
+    pub fn is_park(&self) -> bool {
+        self.public == Some(Public::Park)
+    }
+
     /// Is it finished and taking people on `day`? A building put up on
     /// night `d` is a construction site through day `d + 1`, so people
     /// move in and firms hire from day `d + 2`.
@@ -299,6 +328,37 @@ impl Land {
         }
     }
 
+    /// What the city keeps on parcel `p`, if anything (see [`Public`]).
+    pub fn public_use(&self, p: usize) -> Option<Public> {
+        self.occupant
+            .get(p)
+            .copied()
+            .flatten()
+            .and_then(|b| self.buildings[b as usize].public)
+    }
+
+    /// Takes the building on parcel `p` down, leaving an empty lot.
+    /// Returns what stood there.
+    pub fn clear(&mut self, p: usize) -> Option<Building> {
+        let id = self.occupant.get_mut(p)?.take()? as usize;
+        let gone = self.buildings.swap_remove(id);
+        if let Some(moved) = self.buildings.get(id) {
+            self.occupant[moved.parcel as usize] = Some(id as BuildingId);
+        }
+        Some(gone)
+    }
+
+    /// Park area at each network node: parks count at the node their
+    /// lot's front opens onto.
+    pub fn park_m2_by_node(&self, node_count: usize) -> Vec<f32> {
+        let mut out = vec![0.0; node_count];
+        for b in self.buildings.iter().filter(|b| b.is_park()) {
+            let p = &self.parcels[b.parcel as usize];
+            out[p.node as usize] += p.area_m2;
+        }
+        out
+    }
+
     /// Total floor area of one use at each network node.
     pub fn floor_by_node(&self, u: Use, node_count: usize) -> Vec<f32> {
         let mut out = vec![0.0; node_count];
@@ -408,6 +468,7 @@ mod tests {
             floor_m2: floor,
             parking: 0,
             built_day: 0,
+            public: None,
         };
         let id = land.build(b);
         assert_eq!(land.units_by_node(Use::Housing, 4)[2], 10.0);
@@ -435,6 +496,7 @@ mod tests {
             floor_m2: floor,
             parking: 0,
             built_day: 5,
+            public: None,
         });
         // Put up on night 5, built through day 6, lived in from day 7.
         for (day, homes) in [(5, 0.0), (6, 0.0), (7, 10.0), (30, 10.0)] {
@@ -468,6 +530,7 @@ mod tests {
             floor_m2: [600.0, 0.0, 0.0, 0.0, 0.0],
             parking: 0,
             built_day: 4,
+            public: None,
         };
         land.build(Building { parcel: 2, ..b });
         land.build(Building { parcel: 1, ..b });
@@ -492,5 +555,45 @@ mod tests {
         assert_eq!(land.parcels[0].front[0], [28.0, 0.0]);
         assert_eq!(land.occupant[0], Some(0));
         assert_eq!(kept.built_day, 4);
+    }
+
+    #[test]
+    fn parks_stay_through_relayout_and_clearing_keeps_ids_straight() {
+        let lot = |x: f32| Lot {
+            node: x as NodeId,
+            street: [0, 1],
+            front: [[x, 0.0], [x + 14.0, 0.0]],
+            depth_m: 28.0,
+        };
+        let mut land = Land::from_lots(&[lot(0.0), lot(14.0), lot(28.0)]);
+        let house = Building {
+            parcel: 0,
+            footprint_m2: 120.0,
+            floors: 2,
+            floor_m2: [240.0, 0.0, 0.0, 0.0, 0.0],
+            parking: 0,
+            built_day: 1,
+            public: None,
+        };
+        land.build(house);
+        land.build(Building { parcel: 2, ..house });
+        land.build(Building::park(1, land.parcels[1].area_m2, 3));
+        assert_eq!(land.public_use(1), Some(Public::Park));
+        assert_eq!(land.public_use(0), None);
+        assert_eq!(land.park_m2_by_node(30)[14], 14.0 * 28.0);
+        // Clearing the first house moves the last building into its slot.
+        let gone = land.clear(0).expect("a house stood there");
+        assert_eq!(gone.parcel, 0);
+        assert_eq!(land.occupant[0], None);
+        for (p, o) in land.occupant.iter().enumerate() {
+            if let Some(b) = o {
+                assert_eq!(land.buildings[*b as usize].parcel as usize, p);
+            }
+        }
+        // Unchanged streets: the park stays, the whole lot still green.
+        assert_eq!(land.relayout(&[lot(0.0), lot(14.0), lot(28.0)]), 0);
+        assert_eq!(land.public_use(1), Some(Public::Park));
+        assert_eq!(land.clear(1).map(|b| b.is_park()), Some(true));
+        assert_eq!(land.clear(1), None);
     }
 }

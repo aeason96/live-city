@@ -43,6 +43,8 @@ export function verdict(r: LotReport): string {
       if (r.rent_rise_needed > 0) s += ` Rents would have to be ${pct(r.rent_rise_needed)} higher for anything to pay here.`;
       return s;
     }
+    case "public":
+      return "A park. The city keeps it for everyone, so no developer can buy it; homes a short walk away are worth more for it.";
     case "holds_out":
       return `Empty. ${describe(p!)} would pay (${sums(p!, need)}), but the owner holds out: a building at least twice the size would pay if rents rose a few percent.`;
   }
@@ -81,6 +83,7 @@ export function showLot(el: HTMLElement, r: LotReport | null) {
   }
   table.append(body);
   el.append(table);
+  if (r.park_rent >= 1) para(`Parks within a short walk add $${Math.round(r.park_rent)} a year to each m² of home here.`, "hint");
   const site: string[] = [];
   if (r.site_cost_share > 0.001) site.push(`building here costs ${pct(r.site_cost_share)} extra`);
   if (r.pioneer) site.push("it would be the first building on this stretch of street");

@@ -13,6 +13,8 @@ const ICONS: Record<string, string> = {
   // Two building walls close together, a lantern hung between them.
   alley: `<path d="M3 21V5l5-2v18M21 21V5l-5-2v18"/><path d="M8 8h3.5M16 8h-3.5"/><rect x="10.5" y="9" width="3" height="4" rx="1.5"/><path d="M12 13.5V15M10 21l1-4M14 21l-1-4"/>`,
   expressway: `<path d="M4 3L1.5 21M20 3l2.5 18"/><path d="M9 21V9M6 12l3-3 3 3"/><path d="M15 3v12M12 12l3 3 3-3"/>`,
+  // A tree on a lawn, a bench beside it.
+  park: `<circle cx="9" cy="8" r="5"/><path d="M9 13v8M3 21h18"/><path d="M15 17h6M16 17v4M20 17v4"/>`,
   remove: `<path d="M4 7h16M9 7V4.5h6V7"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/>`,
   tram: `<path d="M9 3h6M12 3v3"/><rect x="6" y="6" width="12" height="11" rx="2.5"/><path d="M6 12h12"/><path d="M8 20l2-3M16 20l-2-3"/><circle cx="9" cy="14.5" r=".6"/><circle cx="15" cy="14.5" r=".6"/>`,
   bus: `<rect x="4" y="3.5" width="16" height="14" rx="3"/><path d="M4 11h16M8 3.5v7.5"/><path d="M6.5 17.5V20M17.5 17.5V20"/><circle cx="8" cy="14.5" r=".6"/><circle cx="16" cy="14.5" r=".6"/>`,

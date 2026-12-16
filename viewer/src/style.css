@@ -479,6 +479,7 @@ body .group-label { display: inline-block; align-self: flex-start; padding: 1px 
 body .group[data-group="view"] .group-label { background: #1d6fd8; }
 body .group[data-group="roads"] .group-label { background: #f2a900; color: #161616; }
 body .group[data-group="transit"] .group-label { background: #e2402d; }
+body .group[data-group="public"] .group-label { background: #3f8f3a; }
 body .group[data-group="edit"] .group-label { background: #6b655d; }
 body .group[data-group="layers"] .group-label { background: #1f8a4c; }
 body .group + .group { border-left: 2px solid rgba(20, 20, 20, 0.2); }
