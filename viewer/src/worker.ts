@@ -129,8 +129,9 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         post({ type: "loaded", summary });
         sendNetwork(false);
         post({ type: "policies", values: JSON.parse(sim.policies_json()) });
-        // The day's traffic was saved with the city: it replays at once.
-        sendState(start, summary.traffic ? (s) => s.today_json() : undefined);
+        // Saves keep no trips: today's are planned again to show them,
+        // without changing what happens next.
+        sendState(start, summary.traffic ? (s) => s.replay_today() : undefined);
         break;
       }
       case "layout": {

@@ -132,8 +132,10 @@ pub struct Terrain {
     pub ny: usize,
     /// Ground height (the bed, under water) per grid point, row by row
     /// (`i + j * nx`), metres.
+    #[serde(default)]
     pub ground: Vec<f32>,
     /// Water depth per grid point, metres; zero on dry land.
+    #[serde(default)]
     pub water: Vec<f32>,
     /// How the land was generated, when it came from [`Terrain::generate`]:
     /// enough to make it again, so a layout file names the land instead
@@ -143,10 +145,34 @@ pub struct Terrain {
 }
 
 /// The inputs of [`Terrain::generate`] besides the grid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TerrainSource {
     pub seed: u64,
     pub landform: Landform,
+    /// Side of the square generated, metres. Zero in files written before
+    /// it was recorded: then `(nx - 1) * cell_m`.
+    #[serde(default)]
+    pub size_m: f32,
+}
+
+impl Terrain {
+    /// The same land again, from [`Terrain::source`]; `None` for land made
+    /// by hand.
+    pub fn regenerate(&self) -> Option<Terrain> {
+        let s = self.source?;
+        let size = if s.size_m > 0.0 {
+            s.size_m
+        } else {
+            (self.nx - 1) as f32 * self.cell_m
+        };
+        Some(Terrain::generate(
+            s.seed,
+            s.landform,
+            self.origin,
+            size,
+            self.cell_m,
+        ))
+    }
 }
 
 impl Terrain {
@@ -195,6 +221,7 @@ impl Terrain {
         t.source = Some(TerrainSource {
             seed,
             landform: form,
+            size_m,
         });
         t
     }
