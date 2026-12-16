@@ -32,8 +32,9 @@ function sendNetwork(edit: boolean, ok = true) {
   const heights = sim.node_heights();
   const bridges = sim.street_bridges();
   const signals = sim.signals();
+  const lots = sim.lots();
   const terrain = edit ? undefined : terrainData(sim);
-  const transfer: Transferable[] = [positions.buffer, streets.buffer, heights.buffer, bridges.buffer, signals.buffer];
+  const transfer: Transferable[] = [positions.buffer, streets.buffer, heights.buffer, bridges.buffer, signals.buffer, lots.buffer];
   if (terrain) transfer.push(terrain.ground.buffer, terrain.water.buffer);
   post(
     {
@@ -47,6 +48,8 @@ function sendNetwork(edit: boolean, ok = true) {
       lines: JSON.parse(sim.lines_json()),
       drawn: JSON.parse(sim.drawn_lines_json()),
       stations: JSON.parse(sim.stations_json()),
+      lots,
+      publicForms: Array.from(sim.public_forms()),
       canUndo: sim.can_undo(),
       editable: sim.editable(),
       worldSize: sim.world_size(),
@@ -226,7 +229,8 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         const ok = sim.set_park_at(m.x, m.y, m.on);
         const buildings = sim.buildings();
         const parks = sim.parks();
-        post({ type: "land", buildings, parks, ok, budget: JSON.parse(sim.budget_json()) }, [buildings.buffer, parks.buffer]);
+        const lots = sim.lots();
+        post({ type: "land", buildings, parks, lots, ok, budget: JSON.parse(sim.budget_json()) }, [buildings.buffer, parks.buffer, lots.buffer]);
         break;
       }
       case "public": {
@@ -235,7 +239,8 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         const ok = sim.set_public_at(m.x, m.y, here === m.kind ? 0 : m.kind);
         const buildings = sim.buildings();
         const parks = sim.parks();
-        post({ type: "land", buildings, parks, ok, budget: JSON.parse(sim.budget_json()) }, [buildings.buffer, parks.buffer]);
+        const lots = sim.lots();
+        post({ type: "land", buildings, parks, lots, ok, budget: JSON.parse(sim.budget_json()) }, [buildings.buffer, parks.buffer, lots.buffer]);
         break;
       }
       case "policy":

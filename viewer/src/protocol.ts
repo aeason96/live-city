@@ -153,6 +153,10 @@ export type FromWorker =
       lines: Line[];
       drawn: DrawnLine[];
       stations: Station[];
+      /** 8 floats per lot: see `Sim.lots`. */
+      lots: Float32Array;
+      /** How the city builds on a lot: see `Sim.public_forms`. */
+      publicForms: number[];
       canUndo: boolean;
       editable: boolean;
       worldSize: number;
@@ -181,7 +185,7 @@ export type FromWorker =
    * After a park edit: the buildings and parks now, and whether anything
    * changed. Today's traffic carries on as it was.
    */
-  | { type: "land"; buildings: Float32Array; parks: Float32Array; ok: boolean; budget: Budget }
+  | { type: "land"; buildings: Float32Array; parks: Float32Array; lots: Float32Array; ok: boolean; budget: Budget }
   /** The lot inspector's answer: the lot's corners (metres) and report, or none under that point. */
   | { type: "lot"; outline: number[]; report: LotReport | null }
   | {
