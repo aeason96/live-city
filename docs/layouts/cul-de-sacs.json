@@ -1,0 +1,26 @@
+{
+  "format": "live-city-layout", "version": 1, "name": "Cul-de-sacs", "seed": 31, "base_jobs": 1500,
+  "roads": [
+    { "kind": "Avenue", "shape": "straight", "from": [2000, 2400], "to": [3000, 2400] },
+    { "kind": "Local", "shape": "straight", "from": [2000, 2000], "to": [3000, 2000] },
+    { "kind": "Local", "shape": "straight", "from": [2000, 2200], "to": [3000, 2200] },
+    { "kind": "Local", "shape": "straight", "from": [2000, 2600], "to": [3000, 2600] },
+    { "kind": "Local", "shape": "straight", "from": [2000, 2800], "to": [3000, 2800] },
+    { "kind": "Local", "shape": "straight", "from": [2000, 2000], "to": [2000, 2800] },
+    { "kind": "Local", "shape": "straight", "from": [2200, 2000], "to": [2200, 2800] },
+    { "kind": "Local", "shape": "straight", "from": [2400, 2000], "to": [2400, 2800] },
+    { "kind": "Local", "shape": "straight", "from": [2600, 2000], "to": [2600, 2800] },
+    { "kind": "Local", "shape": "straight", "from": [2800, 2000], "to": [2800, 2800] },
+    { "kind": "Local", "shape": "straight", "from": [3000, 2000], "to": [3000, 2800] },
+    { "kind": "Local", "shape": "straight", "from": [2100, 2200], "to": [2100, 2320] },
+    { "kind": "Local", "shape": "straight", "from": [2500, 2200], "to": [2500, 2320] },
+    { "kind": "Local", "shape": "straight", "from": [2900, 2200], "to": [2900, 2320] },
+    { "kind": "Local", "shape": "straight", "from": [2300, 2600], "to": [2300, 2720] },
+    { "kind": "Local", "shape": "straight", "from": [2700, 2600], "to": [2700, 2720] },
+    { "kind": "Local", "shape": "straight", "from": [2300, 2000], "to": [2300, 2120] },
+    { "kind": "Alley", "shape": "straight", "from": [2700, 2000], "to": [2700, 2110] },
+    { "kind": "Avenue", "shape": "straight", "from": [3000, 2400], "to": [3200, 2400] },
+    { "kind": "Local", "shape": "straight", "from": [2000, 2600], "to": [1840, 2600] },
+    { "kind": "Local", "shape": "straight", "from": [2600, 2800], "to": [2600, 2950] }
+  ]
+}

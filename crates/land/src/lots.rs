@@ -451,7 +451,98 @@ pub fn frontage_lots(
             );
         }
     }
+    // Dead ends: the street's sides stop level with its end, so the land
+    // round the end is laid out as a fan of lots facing the turning head,
+    // one looking straight down the street and one on each side of it
+    // set at an angle, as round a real cul-de-sac.
+    for (v, list) in around.iter().enumerate() {
+        let [out] = list[..] else {
+            continue;
+        };
+        let h = out ^ 1;
+        let i = h / 2;
+        if !streets[i].frontage {
+            continue;
+        }
+        fan_round_end(
+            pos(v as NodeId),
+            dir(h),
+            v as NodeId,
+            i,
+            widths(i).0,
+            &mut placed,
+            &grid,
+            &params,
+        );
+    }
     placed.lots
+}
+
+/// How far behind the turning head a fan lot at a dead end may sit, more
+/// than the street's own setback, metres: room for a front garden.
+const MAX_FAN_YARD_M: f32 = 12.0;
+
+/// Lots round the end `end` of street `own`, which arrives there heading
+/// `d`: one straight ahead, then one each side at whichever angle lets it
+/// stand nearest the turning head. Each stands as close in as it can
+/// without touching the street or any lot already laid out.
+#[allow(clippy::too_many_arguments)]
+fn fan_round_end(
+    end: P,
+    d: P,
+    node: NodeId,
+    own: usize,
+    frontage: f32,
+    placed: &mut Placed,
+    grid: &Grid,
+    params: &LotParams,
+) {
+    let setback = grid.streets[own].setback_m;
+    let turn = |deg: f32| {
+        let (s, c) = deg.to_radians().sin_cos();
+        [d[0] * c - d[1] * s, d[0] * s + d[1] * c]
+    };
+    let s = &grid.streets[own];
+    // A lot facing the end from direction `u`, its front `r` from the end;
+    // its depth runs out along `u`, the left of the front's direction.
+    let fan_lot = |u: P, r: f32| -> Option<Lot> {
+        let along = [u[1], -u[0]];
+        let mid = add(end, mul(u, r));
+        let half = mul(along, 0.5 * frontage);
+        let reach = grid.ray(mid, u, own, 2.0 * params.depth_m + 30.0);
+        let depth = params.depth_m.min(reach * 0.5);
+        (depth >= params.min_depth_m).then_some(Lot {
+            node,
+            street: [s.a, s.b],
+            front: [sub(mid, half), add(mid, half)],
+            depth_m: depth,
+        })
+    };
+    // The nearest lot facing the end from direction `deg` that fits.
+    let nearest = |deg: f32, placed: &Placed| -> Option<Lot> {
+        let u = turn(deg);
+        (0..=(2.0 * MAX_FAN_YARD_M) as usize)
+            .map(|k| setback + 0.5 * k as f32)
+            .filter_map(|r| fan_lot(u, r))
+            .find(|lot| {
+                let rect = lot.corners();
+                !grid.hits_street(&rect, own) && placed.clear(&rect)
+            })
+    };
+    if let Some(lot) = nearest(0.0, placed) {
+        placed.try_add(lot, own, grid);
+    }
+    for sign in [1.0f32, -1.0] {
+        let best = (0..8)
+            .filter_map(|k| nearest(sign * (45.0 + 5.0 * k as f32), placed))
+            .min_by(|a, b| {
+                let r = |l: &Lot| len(sub(mul(add(l.front[0], l.front[1]), 0.5), end));
+                r(a).total_cmp(&r(b))
+            });
+        if let Some(lot) = best {
+            placed.try_add(lot, own, grid);
+        }
+    }
 }
 
 /// How to find a side's end nodes and where they are.
@@ -619,16 +710,26 @@ pub fn standing_lots(
                     (if along { err } else { f32::MAX }, i)
                 })
                 .filter(|&(err, _)| err < 0.3)
-                .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)))?
-                .1;
-            let street = [streets[own].a, streets[own].b];
-            // The front door opens onto the nearer end of that street.
-            let (a, b) = grid.segment(own);
-            let node = if len(sub(mid, a)) <= len(sub(mid, b)) {
-                street[0]
-            } else {
-                street[1]
+                .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)))
+                .map(|(_, i)| i);
+            let (own, node) = match own {
+                Some(own) => {
+                    // The front door opens onto the nearer end of that street.
+                    let (a, b) = grid.segment(own);
+                    let s = &streets[own];
+                    (
+                        own,
+                        if len(sub(mid, a)) <= len(sub(mid, b)) {
+                            s.a
+                        } else {
+                            s.b
+                        },
+                    )
+                }
+                // A fan lot round a dead end still facing it.
+                None => fan_street(positions, streets, &candidates_near(&grid, &lot), &lot)?,
             };
+            let street = [streets[own].a, streets[own].b];
             [lot.depth_m, built.min(lot.depth_m)]
                 .into_iter()
                 .find_map(|depth| {
@@ -642,6 +743,56 @@ pub fn standing_lots(
                 })
         })
         .collect()
+}
+
+/// Streets near a lot's front, in order.
+fn candidates_near(grid: &Grid, lot: &Lot) -> Vec<usize> {
+    let near = |p: P, r: f32| [sub(p, [r, r]), add(p, [r, r])];
+    let mut c: Vec<usize> =
+        cells_of(&[near(lot.front[0], 30.0), near(lot.front[1], 30.0)].concat())
+            .iter()
+            .flat_map(|c| grid.cells.get(c).into_iter().flatten().copied())
+            .collect();
+    c.sort_unstable();
+    c.dedup();
+    c
+}
+
+/// The dead-end street a lot of a fan faces (see [`fan_round_end`]), and
+/// that end: the street ends at a node no other street reaches, and the
+/// lot's front is square to the way to that node, at least the street's
+/// setback from it, beyond the end and not too far off.
+fn fan_street(
+    positions: &[P],
+    streets: &[StreetSide],
+    candidates: &[usize],
+    lot: &Lot,
+) -> Option<(usize, NodeId)> {
+    let mid = mul(add(lot.front[0], lot.front[1]), 0.5);
+    let along = unit(sub(lot.front[1], lot.front[0]));
+    let degree = |v: NodeId| {
+        streets
+            .iter()
+            .filter(|s| s.a != s.b && (s.a == v || s.b == v))
+            .count()
+    };
+    candidates.iter().find_map(|&i| {
+        let s = &streets[i];
+        if !s.frontage {
+            return None;
+        }
+        [(s.b, s.a), (s.a, s.b)]
+            .into_iter()
+            .find_map(|(end, other)| {
+                let (e, o) = (positions[end as usize], positions[other as usize]);
+                let to = sub(mid, e);
+                let r = len(to);
+                let square = dot(unit(to), along).abs() < 0.02;
+                let ahead = dot(to, unit(sub(e, o))) > 0.0;
+                let near = (s.setback_m - 0.3..=s.setback_m + MAX_FAN_YARD_M + 0.3).contains(&r);
+                (square && ahead && near && degree(end) == 1).then_some((i, end))
+            })
+    })
 }
 
 /// The lots in `fresh` that overlap none of `kept`, in order.
@@ -1069,6 +1220,55 @@ mod tests {
             );
             assert!(lots.len() > inside.len(), "r {r}: the outside is lined too");
         }
+    }
+
+    #[test]
+    fn dead_ends_are_ringed_with_lots() {
+        // A lone street, a dead end at each end, of every kind with doors.
+        for (setback, lot_w) in [(6.5, None), (10.5, None), (2.0, Some(7.0))] {
+            let pos = vec![[0.0, 0.0], [200.0, 0.0]];
+            let streets = vec![StreetSide {
+                a: 0,
+                b: 1,
+                setback_m: setback,
+                frontage: true,
+                lot_frontage_m: lot_w,
+            }];
+            let lots = frontage_lots(&pos, &streets, LotParams::default());
+            check_clean(&pos, &streets, &lots);
+            for (end, x) in [(0u32, 0.0f32), (1, 200.0)] {
+                let past = |l: &&Lot| {
+                    let m = mul(add(l.front[0], l.front[1]), 0.5);
+                    (m[0] - 100.0).abs() > (x - 100.0).abs() && (m[0] - x).abs() < 30.0
+                };
+                let fan: Vec<&Lot> = lots.iter().filter(past).collect();
+                // Before, nothing stood beyond the end of the street.
+                assert_eq!(fan.len(), 3, "setback {setback}: {fan:?}");
+                assert!(fan.iter().all(|l| l.node == end));
+                // The middle one looks straight down the street.
+                assert!(fan.iter().any(|l| {
+                    let m = mul(add(l.front[0], l.front[1]), 0.5);
+                    m[1].abs() < 0.01 && ((m[0] - x).abs() - setback).abs() < 0.01
+                }));
+                // Each fan lot is found facing the street again.
+                let built: Vec<(Lot, f32)> = fan.iter().map(|&&l| (l, 12.0)).collect();
+                let kept = standing_lots(&pos, &streets, &built);
+                assert!(kept.iter().zip(&fan).all(|(k, l)| k.as_ref() == Some(*l)));
+            }
+        }
+    }
+
+    #[test]
+    fn no_fan_at_a_street_without_doors() {
+        let pos = vec![[0.0, 0.0], [200.0, 0.0]];
+        let streets = vec![StreetSide {
+            a: 0,
+            b: 1,
+            setback_m: 3.0,
+            frontage: false,
+            lot_frontage_m: None,
+        }];
+        assert!(frontage_lots(&pos, &streets, LotParams::default()).is_empty());
     }
 
     #[test]
