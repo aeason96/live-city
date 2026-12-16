@@ -88,7 +88,11 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   street. Drawing snaps to nodes, then to points on streets, then to 15°
   angle guides from the street being left, then to the grid.
 - Street kinds: local street, avenue, expressway, car-free street (wide,
-  paved, with trees) and alley. An alley is a narrow lane between
+  paved, with trees) and alley. A car-free street is a trail, like a
+  greenway or a promenade: no lot faces it, so buildings front the
+  streets either side and back onto it (as with an expressway). A lane
+  lined with doors is an alley. Where a car-free street meets another
+  street it opens onto that street's sidewalk, like an alley's mouth. An alley is a narrow lane between
   buildings, about 4 m wall to wall like a Tokyo yokocho: walking and
   cycling only (bikes at most 11 km/h), no trees, shopfronts right at the
   paving. Lots along an alley are about 7 m wide instead of 14 m, so it

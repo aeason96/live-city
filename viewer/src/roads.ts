@@ -181,15 +181,77 @@ export class Roads {
       return others.size;
     };
 
-    // Half the width, sidewalks included, of the widest street other than
-    // an alley meeting at node `n` (0 where only alleys meet).
-    const streetEdge = (n: number) => {
-      let r = 0;
-      for (const i of incident.get(n) ?? []) {
-        const k = streets[4 * i + 2];
-        if (k !== ALLEY) r = Math.max(r, CARRIAGEWAY_M[k] / 2 + SIDEWALK_M[k]);
+    // Unit vector from node `n` along street record `i`.
+    const away = (i: number, n: number): [number, number] => {
+      const [a, b] = [streets[4 * i], streets[4 * i + 1]];
+      const [nx, nz] = pos(n);
+      const [ox, oz] = pos(a === n ? b : a);
+      const l = Math.hypot(ox - nx, oz - nz) || 1;
+      return [(ox - nx) / l, (oz - nz) / l];
+    };
+    // Sine of the angle between streets `i` and `j` at node `n`: near 0
+    // where one runs straight on into the other.
+    const across = (i: number, j: number, n: number) => {
+      const [p, q] = [away(i, n), away(j, n)];
+      return Math.abs(p[0] * q[1] - p[1] * q[0]);
+    };
+    const IN_LINE = 0.34; // about 20 degrees
+
+    const pairOf = (i: number) => pairKey(streets[4 * i], streets[4 * i + 1]);
+    // Does street `i` run straight on through node `n` into another?
+    const through = (i: number, n: number) =>
+      (incident.get(n) ?? []).some((j) => pairOf(j) !== pairOf(i) && across(i, j, n) < IN_LINE);
+    // Between two paved streets (alleys and car-free streets), which one
+    // carries on through a junction and which opens onto it: a street
+    // running straight on through outranks one that ends there, then the
+    // wider outranks the narrower.
+    const rank = (i: number, n: number) => (through(i, n) ? 100 : 0) + CARRIAGEWAY_M[streets[4 * i + 2]];
+
+    // Where an alley or a car-free street opens onto a street at node `n`:
+    // how far from the node its paving stops, at the near edge of the
+    // street it meets there (sidewalks included), so that street's
+    // sidewalk and paving run on unbroken across its mouth. An alley
+    // opens onto any street but another alley, a car-free street onto any
+    // but another car-free street; between an alley and a car-free street
+    // the one that ends there (or the narrower) opens onto the other. A
+    // street it runs straight on into is no mouth. Returns the distance
+    // from the node at each offset across the street (offsets as in
+    // `band` along record `i` from its first node), so the paving's end
+    // follows the edge of a street it meets on the slant.
+    const mouthAt = (i: number, n: number): ((off: number) => number) => {
+      const kind = streets[4 * i + 2];
+      const none = () => 0;
+      if (kind !== ALLEY && kind !== CAR_FREE) return none;
+      const [d0x, d0z] = away(i, streets[4 * i]);
+      const [ux, uz] = away(i, n);
+      let best = { t: 0, f: none as (off: number) => number };
+      for (const j of incident.get(n) ?? []) {
+        const k = streets[4 * j + 2];
+        if (pairOf(j) === pairOf(i) || k === kind) continue;
+        if (k in PAVED && rank(j, n) <= rank(i, n)) continue;
+        const [ex, ez] = away(j, n);
+        const c = ex * uz - ez * ux;
+        if (Math.abs(c) < IN_LINE) continue;
+        const edge = CARRIAGEWAY_M[k] / 2 + SIDEWALK_M[k];
+        const t = edge / Math.abs(c);
+        const skew = (ex * d0x + ez * d0z) / c;
+        if (t > best.t) best = { t, f: (off) => Math.max(0, t - off * skew) };
       }
-      return r;
+      return best.f;
+    };
+
+    // Where just two streets of different kinds meet nearly in line, one
+    // runs straight on into the other: the two meet square, with no round
+    // junction disc. Returns the narrower of the two, or undefined.
+    const handover = (n: number): number | undefined => {
+      if (degree(n) !== 2) return undefined;
+      const list = incident.get(n) ?? [];
+      const i = list[0];
+      const j = list.find((r) => pairKey(streets[4 * r], streets[4 * r + 1]) !== pairKey(streets[4 * i], streets[4 * i + 1]));
+      if (j === undefined) return undefined;
+      const [ki, kj] = [streets[4 * i + 2], streets[4 * j + 2]];
+      if (ki === kj || across(i, j, n) >= IN_LINE) return undefined;
+      return CARRIAGEWAY_M[ki] <= CARRIAGEWAY_M[kj] ? i : j;
     };
 
     const side = new MeshBuilder();
@@ -234,12 +296,22 @@ export class Roads {
       }
       const [dx, dz] = [(bx - ax) / len, (bz - az) / len];
       const [nx, nz] = [-dz, dx];
-      // An alley's paving stops at the outer edge of the street it opens
-      // onto: the street's sidewalk runs on unbroken across its mouth.
-      const mouth = (n: number) => kind === ALLEY ? streetEdge(n) : 0;
-      const [m0, m1] = [mouth(a), len - mouth(b)];
+      // An alley's or car-free street's paving stops at the outer edge of
+      // the street it opens onto: the street's sidewalk runs on unbroken
+      // across its mouth.
+      const [mouthA, mouthB] = [mouthAt(i, a), mouthAt(i, b)];
+      const mouth = (n: number) => (n === a ? mouthA(0) : mouthB(0));
       const first = road.vertexCount;
-      if (m1 > m0) band(road, ax + dx * m0, az + dz * m0, ax + dx * m1, az + dz * m1, -half, half, Y.road, PAVED[kind] ?? ASPHALT);
+      if (mouthA(-half) + mouthB(-half) < len && mouthA(half) + mouthB(half) < len) {
+        const rows = Math.max(1, Math.ceil(len / step));
+        const cols = Math.max(1, Math.ceil((2 * half) / step));
+        road.sheet(rows, cols, (r, c) => {
+          const o = -half + (2 * half * c) / cols;
+          const [t0, t1] = [mouthA(o), len - mouthB(o)];
+          const t = t0 + ((t1 - t0) * r) / rows;
+          return [ax + dx * t - dz * o, az + dz * t + dx * o];
+        }, Y.road, PAVED[kind] ?? ASPHALT);
+      }
       this.drawn.push({ pair, first, count: road.vertexCount - first });
 
       // Lane lines stop short of junctions but run straight on through
@@ -335,13 +407,29 @@ export class Roads {
     for (const n of [...(ownNodes ?? incident.keys())].sort((p, q) => p - q)) {
       const list = incident.get(n)!;
       const [x, z] = pos(n);
+      // One street running on into another: only fill the sliver of a
+      // slight bend, under both, in the narrower street's colours.
+      const narrow = handover(n);
+      if (narrow !== undefined) {
+        const others = list.filter((i) => streets[4 * i + 2] !== streets[4 * narrow + 2]);
+        const k = streets[4 * narrow + 2];
+        const half = CARRIAGEWAY_M[k] / 2;
+        disc(side, x, z, 0, half, Y.side, PAVED[k] ?? ASPHALT);
+        const sideOf = (r: number) => CARRIAGEWAY_M[streets[4 * r + 2]] / 2 + SIDEWALK_M[streets[4 * r + 2]];
+        const sw = Math.min(sideOf(narrow), ...others.map(sideOf));
+        if (sw > half) disc(side, x, z, half, sw, Y.side, CONCRETE);
+        continue;
+      }
       // A junction of car-free streets is paved like the widest of them.
       const kinds = list.map((i) => streets[4 * i + 2]);
       const paved = kinds.every((k) => k in PAVED);
-      const surfaceColor = PAVED[kinds.reduce((a, k) => (CARRIAGEWAY_M[k] > CARRIAGEWAY_M[a] ? k : a), kinds[0])] ?? PAVING;
-      const sr = sideRadius.get(n)!;
-      const r = radius.get(n)!;
-      if (sr > r) disc(side, x, z, Math.max(0, r - 0.5), sr, Y.side, paved ? surfaceColor : CONCRETE);
+      // Paved only: sized and coloured like the street that carries on
+      // through, so a narrower lane it meets is not overhung.
+      const top = list.reduce((p, q) => (rank(q, n) > rank(p, n) ? q : p), list[0]);
+      const surfaceColor = PAVED[streets[4 * top + 2]] ?? PAVING;
+      const r = paved ? CARRIAGEWAY_M[streets[4 * top + 2]] / 2 : radius.get(n)!;
+      const sr = paved ? r : sideRadius.get(n)!;
+      if (sr > r) disc(side, x, z, Math.max(0, r - 0.5), sr, Y.side, CONCRETE);
       const first = road.vertexCount;
       disc(road, x, z, 0, r, Y.road, paved ? surfaceColor : ASPHALT);
       const pairs = list.map((i) => pairKey(streets[4 * i], streets[4 * i + 1]));
