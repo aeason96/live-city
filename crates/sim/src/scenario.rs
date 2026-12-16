@@ -105,6 +105,7 @@ pub fn all() -> Vec<Scenario> {
         alleys_fill_with_small_shops(),
         leisure_trips_go_somewhere(),
         towns_trade_commuters_with_the_region(),
+        alleys_cut_only_what_they_cross(),
     ]
 }
 
@@ -2743,6 +2744,128 @@ fn car_share(city: &City) -> f64 {
         .filter(|t| t.mode == TravelMode::Car)
         .count();
     cars as f64 / city.trips.len().max(1) as f64
+}
+
+fn alleys_cut_only_what_they_cross() -> Scenario {
+    Scenario {
+        name: "alleys_cut_only_what_they_cross",
+        description: "Alleys drawn through the blocks of a grown town knock down only the buildings standing where they meet the streets (at most two per alley mouth); every other building stays, none overlaps an alley, and new small buildings go up along the alleys.",
+        seed: 89,
+        days: 0,
+        build: |seed| alley_town(seed, false, 0),
+        measure: |city| {
+            use crate::StreetKind;
+            let mut city = City::blank(city.seed, 3_000);
+            for i in 0..=6 {
+                let v = i as f32 * 200.0;
+                let kind = if i == 3 { StreetKind::Avenue } else { StreetKind::Local };
+                city.draw_street([0.0, v], [1200.0, v], kind);
+                city.draw_street([v, 0.0], [v, 1200.0], kind);
+            }
+            for _ in 0..30 {
+                city.grow_day(0.1);
+            }
+            let before = city.land.buildings.len();
+            for i in 0..6 {
+                let v = i as f32 * 200.0 + 100.0;
+                for j in 0..6 {
+                    let (a, b) = (j as f32 * 200.0, j as f32 * 200.0 + 200.0);
+                    city.draw_street([a, v], [b, v], StreetKind::Alley);
+                    city.draw_street([v, a], [v, b], StreetKind::Alley);
+                }
+            }
+            let after = city.land.buildings.len();
+            // The oracle: no building comes nearer an alley's centre line
+            // than its 2 m setback.
+            let pos = city.network.positions();
+            let g = &city.network;
+            let mut alleys = Vec::new();
+            for a in 0..g.node_count() as u32 {
+                for e in g.out_edges(a) {
+                    if a < e.to && StreetKind::of_edge(e) == StreetKind::Alley {
+                        alleys.push((pos[a as usize], pos[e.to as usize]));
+                    }
+                }
+            }
+            // Where an alley meets a street lined with lots: the one place
+            // it must cut through the street's frontage.
+            let mouths = (0..g.node_count() as u32)
+                .filter(|&n| {
+                    let kinds: Vec<_> = g.out_edges(n).iter().map(StreetKind::of_edge).collect();
+                    kinds.contains(&StreetKind::Alley) && kinds.iter().any(|&k| k != StreetKind::Alley && k.has_frontage())
+                })
+                .count();
+            let land = &city.land;
+            let near = |p: [f32; 2], (a, b): ([f32; 2], [f32; 2])| {
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
+            };
+            let overlapping = land
+                .buildings
+                .iter()
+                .filter(|b| {
+                    let p = &land.parcels[b.parcel as usize];
+                    let lot = lc_land::Lot {
+                        node: p.node,
+                        street: p.street,
+                        front: p.front,
+                        depth_m: land.built_depth(b),
+                    };
+                    let c = lot.corners();
+                    // Corners, edge midpoints and the centre.
+                    let mid = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                    let probes = [c[0], c[1], c[2], c[3], mid(c[0], c[1]), mid(c[1], c[2]), mid(c[2], c[3]), mid(c[3], c[0]), mid(c[0], c[2])];
+                    probes.iter().any(|&q| alleys.iter().any(|&s| near(q, s) < 1.7))
+                })
+                .count();
+            for _ in 0..15 {
+                city.grow_day(0.1);
+            }
+            let on_alley = city
+                .land
+                .buildings
+                .iter()
+                .filter(|b| {
+                    let [a, b] = city.land.parcels[b.parcel as usize].street;
+                    city.network
+                        .out_edges(a)
+                        .iter()
+                        .any(|e| e.to == b && StreetKind::of_edge(e) == StreetKind::Alley)
+                })
+                .count();
+            let mut m = Metrics::default();
+            m.set("buildings_before_alleys", before as f64);
+            m.set("buildings_after_alleys", after as f64);
+            m.set("demolished_share", 1.0 - after as f64 / before.max(1) as f64);
+            m.set("alley_mouths", mouths as f64);
+            m.set("buildings_overlapping_an_alley", overlapping as f64);
+            m.set("buildings_15_days_later", city.land.buildings.len() as f64);
+            m.set("buildings_on_alleys_15_days_later", on_alley as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("buildings_before_alleys") < 200.0 {
+                return Err("the town barely grew before the alleys".into());
+            }
+            // At most the two buildings either side of each alley mouth.
+            let gone = g("buildings_before_alleys") - g("buildings_after_alleys");
+            if gone > 2.0 * g("alley_mouths") || g("demolished_share") > 0.25 {
+                return Err(format!(
+                    "drawing alleys knocked down {gone} buildings at {} alley mouths",
+                    g("alley_mouths")
+                ));
+            }
+            if g("buildings_overlapping_an_alley") > 0.0 {
+                return Err(format!("{} buildings stand in an alley", g("buildings_overlapping_an_alley")));
+            }
+            if g("buildings_on_alleys_15_days_later") < 20.0 {
+                return Err("nothing was built along the new alleys".into());
+            }
+            Ok(())
+        },
+    }
 }
 
 #[cfg(test)]

@@ -345,6 +345,65 @@ pub fn frontage_lots(
     lots
 }
 
+/// Which existing lots can stay as they are after the streets changed.
+/// `old` holds each built lot and how deep its building reaches back from
+/// the street. A lot stays if its front still lies along a street that
+/// buildings may face, at that street's setback, and nothing of the
+/// building reaches into any street: a new alley through a block takes
+/// only the land it needs. The lot keeps its depth if that is still clear
+/// of every street, else it shrinks to the building. Each kept lot faces
+/// the street it now lies along (a street split by a new junction gives
+/// it a new pair of end nodes).
+pub fn standing_lots(
+    positions: &[[f32; 2]],
+    streets: &[StreetSide],
+    old: &[(Lot, f32)],
+) -> Vec<Option<Lot>> {
+    let grid = Grid::new(positions, streets);
+    old.iter()
+        .map(|&(lot, built)| {
+            let mid = mul(add(lot.front[0], lot.front[1]), 0.5);
+            // The frontage street: the one whose setback line the front
+            // runs along, with the lot on its far side.
+            let own = (0..streets.len())
+                .filter(|&i| streets[i].frontage)
+                .map(|i| {
+                    let (a, b) = grid.segment(i);
+                    let d = unit(sub(b, a));
+                    // Distance from the street's line (fronts of corner lots
+                    // run on past its ends), with the front's middle along it.
+                    let off = |p: P| (cross(d, sub(p, a)).abs() - streets[i].setback_m).abs();
+                    let t = dot(sub(mid, a), d);
+                    let along = (-0.01..=len(sub(b, a)) + 0.01).contains(&t);
+                    let err = off(mid).max(off(lot.front[0])).max(off(lot.front[1]));
+                    (if along { err } else { f32::MAX }, i)
+                })
+                .filter(|&(err, _)| err < 0.3)
+                .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)))?
+                .1;
+            let street = [streets[own].a, streets[own].b];
+            // The front door opens onto the nearer end of that street.
+            let (a, b) = grid.segment(own);
+            let node = if len(sub(mid, a)) <= len(sub(mid, b)) {
+                street[0]
+            } else {
+                street[1]
+            };
+            [lot.depth_m, built.min(lot.depth_m)]
+                .into_iter()
+                .find_map(|depth| {
+                    let l = Lot {
+                        node,
+                        street,
+                        depth_m: depth,
+                        ..lot
+                    };
+                    (!grid.hits_street(&l.corners(), own)).then_some(l)
+                })
+        })
+        .collect()
+}
+
 const CELL_M: f32 = 50.0;
 
 fn cells_of(poly: &[P]) -> Vec<(i32, i32)> {

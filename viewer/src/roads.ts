@@ -138,6 +138,17 @@ export class Roads {
       return others.size;
     };
 
+    // Half the width, sidewalks included, of the widest street other than
+    // an alley meeting at node `n` (0 where only alleys meet).
+    const streetEdge = (n: number) => {
+      let r = 0;
+      for (const i of incident.get(n) ?? []) {
+        const k = streets[4 * i + 2];
+        if (k !== ALLEY) r = Math.max(r, CARRIAGEWAY_M[k] / 2 + SIDEWALK_M[k]);
+      }
+      return r;
+    };
+
     const side = new MeshBuilder();
     const road = new MeshBuilder();
     const mark = new MeshBuilder();
@@ -183,14 +194,18 @@ export class Roads {
         band(side, ax, az, bx, bz, half - 0.5, half + sw, Y.side, SIDE_COLOR[kind]);
         band(side, ax, az, bx, bz, -half - sw, -half + 0.5, Y.side, SIDE_COLOR[kind]);
       }
-      band(road, ax, az, bx, bz, -half, half, Y.road, PAVED[kind] ?? ASPHALT);
-      this.streetVerts[2 * i + 1] = road.vertexCount - this.streetVerts[2 * i];
-
       const [dx, dz] = [(bx - ax) / len, (bz - az) / len];
       const [nx, nz] = [-dz, dx];
+      // An alley's paving stops at the outer edge of the street it opens
+      // onto: the street's sidewalk runs on unbroken across its mouth.
+      const mouth = (n: number) => kind === ALLEY ? streetEdge(n) : 0;
+      const [m0, m1] = [mouth(a), len - mouth(b)];
+      if (m1 > m0) band(road, ax + dx * m0, az + dz * m0, ax + dx * m1, az + dz * m1, -half, half, Y.road, PAVED[kind] ?? ASPHALT);
+      this.streetVerts[2 * i + 1] = road.vertexCount - this.streetVerts[2 * i];
+
       // Lane lines stop short of junctions but run straight on through
       // the joints of a curve (nodes where just two streets meet).
-      const inset = (n: number) => (degree(n) === 2 ? 0 : (radius.get(n) ?? 0) + 0.5);
+      const inset = (n: number) => (kind === ALLEY ? mouth(n) : degree(n) === 2 ? 0 : (radius.get(n) ?? 0) + 0.5);
       const t0 = inset(a);
       const t1 = len - inset(b);
       const at = (t: number, off: number): [number, number] => [ax + dx * t + nx * off, az + dz * t + nz * off];
