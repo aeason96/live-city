@@ -770,6 +770,8 @@ impl City {
     /// Leisure (parks and plazas) is left as configured.
     pub fn refresh_opportunities(&mut self) {
         let n = self.network.node_count();
+        // Nobody shops or works in a building still going up.
+        let day = self.day();
         let to_list = |v: Vec<f32>| -> Vec<(u32, f32)> {
             v.into_iter()
                 .enumerate()
@@ -777,13 +779,13 @@ impl City {
                 .map(|(i, a)| (i as u32, a))
                 .collect()
         };
-        let retail = self.land.floor_by_node(Use::Retail, n);
+        let retail = self.land.open_floor_by_node(Use::Retail, n, day);
         if retail.iter().any(|&a| a > 0.0) {
             self.opportunities.shop = to_list(retail.clone());
             self.opportunities.eat = to_list(retail);
         }
-        let office = self.land.floor_by_node(Use::Office, n);
-        let civic = self.land.floor_by_node(Use::Civic, n);
+        let office = self.land.open_floor_by_node(Use::Office, n, day);
+        let civic = self.land.open_floor_by_node(Use::Civic, n, day);
         let errand: Vec<f32> = office
             .iter()
             .zip(&civic)
@@ -794,8 +796,8 @@ impl City {
         }
         // Leisure: going out (cafes, bars, cinemas: retail floor), sport,
         // libraries and halls (civic), and visiting friends at home.
-        let homes = self.land.units_by_node(Use::Housing, n);
-        let retail = self.land.floor_by_node(Use::Retail, n);
+        let homes = self.land.open_units_by_node(Use::Housing, n, day);
+        let retail = self.land.open_floor_by_node(Use::Retail, n, day);
         let leisure: Vec<f32> = retail
             .iter()
             .zip(&civic)
@@ -807,22 +809,26 @@ impl City {
         }
     }
 
-    /// Vacant homes per node: housing units minus households living there.
+    /// Vacant homes per node: housing units in finished buildings minus
+    /// households living there. Homes still under construction take
+    /// nobody (see [`lc_land::Building::is_open`]).
     pub fn vacant_homes(&self) -> Vec<f32> {
         let n = self.network.node_count();
-        let mut v = self.land.units_by_node(Use::Housing, n);
+        let mut v = self.land.open_units_by_node(Use::Housing, n, self.day());
         for &home in &self.population.hh_home {
             v[home as usize] -= 1.0;
         }
         v
     }
 
-    /// Vacant jobs per node: workplace units minus workers employed there.
+    /// Vacant jobs per node: workplace units in finished buildings minus
+    /// workers employed there.
     pub fn vacant_jobs(&self) -> Vec<f32> {
         let n = self.network.node_count();
+        let day = self.day();
         let mut v = vec![0f32; n];
         for u in [Use::Retail, Use::Office, Use::Workshop, Use::Civic] {
-            for (a, b) in v.iter_mut().zip(self.land.units_by_node(u, n)) {
+            for (a, b) in v.iter_mut().zip(self.land.open_units_by_node(u, n, day)) {
                 *a += b;
             }
         }
