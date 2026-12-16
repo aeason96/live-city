@@ -30,9 +30,8 @@ pub const MAGIC: &[u8; 4] = b"LCSV";
 /// Version of the save format this build writes and reads.
 pub const SAVE_VERSION: u32 = 1;
 
-/// Deflate level. The fastest: a 50-day demo town (8,000 people, with the
-/// day's traffic for replay) saves to about 3.8 MB in 0.1 s, where zlib's
-/// default level 6 takes six times as long for a file 15% smaller.
+/// Deflate level. The fastest, which costs a little size: zlib's default
+/// level 6 takes six times as long for a file 15% smaller.
 const LEVEL: u8 = 1;
 
 /// Why a save could not be loaded.
@@ -111,17 +110,80 @@ pub fn load(bytes: &[u8]) -> Result<City, LoadError> {
     rmp_serde::from_slice(&packed).map_err(|e| LoadError::Corrupt(e.to_string()))
 }
 
+/// [`City::terrain`] in a save: generated land as how it was generated
+/// (its grid without heights), hand-made land in full. Older saves that
+/// list every height load as they are.
+pub(crate) mod compact_terrain {
+    use crate::Terrain;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize)]
+    struct Compact<'a> {
+        origin: [f32; 2],
+        cell_m: f32,
+        nx: usize,
+        ny: usize,
+        ground: &'a [f32],
+        water: &'a [f32],
+        source: Option<lc_network::terrain::TerrainSource>,
+    }
+
+    pub fn serialize<S: Serializer>(t: &Option<Terrain>, s: S) -> Result<S::Ok, S::Error> {
+        let Some(t) = t else {
+            return s.serialize_none();
+        };
+        // Only land that comes out the same when generated again is left
+        // to be generated.
+        let regenerable = t
+            .regenerate()
+            .is_some_and(|g| g.ground == t.ground && g.water == t.water);
+        let (ground, water): (&[f32], &[f32]) = if regenerable {
+            (&[], &[])
+        } else {
+            (&t.ground, &t.water)
+        };
+        s.serialize_some(&Compact {
+            origin: t.origin,
+            cell_m: t.cell_m,
+            nx: t.nx,
+            ny: t.ny,
+            ground,
+            water,
+            source: t.source,
+        })
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Terrain>, D::Error> {
+        let Some(mut t) = Option::<Terrain>::deserialize(d)? else {
+            return Ok(None);
+        };
+        if t.ground.is_empty() {
+            let g = t
+                .regenerate()
+                .ok_or_else(|| serde::de::Error::custom("land with neither heights nor a seed"))?;
+            if (g.nx, g.ny) != (t.nx, t.ny) {
+                return Err(serde::de::Error::custom(
+                    "generated land does not fit its grid",
+                ));
+            }
+            t = g;
+        }
+        Ok(Some(t))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scenario::sandbox_town;
+    use crate::Terrain;
 
     /// Everything a day leaves behind that the next days build on, in a
     /// form two cities can be compared by.
     fn fingerprint(c: &City) -> String {
         let s = c.last_day.as_ref();
         format!(
-            "day {} now {} households {} people {} buildings {:?} trips {} car_weights {:?} stats {:?} budget {:?}",
+            "day {} now {} households {} people {} buildings {:?} car_weights {:?} stats {:?} plans {:?}",
             c.day(),
             c.now,
             c.population.household_count(),
@@ -131,10 +193,9 @@ mod tests {
                 .iter()
                 .map(|b| (b.parcel, b.floors, b.built_day))
                 .collect::<Vec<_>>(),
-            c.trips.len(),
             c.car_weights,
             s.map(|s| (s.car_trips, s.mean_car_minutes, &s.link_volume)),
-            c.budget(),
+            c.population.p_plan,
         )
     }
 
@@ -162,10 +223,18 @@ mod tests {
         // Saving the loaded city gives the same bytes: nothing was lost.
         assert_eq!(save(&loaded, ""), bytes);
 
+        // Working today out again to show it changes nothing that follows.
+        assert!(loaded.replay_today());
+        assert!(loaded.last_drive.is_some() && loaded.last_foot.is_some());
+        // The same day, though planned with what drivers learned from it.
+        assert!(!loaded.trips.is_empty());
+        assert_eq!(fingerprint(&loaded), fingerprint(&city));
+
         for _ in 0..3 {
             city.live_day(0.1);
             loaded.live_day(0.1);
             assert_eq!(fingerprint(&loaded), fingerprint(&city));
+            assert_eq!(loaded.trips, city.trips);
         }
     }
 
@@ -183,12 +252,21 @@ mod tests {
         assert_eq!(loaded.lines, city.lines);
         assert_eq!(loaded.stations, city.stations);
         assert_eq!(loaded.node_heights, city.node_heights);
-        // The day's recorded traffic comes along, for the viewer to replay.
-        let t = 8 * 3_600_000;
-        assert_eq!(
-            loaded.last_drive.as_ref().map(|d| d.cars_at(t)),
-            city.last_drive.as_ref().map(|d| d.cars_at(t))
-        );
+        // The land is stored as its seed, not its heights.
+        let bytes = save(&city, "");
+        let mut by_hand = load(&bytes).unwrap();
+        by_hand.terrain.as_mut().unwrap().source = None;
+        let heights = 4 * city.terrain.as_ref().unwrap().ground.len();
+        assert!(save(&by_hand, "").len() > bytes.len() + heights / 4);
+        // Today's traffic is not saved, but can be worked out again.
+        assert!(loaded.last_drive.is_none());
+        assert!(loaded.replay_today());
+        assert!(!loaded
+            .last_drive
+            .as_ref()
+            .unwrap()
+            .cars_at(8 * 3_600_000)
+            .is_empty());
         // Edits still work on a loaded city, and give the same streets.
         let n = city.network.node_count() as u32;
         assert_eq!(
@@ -198,6 +276,15 @@ mod tests {
         city.live_day(0.1);
         loaded.live_day(0.1);
         assert_eq!(fingerprint(&loaded), fingerprint(&city));
+    }
+
+    #[test]
+    fn hand_made_land_is_saved_in_full() {
+        let terrain = Terrain::from_fn([0.0, 0.0], 1_000.0, 25.0, |[x, y]| {
+            (x * 0.01, if y < 100.0 { 2.0 } else { 0.0 })
+        });
+        let city = City::blank_on(2, 100, terrain.clone());
+        assert_eq!(load(&save(&city, "")).unwrap().terrain, Some(terrain));
     }
 
     #[test]

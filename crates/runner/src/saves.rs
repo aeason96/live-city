@@ -15,13 +15,19 @@ pub fn read(path: &Path) -> Result<City, String> {
 /// lists it with a name and day.
 pub fn write(city: &City, name: &str, path: &Path) -> Result<(), String> {
     let label = format!(
-        "{{\"name\":{:?},\"savedAt\":0,\"day\":{},\"people\":{},\"households\":{},\"buildings\":{},\"clock\":0,\"traffic\":false,\"kind\":\"demo\",\"seed\":{}}}",
+        "{{\"name\":{:?},\"savedAt\":0,\"day\":{},\"people\":{},\"households\":{},\"buildings\":{},\"clock\":0,\"traffic\":false,\"kind\":\"demo\",\"seed\":{}{}}}",
         name,
         city.day(),
         city.population.person_count(),
         city.population.household_count(),
         city.land.buildings.len(),
         city.seed,
+        // The land, numbered as the viewer's land menu, so it shows it.
+        city.terrain
+            .as_ref()
+            .and_then(|t| t.source)
+            .and_then(|s| Landform::ALL.iter().position(|&f| f == s.landform))
+            .map_or(String::new(), |i| format!(",\"landform\":{i}")),
     );
     std::fs::write(path, save::save(city, &label)).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -66,4 +72,57 @@ pub fn day_metrics(city: &City) -> Metrics {
     }
     m.set("budget_balance", city.budget().balance());
     m
+}
+
+/// Grows every showcase city (or just `only`) from its layout file in
+/// `from`: [`lc_sim::showcase::Showcase::days`] days of growth. Writes
+/// `<id>.livecity` to `to`, and `index.json` listing them for the viewer.
+/// With `only` set to an id, grows just that city and writes no index
+/// (so several can grow at once); `only` = `index` writes just the index.
+pub fn showcases(from: &Path, to: &Path, only: Option<&str>) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let mut index = Vec::new();
+    for s in lc_sim::showcase::all() {
+        let file = format!("{}.livecity", s.id);
+        if only.is_none_or(|id| id == s.id) {
+            let path = from.join(format!("{}.json", s.id));
+            let json =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut city = lc_sim::layout::build_json(&json)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            // Grown only: the viewer works out the first day's traffic
+            // when it opens, and the file stays a third the size.
+            for _ in 0..s.days {
+                city.grow_day(0.1);
+            }
+            write(&city, s.name, &to.join(&file))?;
+            let size = std::fs::metadata(to.join(&file))
+                .map(|m| m.len())
+                .unwrap_or(0);
+            println!(
+                "{}: day {}, {} people, {} buildings, {} KB",
+                s.id,
+                city.day(),
+                city.population.person_count(),
+                city.land.buildings.len(),
+                size / 1024
+            );
+        }
+        index.push(format!(
+            "  {{\"id\": {:?}, \"name\": {:?}, \"blurb\": {:?}, \"land\": {:?}, \"days\": {}, \"file\": {:?}}}",
+            s.id,
+            s.name,
+            s.blurb,
+            format!("{:?}", s.landform),
+            s.days,
+            file
+        ));
+    }
+    if only.is_some_and(|o| o != "index") {
+        // One of several growing side by side: the index is written once,
+        // after them all.
+        return Ok(());
+    }
+    let list = format!("[\n{}\n]\n", index.join(",\n"));
+    std::fs::write(to.join("index.json"), list).map_err(|e| format!("{}: {e}", to.display()))
 }

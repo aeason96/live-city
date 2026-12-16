@@ -20,7 +20,7 @@ pub const SHAPE_FREEFORM: u32 = 2;
 pub const SHAPE_CIRCLE: u32 = 3;
 
 /// Floats per building record in [`Sim::buildings`].
-pub const BUILDING_STRIDE: usize = 13;
+pub const BUILDING_STRIDE: usize = 15;
 /// Floats per mover position: `[x, y, dir_x, dir_y]`.
 pub const MOVER_STRIDE: usize = 4;
 /// Floats per car record in [`Sim::cars_at`]: a mover plus the car's id.
@@ -138,8 +138,8 @@ impl Sim {
     }
 
     /// A city from a save file made by [`Sim::save`]. It carries on
-    /// exactly where the saved one was: same day, same people, the same
-    /// traffic replaying. Fails with a message the viewer can show when
+    /// exactly where the saved one was: same day, same people. Today's
+    /// trips are not saved: call [`Sim::replay_today`] to show them. Fails with a message the viewer can show when
     /// the file is not a save, is damaged, or comes from another version
     /// of the save format.
     pub fn load(bytes: &[u8]) -> Result<Sim, String> {
@@ -469,14 +469,18 @@ impl Sim {
 
     /// One record per building, [`BUILDING_STRIDE`] floats each:
     /// `[x0, y0, x1, y1, lot_depth_m, footprint_m2, floors, housing_m2,
-    /// retail_m2, office_m2, workshop_m2, civic_m2, built_day]`, where
-    /// `built_day` is the day whose night it went up in: buildings put up
-    /// overnight before [`Sim::day`] `d` carry `d - 1`. The lot's front edge
+    /// retail_m2, office_m2, workshop_m2, civic_m2, built_day, wealth,
+    /// lane]`, where `built_day` is the day whose night it went up in:
+    /// buildings put up overnight before [`Sim::day`] `d` carry `d - 1`;
+    /// `wealth` is how well off its neighbourhood is, 0..1 (see
+    /// `City::area_wealth`); `lane` is 1 on a lot no van can reach (an
+    /// alley), else 0. The lot's front edge
     /// runs along the sidewalk from (x0, y0) to (x1, y1); the lot reaches
     /// `lot_depth_m` back from it, on the left of that direction.
     pub fn buildings(&self) -> Vec<f32> {
         let land = &self.city.land;
         let mut out = Vec::with_capacity(land.buildings.len() * BUILDING_STRIDE);
+        let wealth = self.city.area_wealth();
         for b in &land.buildings {
             let p = &land.parcels[b.parcel as usize];
             let [[x0, y0], [x1, y1]] = p.front;
@@ -485,6 +489,8 @@ impl Sim {
                 out.push(b.floor_m2[u.index()]);
             }
             out.push(b.built_day as f32);
+            out.push(wealth[b.parcel as usize]);
+            out.push(if p.vehicle_access { 0.0 } else { 1.0 });
         }
         out
     }
@@ -545,8 +551,7 @@ impl Sim {
     }
 
     /// The summary of today's traffic, as [`Sim::live_day`] returned it,
-    /// if today's traffic has been worked out (as in a city just loaded
-    /// from a save); empty otherwise.
+    /// if today's traffic has been worked out; empty otherwise.
     pub fn today_json(&self) -> String {
         match &self.city.last_day {
             Some(s) if s.day == self.city.day() && self.city.last_drive.is_some() => {
@@ -554,6 +559,18 @@ impl Sim {
             }
             _ => String::new(),
         }
+    }
+
+    /// Plans and drives today's trips again to show them, as after
+    /// loading a save (which keeps no trips), without learning from them:
+    /// the days after go exactly as they would have. Returns today's
+    /// summary as [`Sim::today_json`] does, or empty if today has had no
+    /// traffic day.
+    pub fn replay_today(&mut self) -> String {
+        if !self.city.replay_today() {
+            return String::new();
+        }
+        self.today_json()
     }
 
     /// Today's traffic again (after an edit), without moving the clock.
@@ -1221,6 +1238,7 @@ mod tests {
             let floor: f32 = r[7..12].iter().sum();
             assert!(r[12] <= sim.day() as f32, "built on a past day");
             assert!(floor > 0.0 && floor <= r[5] * r[6] * 1.001);
+            assert!((0.0..=1.0).contains(&r[13]) && (r[14] == 0.0 || r[14] == 1.0));
         }
     }
 
@@ -1662,13 +1680,19 @@ mod tests {
         assert_eq!(loaded.policies_json(), sim.policies_json());
         assert_eq!(loaded.signals(), sim.signals());
         assert!(loaded.editable());
-        // Today's traffic replays at once, without working the day out again.
+        // Today's traffic is not saved: it is planned again to be shown.
         let t = 8.0 * 3.6e6;
-        assert_eq!(cars(&mut loaded, t, 1.0), cars(&mut sim, t, 1.0));
-        assert_eq!(people(&mut loaded, t, 1.0), people(&mut sim, t, 1.0));
+        assert!(loaded.today_json().is_empty());
+        assert!(cars(&mut loaded, t, 1.0).is_empty());
+        // The day's numbers as they were; the trips planned again from
+        // what drivers have learned since, so a few differ.
+        let replayed: String = loaded.replay_today();
+        assert!(
+            replayed.starts_with(&sim.today_json()[..sim.today_json().find("\"trips\"").unwrap()])
+        );
+        assert!(!cars(&mut loaded, t, 1.0).is_empty());
+        assert!(!people(&mut loaded, t, 1.0).is_empty());
         assert_eq!(loaded.transit_at(t), sim.transit_at(t));
-        assert!(!loaded.today_json().is_empty());
-        assert_eq!(loaded.today_json(), sim.today_json());
         // And tomorrow is the same day in both.
         assert_eq!(loaded.live_day(), sim.live_day());
         assert_eq!(loaded.buildings(), sim.buildings());

@@ -8,6 +8,7 @@ pub mod foot;
 pub mod layout;
 pub mod save;
 pub mod scenario;
+pub mod showcase;
 
 pub use editor::{LineSpec, Station};
 pub use lc_network::curve::Shape;
@@ -33,6 +34,9 @@ pub const RECONSIDER_CARS_EVERY: u64 = 50;
 
 /// Fixed movement tick. All simulation steps advance by exactly this much.
 pub const TICK_MS: SimTime = MS_PER_SECOND;
+
+/// Side of the cells households are averaged over for [`City::area_wealth`], metres.
+pub const WEALTH_CELL_M: f32 = 140.0;
 
 /// The full state of one city. Everything the simulation knows lives here,
 /// so a save file is a serialization of this struct.
@@ -66,7 +70,9 @@ pub struct City {
     pub incommuters: Vec<(NodeId, NodeId)>,
     pub opportunities: Opportunities,
     pub choice: ChoiceParams,
-    /// Trips planned for the current day.
+    /// Trips planned for the current day. Not saved: worked out again by
+    /// [`City::replay_today`] (or the next day) after loading.
+    #[serde(skip)]
     pub trips: Vec<Trip>,
     /// Driving time per edge (ms) that people expect, learned from
     /// previous days. Starts at free flow.
@@ -80,9 +86,12 @@ pub struct City {
     /// When true, traffic days keep every car's link exit times in
     /// [`City::last_drive`] so a viewer can replay the day.
     pub record_drives: bool,
+    /// Not saved, like [`City::trips`].
+    #[serde(skip)]
     pub last_drive: Option<RecordedDrive>,
     /// With [`City::record_drives`], everyone who walked or cycled on the
-    /// last traffic day, with their routes.
+    /// last traffic day, with their routes. Not saved, like [`City::trips`].
+    #[serde(skip)]
     pub last_foot: Option<foot::RecordedFoot>,
     /// Walking and cycling routers do not depend on congestion, so they are
     /// reused across days until the network or timetable changes.
@@ -99,7 +108,9 @@ pub struct City {
     #[serde(skip)]
     history: Vec<(StreetMap, Vec<LineSpec>, Vec<Station>)>,
     /// The land under the city: hills, lakes and rivers. `None` is flat,
-    /// dry land everywhere.
+    /// dry land everywhere. Generated land is saved as how it was
+    /// generated and made again on load (see [`save`]).
+    #[serde(with = "save::compact_terrain")]
     pub terrain: Option<Terrain>,
     /// Height of every node, metres: the ground, or a bridge deck over
     /// water. Empty on flat land. Walking and cycling times include the
@@ -482,6 +493,67 @@ impl City {
         // As in mode choice: value of time is a share of the hourly wage.
         let vot = self.choice.value_of_time_share * income / 2000.0 / 60.0;
         access::TripCosts::new(&self.choice, vot)
+    }
+
+    /// How well off the neighbourhood of each parcel is, 0..1: where the
+    /// mean income of the households living within about 200 m of it (in
+    /// the 3 x 3 cells of [`WEALTH_CELL_M`] around its front) ranks among
+    /// all parcels', 0 the poorest. 0.5 where nobody lives near.
+    /// Looks only: the viewer draws richer and poorer variants of a
+    /// building from it.
+    pub fn area_wealth(&self) -> Vec<f32> {
+        let pop = &self.population;
+        let pos = self.network.positions();
+        let cell = |[x, y]: [f32; 2]| {
+            (
+                (x / WEALTH_CELL_M).floor() as i32,
+                (y / WEALTH_CELL_M).floor() as i32,
+            )
+        };
+        // Income and households per cell, in a sorted map so sums never
+        // depend on hash order.
+        let mut cells: std::collections::BTreeMap<(i32, i32), (f64, u32)> = Default::default();
+        for (h, &home) in pop.hh_home.iter().enumerate() {
+            let Some(&p) = pos.get(home as usize) else {
+                continue;
+            };
+            let c = cells.entry(cell(p)).or_default();
+            c.0 += pop.hh_income[h] as f64;
+            c.1 += 1;
+        }
+        let means: Vec<Option<f32>> = self
+            .land
+            .parcels
+            .iter()
+            .map(|p| {
+                let [[x0, y0], [x1, y1]] = p.front;
+                let at = if p.front == [[0.0; 2]; 2] {
+                    pos.get(p.node as usize).copied().unwrap_or_default()
+                } else {
+                    [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
+                };
+                let (cx, cy) = cell(at);
+                let (mut sum, mut n) = (0.0, 0);
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        if let Some(&(s, k)) = cells.get(&(cx + dx, cy + dy)) {
+                            sum += s;
+                            n += k;
+                        }
+                    }
+                }
+                (n > 0).then(|| (sum / n as f64) as f32)
+            })
+            .collect();
+        // Ranked against each other, so a town of any income has its
+        // poorer and richer quarters.
+        let mut sorted: Vec<f32> = means.iter().flatten().copied().collect();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let last = sorted.len().saturating_sub(1).max(1) as f32;
+        means
+            .iter()
+            .map(|m| m.map_or(0.5, |m| sorted.partition_point(|&i| i < m) as f32 / last))
+            .collect()
     }
 
     /// Cars per household, citywide.
@@ -1265,6 +1337,35 @@ impl City {
         journeys
     }
 
+    /// Works today's trips and traffic out again to show them, without
+    /// learning from them: what households plan next, what drivers expect
+    /// and the day's numbers stay as they were, so the days after go
+    /// exactly as they would have. For a city just loaded from a save,
+    /// which keeps none of that. Does nothing (and returns false) unless
+    /// today's traffic day has run.
+    pub fn replay_today(&mut self) -> bool {
+        if self.last_day.as_ref().is_none_or(|s| s.day != self.day()) {
+            return false;
+        }
+        let plans = self.population.p_plan.clone();
+        let (choice, rules) = (self.choice.clone(), self.build_rules.clone());
+        let journeys = self.plan_and_route();
+        self.population.p_plan = plans;
+        self.choice = choice;
+        self.build_rules = rules;
+        if self.record_drives {
+            let links = Links::from_graph(&self.network).with_signals(self.signals());
+            let list: Vec<CarJourney> = journeys.into_iter().map(|j| j.1).collect();
+            let mut result = lc_movement::simulate_day_traced(&links, &list, true);
+            self.last_drive = result.trace.take().map(|trace| RecordedDrive {
+                journeys: list,
+                trace,
+                links,
+            });
+        }
+        true
+    }
+
     /// One calendar day of a running city: it grows overnight (developers
     /// build, people move in, households rethink their cars), then everyone
     /// travels through the day on the new streets and buildings. Advances
@@ -1380,6 +1481,52 @@ pub fn street_sides(g: &Graph) -> Vec<lc_land::StreetSide> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod wealth_tests {
+    use super::*;
+
+    #[test]
+    fn area_wealth_follows_the_incomes_of_neighbours() {
+        let mut city = scenario::sandbox_town(3);
+        for _ in 0..5 {
+            city.grow_day(0.2);
+        }
+        // Households get richer from west to east.
+        let pos = city.network.positions().to_vec();
+        let pop = &mut city.population;
+        for h in 0..pop.household_count() {
+            pop.hh_income[h] = 20_000.0 + 50.0 * pos[pop.hh_home[h] as usize][0];
+        }
+        let wealth = city.area_wealth();
+        assert_eq!(wealth.len(), city.land.parcels.len());
+        assert!(wealth.iter().all(|w| (0.0..=1.0).contains(w)));
+        let x = |p: &lc_land::Parcel| (p.front[0][0] + p.front[1][0]) / 2.0;
+        // Lots with people living near them (the rest are 0.5).
+        let lived: Vec<(&lc_land::Parcel, f32)> = city
+            .land
+            .parcels
+            .iter()
+            .zip(wealth.iter().copied())
+            .filter(|&(_, w)| w != 0.5)
+            .collect();
+        assert!(lived.len() > 100);
+        let mut xs: Vec<f32> = lived.iter().map(|(p, _)| x(p)).collect();
+        xs.sort_by(|a, b| a.total_cmp(b));
+        let mid = xs[xs.len() / 2];
+        let mean = |east: bool| {
+            let v: Vec<f32> = lived
+                .iter()
+                .filter(|(p, _)| (x(p) > mid) == east)
+                .map(|&(_, w)| w)
+                .collect();
+            v.iter().sum::<f32>() / v.len() as f32
+        };
+        let (west, east) = (mean(false), mean(true));
+        assert!(east > west + 0.3, "west {west}, east {east}");
+        assert_eq!(wealth, city.area_wealth(), "deterministic");
+    }
 }
 
 #[cfg(test)]

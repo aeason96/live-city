@@ -93,7 +93,12 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   cycling only (bikes at most 11 km/h), no trees, shopfronts right at the
   paving. Lots along an alley are about 7 m wide instead of 14 m, so it
   fills with many small buildings and small shops and bars. No van can
-  enter, so no workshop or depot is built facing one.
+  enter, so no workshop or depot is built facing one. Buildings on alley
+  lots are drawn as lane buildings, after Beijing's hutongs and Seoul's
+  alley quarters (courtyard houses, walk-ups with rooftop water tanks,
+  shophouses, snack stalls and cafés), plainer or smarter with how well
+  off the neighbourhood is (`City::area_wealth`: how the mean income of
+  households within about 200 m ranks across the town). Looks only.
 - Built lots stay put when the streets change. Only buildings that a new
   street physically runs through are demolished (for an alley through a
   block, the one or two at each end where it meets a street); the free
@@ -140,8 +145,12 @@ that doubles as a reproducible bug report (`lc_sim::save`): the whole
 `City` as MessagePack with named fields, deflated, behind a magic number,
 a format version and a short readable label. A loaded city carries on
 exactly as the saved one would have (scenario
-`saved_city_resumes_exactly`). Only rebuildable caches (the walking and
-cycling routers) and the undo history are left out. The viewer autosaves
+`saved_city_resumes_exactly`). Whatever can be worked out again is left
+out: the walking and cycling routers, today's planned trips and recorded
+traffic (the viewer plans today again on load with `City::replay_today`,
+which learns nothing from it), and generated land (stored as its seed and
+landform). A 50-day demo town saves to about 0.8 MB. The undo history is
+not saved. The viewer autosaves
 to the browser and can download and open save files. A layout file
 (`lc_sim::layout`, examples in `docs/layouts/`) is the readable JSON of
 what was laid out (land by landform and seed, streets, stations, lines,

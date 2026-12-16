@@ -17,14 +17,21 @@ import {
   door, flatRoof, gable, hipRoof, patch, roofUnits, type Facade, type Lot, type Parts,
 } from "./kit";
 import * as S from "./styles";
+import * as Lanes from "./lanes";
 
 /**
  * Floats per building record: lot front edge x0, y0, x1, y1 (metres), lot
- * depth, footprint m², floors, floor m² per use (5), and the day it went up.
+ * depth, footprint m², floors, floor m² per use (5), the day it went up,
+ * how well off its neighbourhood is (0..1) and 1 if it stands on a lane
+ * no van can reach (an alley).
  */
-export const STRIDE = 13;
+export const STRIDE = 15;
 /** Index of the day a building went up, within its record. */
 export const BUILT_DAY = 12;
+/** Index of the neighbourhood's wealth, 0..1, within a record. */
+export const WEALTH = 13;
+/** Index of the lane flag within a record. */
+export const LANE = 14;
 const HOUSING = 0;
 const RETAIL = 1;
 const OFFICE = 2;
@@ -51,6 +58,7 @@ export const PALETTES: Record<string, THREE.Color[]> = {
   "Front doors": DOOR,
   Lawns: LAWN,
   ...S.STYLE_PALETTES,
+  ...Lanes.LANE_PALETTES,
 };
 
 /** The shape a building takes, from its main use and how many homes it holds. */
@@ -63,6 +71,11 @@ export interface Style {
   form: Form;
   /** Whether it suits a building this many floors high and this wide (default: always). */
   fits?: (floors: number, w: number) => boolean;
+  /**
+   * Lanes (alleys): "only" styles are drawn on lane lots alone, and a lane
+   * lot picks among "only" and "also" styles when one fits.
+   */
+  lane?: "only" | "also";
   build: (L: Lot) => void;
 }
 
@@ -85,7 +98,16 @@ export const STYLES: Style[] = [
   { id: "high-street", name: "High-street shop", form: "shop", fits: (n, w) => n > 3 || w >= NARROW_SHOP_M, build: (L) => shop(L.parts, L.f, L.w, L.d, L.floors, L.t) },
   { id: "false-front", name: "Main-street false front", form: "shop", fits: (n, w) => n <= 3 && w >= NARROW_SHOP_M, build: S.falseFront },
   { id: "pavilion", name: "Glass pavilion", form: "shop", fits: (n, w) => n === 1 && w >= NARROW_SHOP_M, build: S.pavilion },
-  { id: "izakaya", name: "Yokocho izakaya", form: "shop", fits: (n, w) => n <= 3 && w < NARROW_SHOP_M, build: S.izakaya },
+  { id: "izakaya", name: "Yokocho izakaya", form: "shop", lane: "also", fits: (n, w) => n <= 3 && w < NARROW_SHOP_M, build: S.izakaya },
+  // Lanes: small buildings packed along alleys, after Beijing's hutongs
+  // and Seoul's alley quarters, plainer or smarter with the neighbourhood.
+  { id: "courtyard", name: "Lane courtyard house", form: "row", lane: "only", fits: (n) => n <= 2, build: Lanes.courtyardHouse },
+  { id: "courtyard", name: "Lane courtyard house", form: "flats", lane: "only", fits: (n) => n <= 2, build: Lanes.courtyardHouse },
+  { id: "lane-house", name: "Lane walk-up", form: "row", lane: "only", fits: (n) => n >= 2 && n <= 5, build: Lanes.laneHouse },
+  { id: "lane-house", name: "Lane walk-up", form: "flats", lane: "only", fits: (n) => n >= 2 && n <= 5, build: Lanes.laneHouse },
+  { id: "shophouse", name: "Lane shophouse", form: "flats", lane: "only", fits: (n) => n >= 2 && n <= 5, build: Lanes.shophouse },
+  { id: "shophouse", name: "Lane shophouse", form: "shop", lane: "only", fits: (n) => n >= 2 && n <= 5, build: Lanes.shophouse },
+  { id: "lane-stall", name: "Lane eatery", form: "shop", lane: "only", fits: (n) => n === 1, build: Lanes.laneStall },
   { id: "glass-box", name: "Glass office", form: "office", build: (L) => glassOffice(L) },
   { id: "art-deco", name: "Art Deco tower", form: "office", fits: (n) => n >= 6, build: S.artDeco },
   { id: "brutalist", name: "Brutalist block", form: "office", fits: (n, w) => n >= 3 && n <= 14 && w >= 12, build: S.brutalist },
@@ -105,7 +127,11 @@ function styleFor(form: Form, L: Lot, forced?: string): Style {
   const chosen = forced && own.find((s) => s.id === forced);
   if (chosen) return chosen;
   const fit = own.filter((s) => !s.fits || s.fits(L.floors, L.w / Math.max(1, form === "row" ? L.row : 1)));
-  return pick(fit.length ? fit : own, hash01(L.t, 77));
+  // A lane lot takes a lane style where one fits; other lots never do.
+  const lane = L.lane ? fit.filter((s) => s.lane) : [];
+  const street = fit.filter((s) => s.lane !== "only");
+  const choice = lane.length ? lane : street.length ? street : own.filter((s) => s.lane !== "only");
+  return pick(choice.length ? choice : own, hash01(L.t, 77));
 }
 
 /**
@@ -143,7 +169,9 @@ export function buildBuildings(
     const foot = Math.min(at(0, 0), at(width, 0), at(0, depth), at(width, depth));
     for (const b of Object.values(parts)) b.lift = base;
     if (base - foot > 0.3) f.walls(parts.plain, 0, 0, width, depth, foot - base - 0.5, 0, PLINTH);
-    building(parts, f, width, depth, floors, uses, hash01(x0, y0), lotDepth, footprint, style);
+    const wealth = records[r + WEALTH];
+    const lane = records[r + LANE] === 1;
+    building(parts, f, width, depth, floors, uses, hash01(x0, y0), lotDepth, footprint, wealth, lane, style);
   }
   const group = new THREE.Group();
   for (const facade of Object.keys(parts) as Facade[]) {
@@ -157,7 +185,7 @@ export function buildBuildings(
   return group;
 }
 
-function building(parts: Parts, f: Frame, w: number, d: number, floors: number, uses: number[], t: number, lotDepth: number, footprint: number, style?: string) {
+function building(parts: Parts, f: Frame, w: number, d: number, floors: number, uses: number[], t: number, lotDepth: number, footprint: number, wealth: number, lane: boolean, style?: string) {
   const total = uses.reduce((a, b) => a + b, 0) || 1;
   const main = uses.indexOf(Math.max(...uses));
   // Shops on the ground floor of a taller home or office building: at
@@ -167,7 +195,7 @@ function building(parts: Parts, f: Frame, w: number, d: number, floors: number, 
   // house, a few side by side a row with a door each, more a block of flats.
   const homes = uses[HOUSING] / HOME_M2;
   const row = Math.max(1, Math.min(Math.floor(w / 4.5), Math.round(homes)));
-  const L: Lot = { parts, f, w, d, lotDepth, footprint, floors, t, shopsBelow, homes, row };
+  const L: Lot = { parts, f, w, d, lotDepth, footprint, floors, t, shopsBelow, homes, row, wealth, lane };
   let form: Form;
   switch (main) {
     case HOUSING:
