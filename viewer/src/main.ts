@@ -110,6 +110,7 @@ function handle(m: FromWorker) {
   if (m.type === "error") {
     if (loadingFile) {
       loadingFile = false;
+      playOnLoad = false;
       status.textContent = `Could not open the city: ${m.message}.`;
       setBusy(false);
       return;
@@ -140,6 +141,11 @@ function handle(m: FromWorker) {
   }
   if (m.type === "network") {
     if (!m.edit) view.setWorld(m.worldSize, m.terrain);
+    if (!m.edit && frameOpened) {
+      // An opened city may lie anywhere on its land: look at it.
+      frameOpened = false;
+      view.lookAtStreets(m.positions, m.streets);
+    }
     if (m.edit && pending) {
       // Edited in the evening with tomorrow already worked out: the
       // evening's trips no longer fit the streets, so work tomorrow out
@@ -911,6 +917,7 @@ function openBytes(bytes: Uint8Array, from?: SaveEntry) {
   clearTimeout(autosaveTimer);
   autosaveTimer = 0;
   loadingFile = true;
+  frameOpened = true;
   loadedFrom = from;
   status.textContent = "Opening the city…";
   setBusy(true);
@@ -945,6 +952,12 @@ function cityLoaded(summary: SaveSummary) {
       : `Opened “${cityName}”, day ${summary.day}. Press Run to carry on.`;
   // Today's trips are planned again before the day shows.
   status.textContent = summary.traffic ? `Opened “${cityName}”. Planning the day’s trips…` : openedNote;
+  if (playOnLoad) {
+    playOnLoad = false;
+    openedNote = `${cityName}, day ${summary.day}: ${fmt.format(summary.people ?? 0)} people. Working out today's traffic…`;
+    status.textContent = openedNote;
+    setPlaying(true);
+  }
 }
 
 async function openStored(entry: SaveEntry) {
@@ -1065,6 +1078,60 @@ document.addEventListener("visibilitychange", () => {
 void showSaves();
 // The "ago" times in the lists stay current.
 setInterval(() => void showSaves(), 60_000);
+
+// ---------- Showcase cities ----------
+// Cities laid out to show what the simulation grows, opened already grown
+// from save files the site builds (crates/sim/src/showcase.rs). Without
+// them (a local build that skipped them) the list stays hidden.
+const LAND_LABELS: Record<string, string> = {
+  Flat: "Flat land", Hills: "Rolling hills", RiverValley: "River valley", Lakes: "Lakes",
+  Highlands: "Highlands", Coast: "Coast",
+};
+type Showcase = { id: string; name: string; blurb: string; land: string; days: number; file: string };
+/** Run the opened city at once: a showcase is there to be watched. */
+let playOnLoad = false;
+/** Turn the view to the opened city when its streets arrive. */
+let frameOpened = false;
+async function showShowcases() {
+  let list: Showcase[] = [];
+  try {
+    const r = await fetch("./showcase/index.json");
+    if (r.ok) list = (await r.json()) as Showcase[];
+  } catch {
+    return;
+  }
+  const rows = list.map((c) => {
+    const li = document.createElement("li");
+    const open = document.createElement("button");
+    open.className = "save-open";
+    open.innerHTML = `<b></b><span></span>`;
+    open.querySelector("b")!.textContent = c.name;
+    open.querySelector("span")!.textContent = `${LAND_LABELS[c.land] ?? c.land} · day ${c.days} · ${c.blurb}`;
+    open.title = `Open ${c.name}`;
+    open.onclick = () => void openShowcase(c);
+    li.appendChild(open);
+    return li;
+  });
+  $("showcase-list").replaceChildren(...rows);
+  $("start-showcase").hidden = rows.length === 0;
+}
+async function openShowcase(c: Showcase) {
+  showOverlay("start", false);
+  status.textContent = `Fetching ${c.name}…`;
+  setBusy(true);
+  try {
+    const r = await fetch(`./showcase/${c.file}`);
+    if (!r.ok) throw new Error(`${r.status}`);
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    setBusy(false);
+    playOnLoad = true;
+    openBytes(bytes);
+  } catch (e) {
+    setBusy(false);
+    status.textContent = `Could not fetch ${c.name} (${String(e)}).`;
+  }
+}
+void showShowcases();
 
 // ?demo opens a generated town on day 0 (?demo=classic the old flat grid)
 // and ?blank a blank map, both without the start menu (for tests).

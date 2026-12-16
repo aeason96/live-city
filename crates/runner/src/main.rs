@@ -146,6 +146,38 @@ fn main() -> ExitCode {
                 None => ExitCode::SUCCESS,
             }
         }
+        Some("showcase-layouts") => {
+            let Some(dir) = args.get(1) else {
+                eprintln!("usage: live-city showcase-layouts <dir>");
+                return ExitCode::from(2);
+            };
+            for s in lc_sim::showcase::all() {
+                let path = Path::new(dir).join(format!("{}.json", s.id));
+                if let Err(e) = saves::write_any(&s.lay_out(), s.name, &path) {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+                println!("{}", path.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Some("showcase-saves") => {
+            let (Some(from), Some(to)) = (args.get(1), args.get(2)) else {
+                eprintln!("usage: live-city showcase-saves <layout dir> <out dir> [id]");
+                return ExitCode::from(2);
+            };
+            match saves::showcases(
+                Path::new(from),
+                Path::new(to),
+                args.get(3).map(|s| s.as_str()),
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("export-layout") => {
             let (Some(path), Some(out)) = (args.get(1), args.get(2)) else {
                 eprintln!("usage: live-city export-layout <save> <out.json>");
@@ -187,7 +219,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("usage: live-city <list | run <scenario> | run-all | bench-routing [N] | bench-day [H] | new-demo <out> | layout <file.json> [days] [out] | export-layout <save> <out.json> | play <save> [days] [out]>");
+            eprintln!("usage: live-city <list | run <scenario> | run-all | bench-routing [N] | bench-day [H] | new-demo <out> | layout <file.json> [days] [out] | export-layout <save> <out.json> | showcase-layouts <dir> | showcase-saves <layout dir> <out dir> [id] | play <save> [days] [out]>");
             ExitCode::from(2)
         }
     }
