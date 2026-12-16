@@ -22,7 +22,7 @@ import { PARK_STRIDE } from "./parks";
 import { inQuad, lotAt } from "./placement";
 import type { TransitKind } from "./stations";
 
-type Tool = "look" | "inspect" | "road" | "bulldoze" | "line" | "signal" | "park" | "public";
+type Tool = "look" | "inspect" | "road" | "bulldoze" | "line" | "signal" | "park" | "unpark" | "public";
 /** How a road is drawn: matches the simulation's SHAPE_* constants by index. */
 const SHAPES = ["straight", "curve", "freeform", "circle"] as const;
 type RoadShape = (typeof SHAPES)[number];
@@ -61,6 +61,8 @@ const JOIN_COLOR = 0x27ae60;
 const GUIDE_COLOR = 0x3498db;
 const FREE_COLOR = 0xffffff;
 const BAD_COLOR = 0xe74c3c;
+/** A lot where a click would replace what stands (it asks for a second click first). */
+const REPLACE_COLOR = 0xf39c12;
 const PENDING_COLOR = 0x9aa0a6;
 /** Angle guides: directions near a multiple of this step snap to it, degrees. */
 const ANGLE_STEP = 15;
@@ -149,6 +151,12 @@ export class Editor {
   private parks: Float32Array<ArrayBufferLike> = new Float32Array();
   /** While painting parks with a drag: whether lots become parks (or stop being parks), and where a lot was last sent. */
   private paint?: { on: boolean; last: Point; points: Point[] };
+  /**
+   * The lot a click with the park or a public tool would take something
+   * down on, after the first click there: the next click on it replaces
+   * what stands there. Its corners, as a key.
+   */
+  private armed = "";
   /** A park click is waiting for its answer, to say if there was no lot. */
   private parkClick = false;
   /** What the public-building tool puts up: 2 school, 3 library, 4 clinic (as `Sim.public_at`). */
@@ -399,6 +407,7 @@ export class Editor {
   private choose(b: HTMLButtonElement) {
     this.cancel();
     this.tool = b.dataset.tool as Tool;
+    this.armed = "";
     if (b.dataset.public) this.publicKind = Number(b.dataset.public);
     if (this.tool !== "inspect") this.lot = [];
     if (b.dataset.kind) this.kind = Number(b.dataset.kind);
@@ -457,11 +466,14 @@ export class Editor {
               : this.publicKind === 3
                 ? "People go there in their free time and on errands, and homes within a walk are worth more."
                 : "People go there on errands, and homes within a walk are worth more.";
-          h.textContent = `${touch ? "Tap" : "Click"} a lot to build a ${name}. ${what} It employs staff and the city pays to run it. ${touch ? "Tap" : "Click"} it again to take it down.`;
+          h.textContent = `${touch ? "Tap" : "Click"} an empty lot to build a ${name}. ${what} It employs staff and the city pays to run it. Where something already stands, ${touch ? "tap" : "click"} twice to replace it. ${touch ? "Tap" : "Click"} a ${name} again to take it down.`;
           break;
         }
         case "park":
-          h.textContent = `${touch ? "Tap" : "Click"} a lot to make it a park, or drag across several; on open ground off the lots (a block's empty middle, or beside a park) it paints park wherever you drag. Homes a short walk away are worth more and people come to spend their free time, but nobody can build there and the city pays the upkeep. ${touch ? "Tap" : "Click"} a park to give it back to developers.`;
+          h.textContent = `${touch ? "Tap" : "Click"} an empty lot to make it a park, or drag to paint park over empty lots and open ground (a block's empty middle, or beside a park). Painting never knocks anything down: to replace a building, ${touch ? "tap" : "click"} its lot twice. Homes a short walk away are worth more and people come to spend their free time, but nobody can build there and the city pays the upkeep. To remove a park, use Clear park.`;
+          break;
+        case "unpark":
+          h.textContent = `${touch ? "Tap" : "Click"} a park, or drag across parks, to give the land back to developers.`;
           break;
         case "signal":
           h.textContent = `${touch ? "Tap" : "Click"} a junction to switch its traffic lights on or off. ${this.lit.size} junctions have lights; by default every junction on an avenue does.`;
@@ -689,7 +701,7 @@ export class Editor {
 
   /** Whether a drag draws with the current tool: every road shape but straight, which is click to click, and parks. */
   private drawsByDrag(): boolean {
-    return (this.tool === "road" && this.editable && this.shape !== "straight") || this.tool === "park";
+    return (this.tool === "road" && this.editable && this.shape !== "straight") || this.tool === "park" || this.tool === "unpark";
   }
 
   /** The city's parks changed: 8 floats per park, as in `Sim.parks`. */
@@ -697,8 +709,10 @@ export class Editor {
     this.parks = parks;
     if (!ok && this.parkClick) {
       this.flash(
-        this.tool === "park"
-          ? "No room there: parks go on lots or open ground, not on streets or water."
+        this.tool === "unpark"
+          ? "No park there to clear."
+          : this.tool === "park"
+          ? "No room there: parks go on empty lots or open ground, not on streets or water."
           : "No lot there: public buildings go on the lots along streets.",
         true,
       );
@@ -762,11 +776,12 @@ export class Editor {
 
   private startDrag() {
     this.dragging = true;
-    if (this.tool === "park" && this.downGround) {
-      // A drag paints parks, or clears them if it starts in one.
-      const on = !this.inPark(this.downGround);
+    if ((this.tool === "park" || this.tool === "unpark") && this.downGround) {
+      // The park tool's drag only adds park (on empty lots and open
+      // ground); clearing is the Clear park tool's.
+      const on = this.tool === "park";
       this.paint = { on, last: this.downGround, points: [this.downGround] };
-      this.flash(on ? "Laying out parks: drag across the lots…" : "Clearing parks…", false);
+      this.flash(on ? "Painting park over empty lots and open ground…" : "Clearing parks…", false);
       return;
     }
     this.dragBase = this.pts.length;
@@ -866,6 +881,31 @@ export class Editor {
     return [this.positions[2 * n], this.positions[2 * n + 1]];
   }
 
+  /**
+   * Whether a click putting the city's `kind` at `p` must wait for a
+   * second one: the lot there has something else standing on it. The
+   * first click arms that lot (its preview turns red and says what goes);
+   * a second click on the same lot replaces it.
+   */
+  private needsSecondClick(p: Point, kind: number, name: string): boolean {
+    const lot = lotAt(this.lots, p);
+    if (!lot || !lot.built || lot.public === kind) {
+      this.armed = "";
+      return false;
+    }
+    const key = lot.corners.flat().join(",");
+    if (this.armed === key) {
+      this.armed = "";
+      return false;
+    }
+    this.armed = key;
+    const what = lot.public ? `the ${PUBLIC_NAMES[lot.public]}` : "the building";
+    const touch = matchMedia("(pointer: coarse)").matches;
+    this.flash(`${touch ? "Tap" : "Click"} again to knock down ${what} here and put a ${name} in its place.`, true);
+    this.showPreview();
+    return true;
+  }
+
   private click(x: number, y: number) {
     this.moveCursor(x, y);
     const p = this.cursor;
@@ -875,16 +915,29 @@ export class Editor {
         this.ask({ type: "inspectLot", x: p[0], y: p[1] });
         break;
       case "public": {
+        const name = PUBLIC_NAMES[this.publicKind];
+        if (this.needsSecondClick(p, this.publicKind, name)) break;
         this.send({ type: "public", x: p[0], y: p[1], kind: this.publicKind });
         this.parkClick = true;
-        this.flash(`Building a ${PUBLIC_NAMES[this.publicKind]}… (click it again to take it down)`, false);
+        this.flash(`Building a ${name}… (click it again to take it down)`, false);
         break;
       }
       case "park": {
-        const on = !this.inPark(p);
-        this.parkAt(p, on);
+        const lot = lotAt(this.lots, p);
+        if (lot?.public === 1 || (!lot && this.inPark(p))) {
+          this.flash("That is a park already. To remove it, use Clear park.", false);
+          break;
+        }
+        if (this.needsSecondClick(p, 1, "park")) break;
+        this.parkAt(p, true);
         this.parkClick = true;
-        this.flash(on ? "Laying out a park…" : "Giving this lot back to developers…", false);
+        this.flash("Laying out a park…", false);
+        break;
+      }
+      case "unpark": {
+        this.parkAt(p, false);
+        this.parkClick = true;
+        this.flash("Giving the park back to developers…", false);
         break;
       }
       case "road": {
@@ -1133,8 +1186,16 @@ export class Editor {
    */
   private showGhost(layers: PreviewLayer[], px: number) {
     const p = this.cursor;
-    if (!p || this.dragging || !["park", "public", "line", "signal"].includes(this.tool)) {
+    if (!p || this.dragging || !["park", "unpark", "public", "line", "signal"].includes(this.tool)) {
       this.view.setGhost("");
+      return;
+    }
+    if (this.tool === "unpark") {
+      // What a click would clear: a park lot, or open ground's park.
+      this.view.setGhost("");
+      const lot = lotAt(this.lots, p);
+      if (lot?.public === 1) layers.push({ line: [...lot.corners, lot.corners[0]], width: Math.max(1.5, 3 * px), color: BAD_COLOR, opacity: 0.95 });
+      else if (!lot && this.inPark(p)) layers.push({ rings: [p], ring: 11 * px, color: BAD_COLOR, opacity: 0.9 });
       return;
     }
     if (this.tool === "park" || this.tool === "public") {
@@ -1147,12 +1208,26 @@ export class Editor {
         return;
       }
       const kind = this.tool === "park" ? 1 : this.publicKind;
-      // Clicking what is already there takes it down.
-      const ok = lot.public !== kind;
+      if (kind === 1 && lot.public === 1) {
+        // A park already: the park tool leaves it be (Clear park removes it).
+        this.view.setGhost("");
+        layers.push({ line: [...lot.corners, lot.corners[0]], width: Math.max(1.5, 2 * px), color: FREE_COLOR, opacity: 0.6 });
+        return;
+      }
+      const key = lot.corners.flat().join(",");
+      // Moving off an armed lot disarms it.
+      if (this.armed && this.armed !== key) this.armed = "";
+      // Red where the click would take something down: what is already
+      // there (a public building clicked again), or, once armed, what the
+      // second click replaces. A building in the way shows its lot amber
+      // until then.
+      const replaces = lot.built && lot.public !== kind;
+      const ok = lot.public !== kind && (!replaces || this.armed !== key);
       const floors = this.forms[kind] ?? (kind === 1 ? 0 : 2);
       const footprint = lot.area * (this.forms[0] ?? 0.6);
       this.view.setGhost(`lot:${lot.index}:${kind}:${lot.corners.flat().join(",")}`, ok, () => this.view.lotModel(lot.corners, footprint, floors, lot.lane, kind));
-      layers.push({ line: [...lot.corners, lot.corners[0]], width: Math.max(1.5, 3 * px), color: ok ? JOIN_COLOR : BAD_COLOR, opacity: 0.95 });
+      const edge = !ok ? BAD_COLOR : replaces ? REPLACE_COLOR : JOIN_COLOR;
+      layers.push({ line: [...lot.corners, lot.corners[0]], width: Math.max(1.5, (replaces ? 4 : 3) * px), color: edge, opacity: 0.95 });
       return;
     }
     if (this.tool === "signal") {
