@@ -96,6 +96,11 @@ impl RecordedFoot {
         self.trip.is_empty()
     }
 
+    /// The nodes recorded trip `i` passes, in order.
+    pub fn route(&self, i: usize) -> &[NodeId] {
+        &self.nodes[self.start[i] as usize..self.start[i + 1] as usize]
+    }
+
     /// Door-to-door time of recorded trip `i`, ms.
     pub fn duration_ms(&self, i: usize) -> u32 {
         self.at_ms[self.start[i + 1] as usize - 1]

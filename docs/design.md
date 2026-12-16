@@ -78,6 +78,13 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   use the curve's true length; a ring road is lined with lots like any
   street. Drawing snaps to nodes, then to points on streets, then to 15°
   angle guides from the street being left, then to the grid.
+- Street kinds: local street, avenue, expressway, car-free street (wide,
+  paved, with trees) and alley. An alley is a narrow lane between
+  buildings, about 4 m wall to wall like a Tokyo yokocho: walking and
+  cycling only (bikes at most 11 km/h), no trees, shopfronts right at the
+  paving. Lots along an alley are about 7 m wide instead of 14 m, so it
+  fills with many small buildings and small shops and bars. No van can
+  enter, so no workshop or depot is built facing one.
 - **Accessibility** per parcel: jobs, people, shops, services reachable in
   10/20/30 minutes by each mode, computed by the routing engine.
 - **Land value** from accessibility, amenities, noise/pollution, neighbours.

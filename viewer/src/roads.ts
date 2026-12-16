@@ -9,20 +9,26 @@ const LOCAL = 1;
 const AVENUE = 2;
 const EXPRESSWAY = 3;
 const REMOVED = 4;
+const ALLEY = 5;
 
-/** Paved width between kerbs, by street kind. */
-export const CARRIAGEWAY_M = [6, 8, 14, 19, 0];
+/** Paved width between kerbs, by street kind. An alley is 4 m wall to wall. */
+export const CARRIAGEWAY_M = [6, 8, 14, 19, 0, 4];
 /** Sidewalk (or shoulder) beyond each kerb, by street kind. */
-export const SIDEWALK_M = [0, 2.5, 3.5, 1.5, 0];
+export const SIDEWALK_M = [0, 2.5, 3.5, 1.5, 0, 0];
 
 const ASPHALT = new THREE.Color(0x55595e);
 const PAVING = new THREE.Color(0xd8c9a8);
+/** Alleys: worn grey setts, darker than a plaza's paving. */
+const SETTS = new THREE.Color(0x8f8a80);
+const GUTTER = new THREE.Color(0x6e6a63);
 const CONCRETE = new THREE.Color(0xbdbab2);
 const SHOULDER = new THREE.Color(0x8b8d8c);
 const WHITE = new THREE.Color(0xf1f1ec);
 const YELLOW = new THREE.Color(0xe3bd43);
 const BARRIER = new THREE.Color(0xc9c7c0);
-const SIDE_COLOR = [PAVING, CONCRETE, CONCRETE, SHOULDER, CONCRETE];
+const SIDE_COLOR = [PAVING, CONCRETE, CONCRETE, SHOULDER, CONCRETE, SETTS];
+/** Car-free surfaces: paved wall to wall, never coloured by traffic. */
+const PAVED: Record<number, THREE.Color> = { [CAR_FREE]: PAVING, [ALLEY]: SETTS };
 
 interface Marking {
   offset: number;
@@ -51,6 +57,8 @@ const MARKINGS: Marking[][] = [
     { offset: 9, width: 0.3, color: WHITE },
   ],
   [],
+  // An alley: a drainage gutter down the middle.
+  [{ offset: 0, width: 0.3, color: GUTTER }],
 ];
 
 /**
@@ -85,7 +93,7 @@ export class Roads {
    */
   private drawnAs: Int32Array;
   /** First vertex, vertex count and the incident streets of each junction disc. */
-  private discs: { first: number; count: number; streets: number[]; paved: boolean }[] = [];
+  private discs: { first: number; count: number; streets: number[]; paved?: THREE.Color }[] = [];
 
   /**
    * `lift(x, z)` is the street's height at a scene point (zero on flat
@@ -175,7 +183,7 @@ export class Roads {
         band(side, ax, az, bx, bz, half - 0.5, half + sw, Y.side, SIDE_COLOR[kind]);
         band(side, ax, az, bx, bz, -half - sw, -half + 0.5, Y.side, SIDE_COLOR[kind]);
       }
-      band(road, ax, az, bx, bz, -half, half, Y.road, kind === CAR_FREE ? PAVING : ASPHALT);
+      band(road, ax, az, bx, bz, -half, half, Y.road, PAVED[kind] ?? ASPHALT);
       this.streetVerts[2 * i + 1] = road.vertexCount - this.streetVerts[2 * i];
 
       const [dx, dz] = [(bx - ax) / len, (bz - az) / len];
@@ -243,13 +251,16 @@ export class Roads {
     for (const n of [...incident.keys()].sort((p, q) => p - q)) {
       const list = incident.get(n)!;
       const [x, z] = pos(n);
-      const paved = list.every((i) => streets[4 * i + 2] === CAR_FREE);
+      // A junction of car-free streets is paved like the widest of them.
+      const kinds = list.map((i) => streets[4 * i + 2]);
+      const paved = kinds.every((k) => k in PAVED);
+      const surfaceColor = PAVED[kinds.reduce((a, k) => (CARRIAGEWAY_M[k] > CARRIAGEWAY_M[a] ? k : a), kinds[0])] ?? PAVING;
       const sr = sideRadius.get(n)!;
       const r = radius.get(n)!;
-      if (sr > r) disc(side, x, z, Math.max(0, r - 0.5), sr, Y.side, paved ? PAVING : CONCRETE);
+      if (sr > r) disc(side, x, z, Math.max(0, r - 0.5), sr, Y.side, paved ? surfaceColor : CONCRETE);
       const first = road.vertexCount;
-      disc(road, x, z, 0, r, Y.road, paved ? PAVING : ASPHALT);
-      this.discs.push({ first, count: road.vertexCount - first, streets: list, paved });
+      disc(road, x, z, 0, r, Y.road, paved ? surfaceColor : ASPHALT);
+      this.discs.push({ first, count: road.vertexCount - first, streets: list, paved: paved ? surfaceColor : undefined });
     }
 
     // Bridges: a deck slab with parapets, on piers down to the bed.
@@ -292,8 +303,8 @@ export class Roads {
   /**
    * Colours the asphalt by street kind, or by daily car volume per edge
    * when given: green when quiet, through yellow, to red on the busiest
-   * street. Streets no car used are pale grey; car-free streets keep their
-   * paving.
+   * street. Streets no car used are pale grey; car-free streets and alleys
+   * keep their paving.
    */
   color(volume?: Uint32Array) {
     const recs = this.streets;
@@ -303,7 +314,7 @@ export class Roads {
     if (volume) for (let i = 0; i < count; i++) max = Math.max(max, volume[recs[4 * i + 3]] ?? 0);
     const streetColor = (i: number, out: THREE.Color) => {
       const kind = recs[4 * i + 2];
-      if (kind === CAR_FREE) return out.copy(PAVING);
+      if (kind in PAVED) return out.copy(PAVED[kind]);
       if (!volume) return out.copy(ASPHALT);
       const v = volume[recs[4 * i + 3]] ?? 0;
       if (v === 0) return out.set(0xa3a7ab);
@@ -328,12 +339,12 @@ export class Roads {
     }
     // A junction takes the colour of its busiest street.
     for (const d of this.discs) {
-      if (d.paved) c.copy(PAVING);
+      if (d.paved) c.copy(d.paved);
       else if (!volume) c.copy(ASPHALT);
       else {
         let best = -1;
         for (const i of d.streets) {
-          if (recs[4 * i + 2] === CAR_FREE) continue;
+          if (recs[4 * i + 2] in PAVED) continue;
           if (best < 0 || (volume[recs[4 * i + 3]] ?? 0) > (volume[recs[4 * best + 3]] ?? 0)) best = i;
         }
         streetColor(best, c);

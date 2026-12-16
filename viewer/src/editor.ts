@@ -17,8 +17,8 @@ type RoadShape = (typeof SHAPES)[number];
 const SNAP_M = 15;
 /** How close a click must be to a node to make it a stop, metres. */
 const STOP_PICK_M = 40;
-const ROAD_COLOR = ["#d9cfb8", "#8a8f94", "#6c7176", "#4f5459"].map((c) => parseInt(c.slice(1), 16));
-const ROAD_WIDTH = [4, 8, 14, 20];
+const ROAD_COLOR = ["#d9cfb8", "#8a8f94", "#6c7176", "#4f5459", "#000000", "#8f8a80"].map((c) => parseInt(c.slice(1), 16));
+const ROAD_WIDTH = [4, 8, 14, 20, 0, 4];
 const VEHICLE_NAMES = ["bus", "tram", "metro"];
 /** Angle guides: directions snap to this step, degrees. */
 const ANGLE_STEP = 15;

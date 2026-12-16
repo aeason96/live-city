@@ -20,13 +20,15 @@ use lc_network::NodeId;
 /// A straight street segment between two nodes. `setback_m` is the distance
 /// from its centre line to where lots may start: half the carriageway plus
 /// the sidewalk. `frontage` is false for streets nothing faces, such as
-/// expressways.
+/// expressways. `lot_frontage_m` overrides [`LotParams::frontage_m`] for
+/// lots facing this street, such as the narrow shopfronts of an alley.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StreetSide {
     pub a: NodeId,
     pub b: NodeId,
     pub setback_m: f32,
     pub frontage: bool,
+    pub lot_frontage_m: Option<f32>,
 }
 
 /// One lot: a rectangle whose front edge runs from `front[0]` to `front[1]`
@@ -285,12 +287,17 @@ pub fn frontage_lots(
         s0 = s0.max(-streets[i].setback_m);
         s1 = s1.min(length + streets[i].setback_m);
         let run = s1 - s0;
-        if run < params.min_frontage_m {
+        // A street with its own lot width keeps lots at least 3/4 of it.
+        let (frontage, min_frontage) = match streets[i].lot_frontage_m {
+            Some(f) => (f, params.min_frontage_m.min(0.75 * f)),
+            None => (params.frontage_m, params.min_frontage_m),
+        };
+        if run < min_frontage {
             continue;
         }
-        let count = ((run / params.frontage_m).round() as usize).max(1);
+        let count = ((run / frontage).round() as usize).max(1);
         let w = run / count as f32;
-        if w < params.min_frontage_m {
+        if w < min_frontage {
             continue;
         }
         for k in 0..count {
@@ -527,6 +534,7 @@ mod tests {
                         b: id(c + 1, r),
                         setback_m: setback,
                         frontage: true,
+                        lot_frontage_m: None,
                     });
                 }
                 if r + 1 < rows {
@@ -535,6 +543,7 @@ mod tests {
                         b: id(c, r + 1),
                         setback_m: setback,
                         frontage: true,
+                        lot_frontage_m: None,
                     });
                 }
             }
@@ -546,8 +555,13 @@ mod tests {
     fn check_clean(pos: &[P], streets: &[StreetSide], lots: &[Lot]) {
         for (i, l) in lots.iter().enumerate() {
             let r = l.corners();
+            let own = streets
+                .iter()
+                .find(|s| [s.a, s.b] == l.street)
+                .and_then(|s| s.lot_frontage_m)
+                .map_or(6.0, |f| f32::min(6.0, 0.75 * f));
             assert!(
-                l.depth_m >= 8.0 && l.frontage_m() >= 6.0 - 1e-3,
+                l.depth_m >= 8.0 && l.frontage_m() >= own - 1e-3,
                 "lot {i} too small: {l:?}"
             );
             for (j, m) in lots.iter().enumerate().skip(i + 1) {
@@ -631,8 +645,12 @@ mod tests {
             for _ in 0..12 {
                 let (x0, y0) = r(&mut rng);
                 let (x1, y1) = r(&mut rng);
-                let kind = [StreetKind::Local, StreetKind::Avenue, StreetKind::CarFree]
-                    [rng.below(3) as usize];
+                let kind = [
+                    StreetKind::Local,
+                    StreetKind::Avenue,
+                    StreetKind::CarFree,
+                    StreetKind::Alley,
+                ][rng.below(4) as usize];
                 map.draw([x0, y0], [x1, y1], kind);
             }
             let pos: Vec<P> = map.nodes.clone();
@@ -642,17 +660,56 @@ mod tests {
                 .map(|s| StreetSide {
                     a: s.a,
                     b: s.b,
-                    setback_m: match s.kind {
-                        StreetKind::Avenue => 10.5,
-                        StreetKind::CarFree => 3.0,
-                        _ => 6.5,
-                    },
+                    setback_m: s.kind.setback_m(),
                     frontage: true,
+                    lot_frontage_m: s.kind.lot_frontage_m(),
                 })
                 .collect();
             let lots = frontage_lots(&pos, &streets, LotParams::default());
             check_clean(&pos, &streets, &lots);
             assert!(!lots.is_empty(), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn an_alley_is_lined_with_narrow_lots() {
+        // Two 200 m blocks side by side, split by a north-south alley.
+        let mut map = StreetMap::default();
+        for y in [0.0, 100.0] {
+            map.draw([0.0, y], [400.0, y], StreetKind::Local);
+        }
+        for x in [0.0, 400.0] {
+            map.draw([x, 0.0], [x, 100.0], StreetKind::Local);
+        }
+        map.draw([200.0, 0.0], [200.0, 100.0], StreetKind::Alley);
+        let streets: Vec<StreetSide> = map
+            .streets
+            .iter()
+            .map(|s| StreetSide {
+                a: s.a,
+                b: s.b,
+                setback_m: s.kind.setback_m(),
+                frontage: true,
+                lot_frontage_m: s.kind.lot_frontage_m(),
+            })
+            .collect();
+        let lots = frontage_lots(&map.nodes, &streets, LotParams::default());
+        check_clean(&map.nodes, &streets, &lots);
+        let on_alley = |l: &&Lot| {
+            map.streets
+                .iter()
+                .any(|s| [s.a, s.b] == l.street && s.kind == StreetKind::Alley)
+        };
+        let alley: Vec<&Lot> = lots.iter().filter(on_alley).collect();
+        let mean = |v: &[&Lot]| v.iter().map(|l| l.frontage_m()).sum::<f32>() / v.len() as f32;
+        let others: Vec<&Lot> = lots.iter().filter(|l| !on_alley(l)).collect();
+        // Both sides of the alley, between the corner lots of the streets.
+        assert!(alley.len() >= 10, "{} alley lots", alley.len());
+        assert!(mean(&alley) < 8.0 && mean(&others) > 12.0);
+        // Shopfronts start 2 m from the alley's centre line.
+        for l in &alley {
+            let x = l.front[0][0];
+            assert!((x - 200.0).abs() > 1.9 && (x - 200.0).abs() < 2.1, "{l:?}");
         }
     }
 
