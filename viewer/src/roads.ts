@@ -13,7 +13,7 @@ const REMOVED = 4;
 /** Paved width between kerbs, by street kind. */
 export const CARRIAGEWAY_M = [6, 8, 14, 19, 0];
 /** Sidewalk (or shoulder) beyond each kerb, by street kind. */
-const SIDEWALK_M = [0, 2.5, 3.5, 1.5, 0];
+export const SIDEWALK_M = [0, 2.5, 3.5, 1.5, 0];
 
 const ASPHALT = new THREE.Color(0x55595e);
 const PAVING = new THREE.Color(0xd8c9a8);
@@ -53,8 +53,12 @@ const MARKINGS: Marking[][] = [
   [],
 ];
 
-/** Layers drawn bottom to top; each gets a depth offset so none flicker. */
-const Y = { side: 0.12, road: 0.22, mark: 0.3, barrier: 0.32 };
+/**
+ * Layers drawn bottom to top, metres above the street's level; each gets a
+ * depth offset so none flicker. Movers stand on the sidewalk or road top.
+ */
+export const SURFACE_Y = { side: 0.12, road: 0.22, mark: 0.3, barrier: 0.32 };
+const Y = SURFACE_Y;
 
 function surface(offset: number, opts: THREE.MeshLambertMaterialParameters = {}): THREE.Material {
   return new THREE.MeshLambertMaterial({

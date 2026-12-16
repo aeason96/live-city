@@ -6,6 +6,7 @@
 //! GPU buffers without per-item objects.
 
 use lc_land::parcels::USES;
+use lc_network::Profile;
 use lc_sim::foot::FootMode;
 use lc_sim::scenario::sandbox_town;
 use lc_sim::{City, Landform, Shape, StreetKind, Terrain};
@@ -25,8 +26,9 @@ pub const MOVER_STRIDE: usize = 4;
 /// Floats per car record in [`Sim::cars_at`]: a mover plus the car's id.
 pub const CAR_STRIDE: usize = MOVER_STRIDE + 1;
 /// Floats per person record in [`Sim::people_at`]: a mover, how they
-/// travel (0 walking, 1 cycling) and the trip's id.
-pub const PERSON_STRIDE: usize = MOVER_STRIDE + 2;
+/// travel (0 walking, 1 cycling), the trip's id and the kind of street
+/// they are on (`STREET_*`), so the viewer can put them on its sidewalk.
+pub const PERSON_STRIDE: usize = MOVER_STRIDE + 3;
 /// Values per street record in [`Sim::streets`].
 pub const STREET_STRIDE: usize = 4;
 
@@ -351,14 +353,7 @@ impl Sim {
                 if a >= e.to {
                     continue;
                 }
-                let kind = match StreetKind::of_edge(e) {
-                    StreetKind::Removed => STREET_REMOVED,
-                    StreetKind::CarFree => STREET_CAR_FREE,
-                    StreetKind::Expressway => STREET_EXPRESSWAY,
-                    StreetKind::Avenue => STREET_AVENUE,
-                    StreetKind::Local => STREET_LOCAL,
-                };
-                out.extend_from_slice(&[a, e.to, kind, i as u32]);
+                out.extend_from_slice(&[a, e.to, street_code(StreetKind::of_edge(e)), i as u32]);
             }
         }
         out
@@ -503,20 +498,27 @@ impl Sim {
 
     /// People walking or cycling at `t_ms` (ms since midnight) during the
     /// last traffic day, [`PERSON_STRIDE`] floats each:
-    /// `[x, y, dir_x, dir_y, mode, id]` with mode 0 walking, 1 cycling.
+    /// `[x, y, dir_x, dir_y, mode, id, street]` with mode 0 walking,
+    /// 1 cycling, and street the `STREET_*` kind of the street they are on.
     /// Empty before the first traffic day. People move at the pace set by
     /// [`Sim::set_slow_motion`].
     pub fn people_at(&self, t_ms: f64, day: u32) -> Vec<f32> {
         let mut out = Vec::new();
+        let g = &self.city.network;
         for (_, foot, t) in self.replay(t_ms, day) {
             let Some(foot) = foot else { continue };
             for p in foot.slowed(t, self.slow as f64) {
                 self.push_mover(&mut out, p.from, p.to, p.frac);
-                let mode = match p.mode {
-                    FootMode::Walk => 0.0,
-                    FootMode::Bike => 1.0,
+                let (mode, profile) = match p.mode {
+                    FootMode::Walk => (0.0, Profile::Walk),
+                    FootMode::Bike => (1.0, Profile::Bike),
                 };
-                out.extend_from_slice(&[mode, p.trip as f32]);
+                let street = g
+                    .find_edge(p.from, p.to, profile, None)
+                    .map_or(STREET_LOCAL, |e| {
+                        street_code(StreetKind::of_edge(g.edge(e)))
+                    });
+                out.extend_from_slice(&[mode, p.trip as f32, street as f32]);
             }
         }
         out
@@ -682,6 +684,16 @@ impl Sim {
     }
 }
 
+fn street_code(kind: StreetKind) -> u32 {
+    match kind {
+        StreetKind::Removed => STREET_REMOVED,
+        StreetKind::CarFree => STREET_CAR_FREE,
+        StreetKind::Expressway => STREET_EXPRESSWAY,
+        StreetKind::Avenue => STREET_AVENUE,
+        StreetKind::Local => STREET_LOCAL,
+    }
+}
+
 fn street_kind(kind: u32) -> Option<StreetKind> {
     Some(match kind {
         STREET_CAR_FREE => StreetKind::CarFree,
@@ -833,6 +845,11 @@ mod tests {
         assert!(on_map(&peak, CAR_STRIDE));
         let walkers = people(&mut sim, 8.0 * 3.6e6, 1.0);
         assert!(!walkers.is_empty() && on_map(&walkers, PERSON_STRIDE));
+        // Everyone is on a street people may use: never an expressway.
+        assert!(walkers.chunks(PERSON_STRIDE).all(|p| {
+            let k = p[PERSON_STRIDE - 1] as u32;
+            k == STREET_LOCAL || k == STREET_AVENUE || k == STREET_CAR_FREE
+        }));
         assert!(people(&mut sim, 3.0 * 3.6e6, 1.0).len() < walkers.len());
         // Slow motion: trips last longer, so more are under way at once.
         assert!(people(&mut sim, 8.0 * 3.6e6, 30.0).len() > walkers.len());
