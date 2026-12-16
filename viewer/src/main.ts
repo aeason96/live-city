@@ -458,8 +458,9 @@ let shownArrivals = -1;
 /** Households and people moved in by the clock: today's later arrivals are not here yet. */
 function showPopulation() {
   const a = today.arrivals;
-  // With no day running, the city is shown as it stands at day's end.
-  const t = haveDay || waitingDay ? clock : Infinity;
+  // With no day running (or waiting for the next), the city is shown as
+  // it stands at the day's end.
+  const t = haveDay ? clock : Infinity;
   let k = 0;
   while (k < a.length && a[k] <= t) k += 3;
   if (k === shownArrivals) return;
