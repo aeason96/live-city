@@ -502,9 +502,29 @@ impl Sim {
     /// walkers, cyclists, cars, buses, trams, metro and rail alike, so
     /// they keep their real speeds relative to one another at any clock
     /// speed. Each trip still leaves at its real time; only its pace is
-    /// stretched. Whole numbers only, at least 1 (real speed).
+    /// stretched, and one trip in `slow` is shown, so as many people and
+    /// vehicles are on the street as really are. Whole numbers only, at
+    /// least 1 (real speed).
     pub fn set_slow_motion(&mut self, slow: f64) {
         self.slow = slow.round().clamp(1.0, 10_000.0) as u32;
+    }
+
+    /// Whether trip `id` is one shown in slow motion. Slowed `slow` times,
+    /// each trip stays on the street `slow` times as long, so showing every
+    /// trip would put `slow` times as many people and cars on the street
+    /// as really are. One trip in `slow` is shown instead, picked by a
+    /// hash of its id so the ones shown are spread over the town, and the
+    /// numbers on screen match the real ones. Buses and trams are thinned
+    /// the same way by their timetable.
+    fn shown(&self, id: u32) -> bool {
+        if self.slow <= 1 {
+            return true;
+        }
+        let mut x = id.wrapping_add(0x9E37_79B9).wrapping_mul(0x85EB_CA6B);
+        x ^= x >> 13;
+        x = x.wrapping_mul(0xC2B2_AE35);
+        x ^= x >> 16;
+        x.is_multiple_of(self.slow)
     }
 
     /// The pace set with [`Sim::set_slow_motion`].
@@ -524,7 +544,8 @@ impl Sim {
         let mut cars = Vec::new();
         for (drive, _, t) in self.replay(t_ms, day) {
             let Some(drive) = drive else { continue };
-            cars.extend(drive.cars_detailed(t, self.slow as f64));
+            let all = drive.cars_detailed(t, self.slow as f64);
+            cars.extend(all.into_iter().filter(|c| self.shown(c.journey)));
         }
         // Front to back along each link, so queues stack up behind the
         // first car instead of piling onto one spot.
@@ -671,6 +692,9 @@ impl Sim {
         for (_, foot, t) in self.replay(t_ms, day) {
             let Some(foot) = foot else { continue };
             for p in foot.slowed(t, self.slow as f64) {
+                if !self.shown(p.trip) {
+                    continue;
+                }
                 let mut frac = p.frac;
                 if frac >= 1.0 && self.signals.at(p.to).is_some() {
                     // Waiting at the kerb for the walk signal.
@@ -1236,9 +1260,29 @@ mod tests {
             k == STREET_LOCAL || k == STREET_AVENUE || k == STREET_CAR_FREE || k == STREET_ALLEY
         }));
         assert!(people(&mut sim, 3.0 * 3.6e6, 1.0).len() < walkers.len());
-        // Slow motion: trips last longer, so more are under way at once.
-        assert!(people(&mut sim, 8.0 * 3.6e6, 30.0).len() > walkers.len());
-        assert!(cars(&mut sim, 8.0 * 3.6e6, 30.0).len() > cars(&mut sim, 8.0 * 3.6e6, 1.0).len());
+        // Slow motion shows as many people and cars as really are about:
+        // trips last 30 times as long, but only one in 30 is shown.
+        let hours = (7..20).map(|h| h as f64 * 3.6e6);
+        let (mut real, mut slowed) = ([0.0; 2], [0.0; 2]);
+        for t in hours {
+            real[0] += people(&mut sim, t, 1.0).len() as f64 / PERSON_STRIDE as f64;
+            real[1] += cars(&mut sim, t, 1.0).len() as f64 / CAR_STRIDE as f64;
+            let p = people(&mut sim, t, 30.0).len() / PERSON_STRIDE;
+            assert!(
+                p as u32 <= sim.people(),
+                "{p} on foot of {} people",
+                sim.people()
+            );
+            slowed[0] += p as f64;
+            slowed[1] += cars(&mut sim, t, 30.0).len() as f64 / CAR_STRIDE as f64;
+        }
+        for (what, real, slowed) in [("people", real[0], slowed[0]), ("cars", real[1], slowed[1])] {
+            let ratio = slowed / real;
+            assert!(
+                (0.6..1.6).contains(&ratio),
+                "{what}: {slowed} shown, {real} real"
+            );
+        }
         let running = transit(&mut sim, 8.0 * 3.6e6, 1.0);
         assert!(!running.is_empty() && on_map(&running, MOVER_STRIDE + 1));
         assert!(
@@ -1375,8 +1419,8 @@ mod tests {
     ) -> f64 {
         const DT: f64 = 4000.0;
         let (mut dist, mut n) = (0.0, 0);
-        for q in 0..72 {
-            let t = 7.0 * 3.6e6 + q as f64 * 600_000.0;
+        for q in 0..360 {
+            let t = 7.0 * 3.6e6 + q as f64 * 120_000.0;
             let (a, b) = (at(sim, t, slow), at(sim, t + DT, slow));
             for m in a.chunks(stride) {
                 let d = b

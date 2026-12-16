@@ -388,9 +388,8 @@ function showClock() {
  * slower, so on screen things move at about 5 times real speed. Every mode
  * (walking, cycling, cars, buses, trams, metro) gets the same factor, set
  * once in the simulation, so they keep their real speeds relative to one
- * another. Trips are then under way for longer, so more of them are seen
- * at once. Buses and trams show one trip in this many, so lines keep their
- * real number of vehicles.
+ * another. Trips then last that many times longer, so only one trip in
+ * that many is shown: the numbers on the street stay the real ones.
  */
 const MOTION_SPEED = 5;
 const MAX_SLOW = 120;
