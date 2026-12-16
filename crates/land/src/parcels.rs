@@ -159,32 +159,60 @@ impl Land {
         land
     }
 
+    /// How far a building reaches back from its street, metres: its
+    /// footprint over the lot's width, at least 6 m, within the lot.
+    pub fn built_depth(&self, b: &Building) -> f32 {
+        let p = &self.parcels[b.parcel as usize];
+        let [f0, f1] = p.front;
+        let width = (f1[0] - f0[0]).hypot(f1[1] - f0[1]).max(1.0);
+        (b.footprint_m2 / width).max(6.0).min(p.depth_m)
+    }
+
+    /// Every built lot along a street, with how deep its building reaches.
+    pub fn built_lots(&self) -> Vec<(Lot, f32)> {
+        self.buildings
+            .iter()
+            .filter(|b| self.parcels[b.parcel as usize].depth_m > 0.0)
+            .map(|b| {
+                let p = &self.parcels[b.parcel as usize];
+                let lot = Lot {
+                    node: p.node,
+                    street: p.street,
+                    front: p.front,
+                    depth_m: p.depth_m,
+                };
+                (lot, self.built_depth(b))
+            })
+            .collect()
+    }
+
     /// Replaces the parcels with a new layout after the streets changed.
-    /// A building whose lot is still there (same front and depth, to 0.25 m)
-    /// stays, on the new parcel; a building whose lot was cut up by the new
-    /// streets is gone. Returns how many buildings were demolished.
+    /// A building stays, on the new parcel, where a new lot has the same
+    /// front (to 0.25 m) and is deep enough for it; a building whose lot
+    /// was cut up by the new streets is gone. Returns how many buildings
+    /// were demolished.
     pub fn relayout(&mut self, lots: &[Lot]) -> usize {
         // Lots keyed by their front edge, rounded to a 0.25 m grid.
-        let key = |front: &[[f32; 2]; 2], depth: f32| {
+        let key = |front: &[[f32; 2]; 2]| {
             let q = |v: f32| (v * 4.0).round() as i64;
             (
                 q(front[0][0]),
                 q(front[0][1]),
                 q(front[1][0]),
                 q(front[1][1]),
-                q(depth),
             )
         };
         let mut new_by_key = std::collections::BTreeMap::new();
         for (i, lot) in lots.iter().enumerate() {
-            new_by_key.insert(key(&lot.front, lot.depth_m), i);
+            new_by_key.insert(key(&lot.front), i);
         }
         let mut land = Land::from_lots(lots);
         let mut demolished = 0;
         for b in &self.buildings {
             let old = &self.parcels[b.parcel as usize];
-            match new_by_key.get(&key(&old.front, old.depth_m)) {
-                Some(&i) if land.occupant[i].is_none() => {
+            let depth = self.built_depth(b);
+            match new_by_key.get(&key(&old.front)) {
+                Some(&i) if land.occupant[i].is_none() && depth <= lots[i].depth_m + 0.25 => {
                     land.build(Building {
                         parcel: i as ParcelId,
                         ..*b
@@ -309,12 +337,16 @@ mod tests {
         };
         land.build(Building { parcel: 2, ..b });
         land.build(Building { parcel: 1, ..b });
-        // A new street cuts the middle lot: it and its building go.
+        // A new street cuts the middle lot to 12 m, through its 14 m deep
+        // building: it goes. A lot cut to 20 m still holds its building.
         let gone = land.relayout(&[
-            lot(28.0),
-            lot(0.0),
             Lot {
                 depth_m: 20.0,
+                ..lot(28.0)
+            },
+            lot(0.0),
+            Lot {
+                depth_m: 12.0,
                 ..lot(14.0)
             },
         ]);
