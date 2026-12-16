@@ -9,7 +9,7 @@
 
 use crate::{City, StreetKind, StreetMap, Terrain};
 use lc_network::curve::Shape;
-use lc_network::{dijkstra, Graph, NodeId, Profile};
+use lc_network::{shortest_path_m, Graph, Modes, NodeId};
 use lc_transit::{Timetable, Vehicle};
 
 /// A transit line as the player drew it.
@@ -45,7 +45,61 @@ pub fn running_speed_mps(vehicle: Vehicle) -> f32 {
     }
 }
 
+/// Streets a vehicle runs along between stops: buses wherever cars may
+/// drive; trams on streets with room for track, the ones open to walking
+/// (local streets, avenues and car-free streets, not expressways). `None`
+/// for metro and rail, which run straight in their own tunnels and cuttings.
+pub fn street_modes(vehicle: Vehicle) -> Option<Modes> {
+    match vehicle {
+        Vehicle::Bus => Some(Modes::CAR),
+        Vehicle::Tram => Some(Modes::WALK),
+        Vehicle::Metro | Vehicle::Rail => None,
+    }
+}
+
+/// One stretch of a line between consecutive stops.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hop {
+    /// Nodes the vehicle passes, from one stop to the next, both included.
+    pub nodes: Vec<NodeId>,
+    /// Length, metres.
+    pub metres: f32,
+}
+
 impl City {
+    /// The way a `vehicle` runs through `stops`, one [`Hop`] per pair of
+    /// consecutive stops. Buses and trams take the shortest way along the
+    /// streets they may use (see [`street_modes`]), so the player clicks
+    /// only where the stops are, not every corner between them; metro and
+    /// rail run straight. `None` if a stop is not a node or the next stop
+    /// cannot be reached along those streets.
+    pub fn line_hops(&self, vehicle: Vehicle, stops: &[NodeId]) -> Option<Vec<Hop>> {
+        let n = self.network.node_count() as NodeId;
+        if stops.iter().any(|&s| s >= n) {
+            return None;
+        }
+        let positions = self.network.positions();
+        let distance = |a: NodeId, b: NodeId| {
+            let (p, q) = (positions[a as usize], positions[b as usize]);
+            (p[0] - q[0]).hypot(p[1] - q[1])
+        };
+        stops
+            .windows(2)
+            .map(|w| match street_modes(vehicle) {
+                Some(uses) => shortest_path_m(&self.network, w[0], w[1], uses).map(|(_, nodes)| {
+                    // Measured along the nodes, so curves count at their
+                    // true length rather than in whole metres per street.
+                    let metres = nodes.windows(2).map(|s| distance(s[0], s[1])).sum();
+                    Hop { nodes, metres }
+                }),
+                None => Some(Hop {
+                    nodes: vec![w[0], w[1]],
+                    metres: distance(w[0], w[1]),
+                }),
+            })
+            .collect()
+    }
+
     /// An empty map with an economic base of `base_jobs` export jobs, ready
     /// for the player to draw streets.
     pub fn blank(seed: u64, base_jobs: u32) -> City {
@@ -96,13 +150,17 @@ impl City {
         path
     }
 
-    /// Adds a transit line. Returns false if it has fewer than two distinct
-    /// stops, a stop is not a node of the map, or the headway is zero.
+    /// Adds a transit line. Buses and trams follow the streets from stop to
+    /// stop (see [`City::line_hops`]). Returns false if it has fewer than
+    /// two distinct stops, a stop is not a node of the map, a stop cannot
+    /// be reached along streets the vehicle may use, or the headway is zero.
     pub fn add_line(&mut self, line: LineSpec) -> bool {
-        let n = self.network.node_count() as NodeId;
         let mut distinct = line.stops.clone();
         distinct.dedup();
-        if distinct.len() < 2 || line.headway_min == 0 || line.stops.iter().any(|&s| s >= n) {
+        if distinct.len() < 2
+            || line.headway_min == 0
+            || self.line_hops(line.vehicle, &distinct).is_none()
+        {
             return false;
         }
         self.snapshot();
@@ -190,9 +248,11 @@ impl City {
     }
 
     /// Builds the timetable from the drawn lines. Stops at the same node
-    /// are shared, so lines meeting there allow transfers. Run times follow
-    /// the street network for buses and trams, straight lines for metro and
-    /// rail.
+    /// are shared, so lines meeting there allow transfers. Buses and trams
+    /// run along the streets between stops (see [`City::line_hops`]), and
+    /// their run times follow those streets' length; metro and rail run
+    /// straight. A hop whose streets were since removed runs straight, a
+    /// third longer than the crow flies.
     fn rebuild_timetable(&mut self) {
         let mut tt = Timetable::default();
         let mut stop_of: Vec<Option<u32>> = vec![None; self.network.node_count()];
@@ -206,25 +266,28 @@ impl City {
                         .get_or_insert_with(|| tt.add_stop(&format!("Stop {node}"), node))
                 })
                 .collect();
-            let speed = running_speed_mps(line.vehicle);
-            let runs: Vec<u64> = line
+            let hops: Vec<Hop> = line
                 .stops
                 .windows(2)
                 .map(|w| {
-                    let straight = {
-                        let (p, q) = (positions[w[0] as usize], positions[w[1] as usize]);
-                        ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt()
-                    };
-                    let metres = match line.vehicle {
-                        Vehicle::Bus | Vehicle::Tram => {
-                            street_distance_m(&self.network, w[0], w[1]).unwrap_or(straight * 1.3)
-                        }
-                        Vehicle::Metro | Vehicle::Rail => straight,
-                    };
-                    ((metres / speed) * 1000.0).round().max(30_000.0) as u64
+                    self.line_hops(line.vehicle, w)
+                        .and_then(|mut h| h.pop())
+                        .unwrap_or_else(|| {
+                            let (p, q) = (positions[w[0] as usize], positions[w[1] as usize]);
+                            let straight = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+                            Hop {
+                                nodes: vec![w[0], w[1]],
+                                metres: straight * 1.3,
+                            }
+                        })
                 })
                 .collect();
-            tt.add_frequency_line(
+            let speed = running_speed_mps(line.vehicle);
+            let runs: Vec<u64> = hops
+                .iter()
+                .map(|h| ((h.metres / speed) * 1000.0).round().max(30_000.0) as u64)
+                .collect();
+            let (fwd, bwd) = tt.add_frequency_line(
                 &line.name,
                 line.vehicle,
                 &stops,
@@ -234,15 +297,17 @@ impl City {
                 FIRST_MS,
                 LAST_MS,
             );
+            // Streets run both ways, so the way back retraces the way out.
+            let back: Vec<Vec<NodeId>> = hops
+                .iter()
+                .rev()
+                .map(|h| h.nodes.iter().rev().copied().collect())
+                .collect();
+            tt.set_path(fwd, hops.into_iter().map(|h| h.nodes).collect());
+            tt.set_path(bwd, back);
         }
         self.timetable = tt;
     }
-}
-
-/// Shortest walking distance along streets between two nodes, metres.
-fn street_distance_m(g: &Graph, a: NodeId, b: NodeId) -> Option<f32> {
-    dijkstra(g, a, Profile::Walk)[b as usize]
-        .map(|ms| ms as f32 / 1000.0 * lc_network::WALK_SPEED_MPS)
 }
 
 #[cfg(test)]
@@ -301,6 +366,102 @@ mod tests {
         assert!(!city.add_line(line(vec![ew[0], 9_999])), "stops must exist");
         assert!(city.remove_line(0));
         assert_eq!(city.timetable.routes.len(), 2);
+    }
+
+    /// A 3 x 3 grid of 100 m blocks; `kind(i, vertical)` builds street `i`.
+    fn grid(kind: impl Fn(usize, bool) -> StreetKind) -> City {
+        let mut city = City::blank(1, 1_000);
+        for i in 0..4 {
+            let c = i as f32 * 100.0;
+            city.draw_street([0.0, c], [300.0, c], kind(i, false));
+            city.draw_street([c, 0.0], [c, 300.0], kind(i, true));
+        }
+        city
+    }
+
+    fn node_at(city: &City, p: [f32; 2]) -> NodeId {
+        city.street_map
+            .as_ref()
+            .unwrap()
+            .nearest_node(p, 1.0)
+            .unwrap()
+    }
+
+    #[test]
+    fn buses_follow_streets_round_the_block_not_across_it() {
+        let mut city = grid(|_, _| StreetKind::Local);
+        // Opposite corners of the middle block: 141 m as the crow flies,
+        // 200 m round the block.
+        let (a, b) = (
+            node_at(&city, [100.0, 100.0]),
+            node_at(&city, [200.0, 200.0]),
+        );
+        assert!(city.add_line(LineSpec {
+            name: "Bus 1".into(),
+            vehicle: Vehicle::Bus,
+            ..line(vec![a, b])
+        }));
+        let tt = &city.timetable;
+        let pos = city.network.positions();
+        for route in &tt.routes {
+            assert_eq!(route.path.len(), 1);
+            let hop = &route.path[0];
+            assert_eq!(hop.len(), 3, "one corner between the stops");
+            // Every step of the way is a street.
+            for w in hop.windows(2) {
+                assert!(city.network.out_edges(w[0]).iter().any(|e| e.to == w[1]));
+                let (p, q) = (pos[w[0] as usize], pos[w[1] as usize]);
+                assert!(
+                    (p[0] - q[0]).abs() < 0.01 || (p[1] - q[1]).abs() < 0.01,
+                    "diagonal {p:?} {q:?}"
+                );
+            }
+        }
+        // Run time is the street distance at bus speed: 200 m / 5 m/s.
+        let trip = &tt.routes[0].trips[0];
+        assert!((trip[1].0 - trip[0].1).abs_diff(40_000) <= 2);
+        // Two stops only: the corner between them is no stop.
+        assert_eq!(tt.stops.len(), 2);
+    }
+
+    #[test]
+    fn each_vehicle_keeps_to_streets_it_may_use() {
+        // The middle east-west street is car-free; the middle north-south
+        // one is an expressway.
+        let city = grid(|i, vertical| match (i, vertical) {
+            (1, false) => StreetKind::CarFree,
+            (1, true) => StreetKind::Expressway,
+            _ => StreetKind::Local,
+        });
+        let (a, b) = (node_at(&city, [0.0, 100.0]), node_at(&city, [300.0, 100.0]));
+        let hop = |city: &City, v: Vehicle| city.line_hops(v, &[a, b]).unwrap()[0].metres;
+        // The tram runs straight down the car-free street; the bus goes
+        // round it.
+        assert!((hop(&city, Vehicle::Tram) - 300.0).abs() < 0.1);
+        assert!((hop(&city, Vehicle::Bus) - 500.0).abs() < 0.1);
+        let (c, d) = (node_at(&city, [100.0, 0.0]), node_at(&city, [100.0, 300.0]));
+        let hop = |v: Vehicle| city.line_hops(v, &[c, d]).unwrap()[0].metres;
+        // The bus may take the expressway; the tram goes round it.
+        assert!((hop(Vehicle::Bus) - 300.0).abs() < 0.1);
+        assert!((hop(Vehicle::Tram) - 500.0).abs() < 0.1);
+        // Metro runs straight under everything.
+        let corner = node_at(&city, [200.0, 200.0]);
+        let metro = city.line_hops(Vehicle::Metro, &[a, corner]).unwrap();
+        assert_eq!(metro[0].nodes, vec![a, corner]);
+        // A stop no bus can reach is refused.
+        let mut island = City::blank(1, 1_000);
+        let x = island.draw_street([0.0, 0.0], [100.0, 0.0], StreetKind::Local);
+        let y = island.draw_street([0.0, 500.0], [100.0, 500.0], StreetKind::Local);
+        let bus = LineSpec {
+            name: "Bus 1".into(),
+            vehicle: Vehicle::Bus,
+            ..line(vec![x[0], y[0]])
+        };
+        assert!(!island.add_line(bus.clone()));
+        assert!(island.add_line(LineSpec {
+            vehicle: Vehicle::Metro,
+            ..bus
+        }));
     }
 
     #[test]
@@ -409,9 +570,12 @@ mod tests {
             .sum();
         assert!(length < arc && length > 0.997 * arc, "{length} vs {arc}");
         assert!(length > 1.2 * 600.0, "the bend is longer than the span");
-        let walk = street_distance_m(&city.network, a, b).unwrap();
+        let walk_ms =
+            lc_network::dijkstra(&city.network, a, lc_network::Profile::Walk)[b as usize].unwrap();
+        let walk = walk_ms as f32 / 1000.0 * lc_network::WALK_SPEED_MPS;
         assert!((walk - length).abs() < 1.0, "{walk} vs {length}");
-        let car_ms = lc_network::dijkstra(&city.network, a, Profile::Car)[b as usize].unwrap();
+        let car_ms =
+            lc_network::dijkstra(&city.network, a, lc_network::Profile::Car)[b as usize].unwrap();
         let expected = length / StreetKind::Avenue.speed_mps() * 1000.0;
         assert!((car_ms as f32 - expected).abs() < 0.01 * expected);
     }

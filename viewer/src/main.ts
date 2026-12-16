@@ -16,10 +16,15 @@ const showLines = $<HTMLButtonElement>("show-lines");
 const status = $("status");
 /** Edits made while the simulation was busy, sent in order as soon as it is free. */
 const edits: ToWorker[] = [];
-const editor = new Editor(view, $<HTMLCanvasElement>("view"), (m) => {
-  edits.push(m);
-  flushEdits();
-});
+const editor = new Editor(
+  view,
+  $<HTMLCanvasElement>("view"),
+  (m) => {
+    edits.push(m);
+    flushEdits();
+  },
+  send,
+);
 function flushEdits() {
   if (busy || ahead || !edits.length) return;
   setBusy(true);
@@ -113,6 +118,10 @@ function handle(m: FromWorker) {
     setBusy(false);
     // Running when the streets changed: re-plan the rest of today on them.
     if (m.edit && playing && !fast()) replanToday();
+    return;
+  }
+  if (m.type === "linePath") {
+    editor.routePreview(m.key, m.path);
     return;
   }
   if (m.type === "policies") {

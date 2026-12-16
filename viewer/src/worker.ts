@@ -87,8 +87,12 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         sendNetwork(true, sim?.undo() ?? false);
         break;
       case "addLine":
-        // False when the line has fewer than two different stops.
+        // False when the line needs two different stops its vehicles can
+        // reach along the streets.
         sendNetwork(true, sim?.add_line(m.vehicle, new Uint32Array(m.stops), m.headway) ?? false);
+        break;
+      case "linePath":
+        post({ type: "linePath", key: m.key, path: Array.from(sim?.line_path(m.vehicle, new Uint32Array(m.stops)) ?? []) });
         break;
       case "removeLine":
         sendNetwork(true, sim?.remove_line(m.index) ?? false);

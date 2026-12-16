@@ -70,6 +70,10 @@ export class Editor {
   private tangent?: Point;
   /** Line being drawn: chosen stop nodes. */
   private stops: number[] = [];
+  /** The way the simulation says the line being drawn runs, by stops key. */
+  private routed = { key: "", path: [] as number[] };
+  /** Key of the last way asked for. */
+  private asked = "";
   private cursor?: Point;
   /** Screen position of the cursor, for picking streets. */
   private screen?: Point;
@@ -80,8 +84,12 @@ export class Editor {
   private used = new Uint8Array();
   private editable = false;
   private canUndo = false;
-  /** Roads sent to the simulation and not yet back, oldest first (empty for edits that are not roads). */
-  private pending: Point[][] = [];
+  /**
+   * Edits sent to the simulation and not yet back, oldest first: the road
+   * each builds (empty for other edits), and what to say if it changes
+   * nothing.
+   */
+  private pending: { road: Point[]; fail: string }[] = [];
   /** A message that replaces the hint for a moment: what just happened. */
   private note?: { text: string; bad: boolean };
   private noteTimer = 0;
@@ -100,6 +108,8 @@ export class Editor {
     canvas: HTMLCanvasElement,
     /** Sends an edit. The page queues it if the simulation is busy. */
     private send: (m: ToWorker) => void,
+    /** Sends a question that changes nothing, such as a line's way. */
+    private ask: (m: ToWorker) => void = () => {},
   ) {
     for (const b of document.querySelectorAll<HTMLButtonElement>("#tools button[data-tool]")) {
       b.onclick = () => this.choose(b);
@@ -214,8 +224,8 @@ export class Editor {
     }
     if (!edit) this.pending = [];
     else {
-      const road = this.pending.shift();
-      if (!ok) this.flash(road?.length ? "Nothing was built there: that road would join a point to itself." : "Nothing changed.", true);
+      const done = this.pending.shift();
+      if (!ok) this.flash(done?.fail ?? "Nothing changed.", true);
     }
     this.editable = editable;
     $("shape-box").hidden = !(this.tool === "road" && editable);
@@ -228,9 +238,12 @@ export class Editor {
     this.showPreview();
   }
 
-  /** Sends an edit; `road` is what it builds, kept as a ghost until the simulation answers. */
-  private edit(m: ToWorker, road: Point[] = []) {
-    this.pending.push(road);
+  /**
+   * Sends an edit; `road` is what it builds, kept as a ghost until the
+   * simulation answers, and `fail` what to say if it changes nothing.
+   */
+  private edit(m: ToWorker, road: Point[] = [], fail = "Nothing changed.") {
+    this.pending.push({ road, fail });
     this.send(m);
   }
 
@@ -242,7 +255,7 @@ export class Editor {
     } else if (this.tool === "line" && this.stops.length) {
       this.stops.pop();
     } else {
-      this.edit({ type: "undo" });
+      this.edit({ type: "undo" }, [], "Nothing to undo.");
       this.flash("Undone.", false);
     }
     this.hint();
@@ -490,7 +503,7 @@ export class Editor {
 
   /** Sends a road to the simulation. */
   private build(shape: RoadShape, points: number[], road: Point[]) {
-    this.edit({ type: "drawShape", shape: SHAPES.indexOf(shape), points, kind: this.kind }, road);
+    this.edit({ type: "drawShape", shape: SHAPES.indexOf(shape), points, kind: this.kind }, road, "Nothing was built there: both ends snapped to the same point.");
   }
 
   private finishFreeform() {
@@ -665,9 +678,9 @@ export class Editor {
   private finishLine() {
     if (this.stops.length < 2) return;
     const headway = Number(($("headway") as HTMLSelectElement).value);
-    this.edit({ type: "addLine", vehicle: this.vehicle, stops: this.stops, headway });
+    this.edit({ type: "addLine", vehicle: this.vehicle, stops: this.stops, headway }, [], "No line added: it needs two different stops its vehicles can reach along the streets.");
     this.stops = [];
-    this.flash("Line added.", false);
+    this.flash("Adding the line…", false);
     this.showPreview();
   }
 
@@ -675,7 +688,7 @@ export class Editor {
     const px = this.view.metresPerPixel();
     const layers: PreviewLayer[] = [];
     // Roads on their way to the simulation.
-    for (const road of this.pending) {
+    for (const { road } of this.pending) {
       if (road.length >= 2) layers.push({ line: road, width: ROAD_WIDTH[this.kind] ?? 8, color: PENDING_COLOR, opacity: 0.55 });
     }
     if (this.tool === "road" && this.editable) {
@@ -713,12 +726,34 @@ export class Editor {
       const color = lineColor(`x ${10 + this.vehicle}`, VEHICLE_NAMES[this.vehicle]);
       const pts = this.stops.map((n) => this.node(n));
       const hover = this.cursor ? this.nearestNode(this.cursor, STOP_PICK_M) : -1;
-      const trail: Point[] = hover >= 0 ? [...pts, this.node(hover)] : pts;
-      layers.push({ line: trail, width: 5, dots: pts, dot: 7 * px, color });
+      const way = hover >= 0 && hover !== this.stops[this.stops.length - 1] ? [...this.stops, hover] : this.stops;
+      layers.push({ line: this.wayOf(way), width: 5, dots: pts, dot: 7 * px, color });
       if (hover >= 0) layers.push({ rings: [this.node(hover)], ring: 11 * px, color: JOIN_COLOR, opacity: 0.95 });
     }
     this.view.setPreviewLayers(layers);
     this.showMeasure();
+  }
+
+  /**
+   * The preview of a line through `stops`: along the streets, as the
+   * simulation routes it once it has answered; straight until then. Empty
+   * if no vehicle of this kind can run it.
+   */
+  private wayOf(stops: number[]): Point[] {
+    if (stops.length < 2) return stops.map((n) => this.node(n));
+    const key = `${this.vehicle}:${stops.join(",")}`;
+    if (this.routed.key === key) return this.routed.path.map((n) => this.node(n));
+    if (this.asked !== key) {
+      this.asked = key;
+      this.ask({ type: "linePath", vehicle: this.vehicle, stops, key });
+    }
+    return stops.map((n) => this.node(n));
+  }
+
+  /** The simulation's answer to a `linePath` question. */
+  routePreview(key: string, path: number[]) {
+    this.routed = { key, path };
+    if (this.tool === "line" && this.stops.length) this.showPreview();
   }
 
   private showLines(drawn: DrawnLine[]) {
