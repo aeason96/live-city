@@ -316,7 +316,7 @@ fn land_value_tax() -> Scenario {
 fn city_grows() -> Scenario {
     Scenario {
         name: "city_grows_from_its_economy",
-        description: "Empty land and 3,000 export jobs: over 120 days developers build, people move in, and the town settles where jobs, homes and workers balance.",
+        description: "Empty land and 3,000 export jobs: over 120 days developers build and people move in while jobs, homes and workers stay in balance (at least 75% of homes lived in and of jobs filled). Once the jobs are filled, export firms expand, so the town is still growing between days 80 and 120 instead of stalling at the size its first jobs support.",
         seed: 71,
         days: 0,
         build: |seed| grid_town(seed, 0),
@@ -354,9 +354,9 @@ fn city_grows() -> Scenario {
             if h40 < 500.0 || h120 <= h40 {
                 return Err(format!("town did not grow: {h40} households on day 40, {h120} on day 120"));
             }
-            // Growth should slow as the economy's jobs fill up.
-            if h120 - h80 >= h80 - h40 {
-                return Err(format!("growth is not levelling off: +{} then +{}", h80 - h40, h120 - h80));
+            // Filled jobs let export firms expand, so growth goes on.
+            if h120 <= 1.05 * h80 {
+                return Err(format!("growth stalled: {h80} households on day 80, {h120} on day 120"));
             }
             let occ = m.get("home_occupancy").unwrap();
             if occ < 0.75 {

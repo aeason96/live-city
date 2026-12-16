@@ -61,8 +61,8 @@ pub struct City {
     /// outside the city. Shops and services then grow with population.
     pub base_jobs: u32,
     /// How well the town connects people to jobs, as newcomers and firms
-    /// see it: 1 where homes reach as many jobs as the busiest streets of
-    /// a young town of 2,000 households, clamped to 0.2..2. Measured each
+    /// see it: 1 where its homes reach a typical share of its jobs (see
+    /// [`City::measure_appeal`]), clamped to 0.2..2. Measured each
     /// morning of [`City::grow_day`]; it scales how many households move
     /// in and how fast export firms expand.
     #[serde(default = "neutral_appeal")]
@@ -167,6 +167,10 @@ fn neutral_appeal() -> f32 {
     1.0
 }
 
+/// Share of a town's jobs that its homes typically reach, weighted by
+/// travel time (see [`City::measure_appeal`]): an appeal of 1. Demo towns
+/// on every landform measure 0.56 to 0.66 in their first 60 days.
+pub const TYPICAL_JOB_REACH: f32 = 0.6;
 /// Bounds of [`City::appeal`].
 pub const MIN_APPEAL: f32 = 0.2;
 pub const MAX_APPEAL: f32 = 2.0;
@@ -687,22 +691,32 @@ impl City {
         (workers as f32 / households as f32).max(0.3)
     }
 
-    /// The town's appeal (see [`City::appeal`]): the mean job access of a
-    /// household on the town's lots, where people live or could live.
+    /// The town's appeal (see [`City::appeal`]): the share of the town's
+    /// jobs its homes reach (after the decay with generalised travel time
+    /// in [`access`]), averaged over its housing units and relative to
+    /// [`TYPICAL_JOB_REACH`]. A share, not a count, so a town is not more
+    /// appealing merely for being big: it is for connecting the people it
+    /// has to the jobs it has, by short distances, fast streets and good
+    /// transit. A town with no homes yet has an appeal of 1.
     pub fn measure_appeal(&self, loc: &Location) -> f32 {
-        let lots = &self.land.parcels;
-        if lots.is_empty() {
-            return 1.0;
+        let n = self.network.node_count();
+        let homes = self.land.units_by_node(Use::Housing, n);
+        let units: f32 = homes.iter().sum();
+        let jobs: f32 = self.opportunity_counts().0.iter().sum();
+        if units <= 0.0 || jobs <= 0.0 {
+            return neutral_appeal();
         }
-        // Back from the log score to jobs reached, relative to the
-        // reference amount: newcomers weigh what they can reach, not its
-        // logarithm.
-        let reach = |score: f32| (score.exp() - 1.0) / (std::f32::consts::E - 1.0);
-        let sum: f32 = lots
+        // Back from the log score to jobs reached.
+        let reach =
+            |score: f32| access::REF_JOBS * (score.exp() - 1.0) / (std::f32::consts::E - 1.0);
+        let sum: f32 = homes
             .iter()
-            .map(|p| reach(loc.household_jobs(p.node as usize)))
+            .enumerate()
+            .filter(|(_, &h)| h > 0.0)
+            .map(|(node, &h)| h * reach(loc.household_jobs(node)))
             .sum();
-        (sum / lots.len() as f32).clamp(MIN_APPEAL, MAX_APPEAL)
+        let share = sum / units / jobs;
+        (share / TYPICAL_JOB_REACH).clamp(MIN_APPEAL, MAX_APPEAL)
     }
 
     /// Export firms expand where they can hire: when nearly every job in
