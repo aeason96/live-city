@@ -1047,11 +1047,12 @@ impl Sim {
         };
         let building = |b: &lc_land::Building| {
             format!(
-                "\"floors\":{},\"footprint_m2\":{:.1},\"floor_m2\":{},\"parking\":{}",
+                "\"floors\":{},\"footprint_m2\":{:.1},\"floor_m2\":{},\"parking\":{},\"home_m2\":{:.0}",
                 b.floors,
                 b.footprint_m2,
                 per_use(&b.floor_m2),
-                b.parking
+                b.parking,
+                b.home_m2
             )
         };
         let proposal = |p: &Option<lc_land::develop::Proposal>| match p {

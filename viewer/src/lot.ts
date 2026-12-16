@@ -14,8 +14,9 @@ const USE_WORDS: [keyof PerUse, string][] = [
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const money = (x: number) => (Math.abs(x) >= 1e6 ? `$${(x / 1e6).toFixed(1)}M` : `$${Math.round(x / 1e3)}k`);
 
-/** "3-storey: 540 m² homes, 180 m² shops", or "2-storey house". */
+/** "3-storey: 540 m² homes, 180 m² shops", "2-storey house" or "large 2-storey house". */
 export function describe(b: LotBuilding & { detached?: boolean }): string {
+  if (b.home_m2 > 75) return `large ${b.floors}-storey house of ${Math.round(b.home_m2)} m²`;
   if (b.detached) return `${b.floors}-storey house`;
   const uses = USE_WORDS.filter(([k]) => b.floor_m2[k] > 0).map(([k, w]) => `${Math.round(b.floor_m2[k])} m² ${w}`);
   return `${b.floors}-storey: ${uses.join(", ")}`;

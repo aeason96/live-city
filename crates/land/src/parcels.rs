@@ -166,11 +166,20 @@ pub struct Building {
     /// the next day, and it takes residents and workers from the night
     /// after that (see [`Building::is_open`]).
     pub built_day: u32,
+    /// Floor area of each home, for buildings of large homes (see
+    /// [`LARGE_HOME_M2`]); 0 for homes of the ordinary
+    /// [`Use::m2_per_unit`].
+    #[serde(default)]
+    pub home_m2: f32,
     /// Set on land the city keeps for the public (a park); `None` for
     /// everything developers build. Developers never buy or replace it.
     #[serde(default)]
     pub public: Option<Public>,
 }
+
+/// Floor area of a large home: a big house in its own grounds, for the
+/// households who can pay for space.
+pub const LARGE_HOME_M2: f32 = 300.0;
 
 impl Building {
     /// A park filling lot `parcel` of `area_m2`, laid out on `day`.
@@ -183,6 +192,7 @@ impl Building {
             parking: 0,
             built_day: day,
             public: Some(Public::Park),
+            home_m2: 0.0,
         }
     }
 
@@ -208,6 +218,7 @@ impl Building {
             parking: 0,
             built_day: day,
             public: Some(kind),
+            home_m2: 0.0,
         }
     }
 
@@ -224,7 +235,16 @@ impl Building {
 
     /// Homes or jobs of one use.
     pub fn units(&self, u: Use) -> f32 {
-        self.floor_m2[u.index()] / u.m2_per_unit()
+        if u == Use::Housing && self.home_m2 > 0.0 {
+            self.floor_m2[u.index()] / self.home_m2
+        } else {
+            self.floor_m2[u.index()] / u.m2_per_unit()
+        }
+    }
+
+    /// Does it hold large homes (see [`Building::home_m2`])?
+    pub fn has_large_homes(&self) -> bool {
+        self.home_m2 > Use::Housing.m2_per_unit() && self.floor_m2[Use::Housing.index()] > 0.0
     }
 
     /// Is more than one use present? (Mixed use is the norm, not the
@@ -650,10 +670,11 @@ impl Land {
 
     /// Homes or jobs of one use at each network node.
     pub fn units_by_node(&self, u: Use, node_count: usize) -> Vec<f32> {
-        self.floor_by_node(u, node_count)
-            .into_iter()
-            .map(|a| a / u.m2_per_unit())
-            .collect()
+        let mut out = vec![0.0; node_count];
+        for b in &self.buildings {
+            out[self.parcels[b.parcel as usize].node as usize] += b.units(u);
+        }
+        out
     }
 
     /// Floor area of one use at each network node, in finished buildings
@@ -671,10 +692,25 @@ impl Land {
     /// Homes or jobs of one use at each network node, in finished
     /// buildings only.
     pub fn open_units_by_node(&self, u: Use, node_count: usize, day: u64) -> Vec<f32> {
-        self.open_floor_by_node(u, node_count, day)
-            .into_iter()
-            .map(|a| a / u.m2_per_unit())
-            .collect()
+        let mut out = vec![0.0; node_count];
+        for b in self.buildings.iter().filter(|b| b.is_open(day)) {
+            out[self.parcels[b.parcel as usize].node as usize] += b.units(u);
+        }
+        out
+    }
+
+    /// Large homes (see [`Building::home_m2`]) at each network node, in
+    /// finished buildings only.
+    pub fn open_large_homes_by_node(&self, node_count: usize, day: u64) -> Vec<f32> {
+        let mut out = vec![0.0; node_count];
+        for b in self
+            .buildings
+            .iter()
+            .filter(|b| b.is_open(day) && b.has_large_homes())
+        {
+            out[self.parcels[b.parcel as usize].node as usize] += b.units(Use::Housing);
+        }
+        out
     }
 
     /// Share of buildings with more than one use.
@@ -747,6 +783,7 @@ mod tests {
             floor_m2: floor,
             parking: 0,
             built_day: 0,
+            home_m2: 0.0,
             public: None,
         };
         let id = land.build(b);
@@ -775,6 +812,7 @@ mod tests {
             floor_m2: floor,
             parking: 0,
             built_day: 5,
+            home_m2: 0.0,
             public: None,
         });
         // Put up on night 5, built through day 6, lived in from day 7.
@@ -809,6 +847,7 @@ mod tests {
             floor_m2: [600.0, 0.0, 0.0, 0.0, 0.0],
             parking: 0,
             built_day: 4,
+            home_m2: 0.0,
             public: None,
         };
         land.build(Building { parcel: 2, ..b });
@@ -853,6 +892,7 @@ mod tests {
             parking: 0,
             built_day: 1,
             public: None,
+            home_m2: 0.0,
         };
         land.build(house);
         land.build(Building { parcel: 2, ..house });

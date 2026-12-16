@@ -107,7 +107,8 @@ export interface Budget {
 export type PerUse = { housing: number; retail: number; office: number; workshop: number; civic: number };
 
 /** A building on a lot, as the lot inspector reports it. */
-export type LotBuilding = { floors: number; footprint_m2: number; floor_m2: PerUse; parking: number };
+/** `home_m2` is the size of each home in a building of large homes, else 0. */
+export type LotBuilding = { floors: number; footprint_m2: number; floor_m2: PerUse; parking: number; home_m2: number };
 
 /** A project a developer could build: whole-project value and cost. */
 export type LotProposal = LotBuilding & { detached: boolean; value: number; cost: number; margin: number };

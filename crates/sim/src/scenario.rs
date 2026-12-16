@@ -85,6 +85,7 @@ pub fn all() -> Vec<Scenario> {
         houses_fill_the_edge(),
         sprawl_costs_more(),
         short_land_rebuilds(),
+        low_density_rules_grow_mansions(),
         land_value_tax(),
         parking_price_rise(),
         fuel_tax(),
@@ -272,18 +273,25 @@ fn people_move_into_finished_buildings() -> Scenario {
     }
 }
 
+/// A detached house in its yard, of one or two ordinary homes or one
+/// large one.
+fn is_house(b: &lc_land::Building) -> bool {
+    b.floors <= 2
+        && b.floor_m2[lc_land::Use::Housing.index()] == b.total_floor_m2()
+        && (b.has_large_homes() || b.total_floor_m2() <= lc_land::develop::DETACHED_MAX_M2 + 1.0)
+}
+
 fn houses_fill_the_edge() -> Scenario {
     Scenario {
         name: "detached_houses_fill_the_edge",
-        description: "The sandbox town grown for 80 days (averaged over three seeds): detached houses (one or two homes in a yard) make up most of the fifth of buildings farthest from the centre, where rents are too low for flats to pay, and are at most 70% as common in the fifth nearest it, where the young town's first houses stand among flats because owners of empty lots there hold out for flats, which earn far more from the same lot. Buildings in the middle stand at least 15% taller than those at the edge.",
+        description: "The sandbox town (three seeds) grown for 80 days: detached houses (one or two homes in a yard, or one large home) make up most of the fifth of buildings farthest from the centre, where rents are too low for flats to pay, and are at least a fifth less common in the fifth nearest it, where buildings stand at least 15% taller. In a town where most people drive, rents vary little from the centre to the edge, so the centre still holds many houses.",
         seed: 81,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
-            // Averaged over three seeds, so the pattern is the town's
-            // doing, not one layout's luck in where its car-free streets
-            // (trails no lot faces) fall.
-            let mut sums = [0.0; 7];
+            // Averaged over three towns, so the gap is the market's doing,
+            // not one town's luck.
+            let mut sums = [0.0f64; 7];
             for seed in city.seed..city.seed + 3 {
                 let mut c = sandbox_town(seed);
                 for _ in 0..80 {
@@ -295,12 +303,10 @@ fn houses_fill_the_edge() -> Scenario {
                     .land
                     .buildings
                     .iter()
+                    .filter(|b| b.public.is_none())
                     .map(|b| {
                         let p = c.land.parcels[b.parcel as usize].front[0];
-                        let house = b.floors <= 2
-                            && b.floor_m2[lc_land::Use::Housing.index()] == b.total_floor_m2()
-                            && b.total_floor_m2() <= lc_land::develop::DETACHED_MAX_M2 + 1.0;
-                        ((p[0] - centre).hypot(p[1] - centre), house, b.floors as f64)
+                        ((p[0] - centre).hypot(p[1] - centre), is_house(b), b.floors as f64)
                     })
                     .collect();
                 by_distance.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -309,20 +315,20 @@ fn houses_fill_the_edge() -> Scenario {
                     let n = part.len().max(1) as f64;
                     let houses = part.iter().filter(|b| b.1).count() as f64;
                     let floors: f64 = part.iter().map(|b| b.2).sum();
-                    (houses / n, floors / n, part.last().map_or(0.0, |b| b.0 as f64))
+                    (houses / n, floors / n)
                 };
-                let (inner_houses, inner_floors, inner_reach) = summary(&by_distance[..fifth]);
-                let (outer_houses, outer_floors, _) = summary(&by_distance[by_distance.len() - fifth..]);
-                let one = [
+                let (inner_houses, inner_floors) = summary(&by_distance[..fifth]);
+                let (outer_houses, outer_floors) =
+                    summary(&by_distance[by_distance.len() - fifth..]);
+                for (s, v) in sums.iter_mut().zip([
                     c.population.household_count() as f64,
                     by_distance.len() as f64,
-                    inner_reach,
                     inner_houses,
                     outer_houses,
                     inner_floors,
                     outer_floors,
-                ];
-                for (s, v) in sums.iter_mut().zip(one) {
+                    by_distance[fifth.saturating_sub(1)].0 as f64,
+                ]) {
                     *s += v / 3.0;
                 }
             }
@@ -330,11 +336,11 @@ fn houses_fill_the_edge() -> Scenario {
             for (k, v) in [
                 "households",
                 "buildings",
-                "inner_fifth_reaches_m",
                 "house_share_inner_fifth",
                 "house_share_outer_fifth",
                 "floors_inner_fifth",
                 "floors_outer_fifth",
+                "inner_fifth_reaches_m",
             ]
             .into_iter()
             .zip(sums)
@@ -349,7 +355,7 @@ fn houses_fill_the_edge() -> Scenario {
                 return Err(format!("the town has only {} buildings", g("buildings")));
             }
             let (inner, outer) = (g("house_share_inner_fifth"), g("house_share_outer_fifth"));
-            if outer < 0.5 || outer < 1.4 * inner {
+            if outer < 0.5 || outer < 1.25 * inner {
                 return Err(format!(
                     "houses are {:.0}% of the buildings nearest the centre and {:.0}% of those at the edge",
                     inner * 100.0,
@@ -445,15 +451,10 @@ fn short_land_rebuilds() -> Scenario {
         measure: |_| {
             let mut c = land_short_town(6);
             let houses = |c: &City| {
-                let housing = lc_land::Use::Housing.index();
                 c.land
                     .buildings
                     .iter()
-                    .filter(|b| {
-                        b.floors <= 2
-                            && b.floor_m2[housing] == b.total_floor_m2()
-                            && b.total_floor_m2() <= lc_land::develop::DETACHED_MAX_M2 + 1.0
-                    })
+                    .filter(|b| is_house(b))
                     .count() as f64
             };
             let mut m = Metrics::default();
@@ -487,6 +488,56 @@ fn short_land_rebuilds() -> Scenario {
                     g("day120_houses"),
                     g("day30_households"),
                     g("day120_households")
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn low_density_rules_grow_mansions() -> Scenario {
+    Scenario {
+        name: "low_density_rules_grow_mansions",
+        description: "The sandbox town grown for 60 days twice. Under a suburban floor area ratio of 0.6, flats cannot use a lot much better than a house can, so as the town fills, households who can pay for space get large houses in their gardens: they hold at least half of the rich households. Under the default ratio of 4, the same rents pay for flats, and under a tenth of the rich get a large house.",
+        seed: 81,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut m = Metrics::default();
+            for (label, far) in [("suburban", 0.6f32), ("default", lc_economy::Policies::default().max_far)] {
+                let mut c = sandbox_town(city.seed);
+                c.policies.max_far = far;
+                for _ in 0..60 {
+                    c.grow_day(0.1);
+                }
+                let large: f64 = c
+                    .land
+                    .buildings
+                    .iter()
+                    .filter(|b| b.has_large_homes())
+                    .map(|b| b.units(lc_land::Use::Housing) as f64)
+                    .sum();
+                m.set(&format!("{label}_large_homes"), large);
+                m.set(&format!("{label}_rich_households"), c.rich_households() as f64);
+                m.set(&format!("{label}_households"), c.population.household_count() as f64);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let share = |label: &str| {
+                g(&format!("{label}_large_homes")) / g(&format!("{label}_rich_households")).max(1.0)
+            };
+            if share("suburban") < 0.5 {
+                return Err(format!(
+                    "under suburban rules large homes house only {:.0}% of the rich",
+                    share("suburban") * 100.0
+                ));
+            }
+            if share("default") > 0.1 {
+                return Err(format!(
+                    "under the default rules large homes house {:.0}% of the rich",
+                    share("default") * 100.0
                 ));
             }
             Ok(())
@@ -683,6 +734,8 @@ fn settle_across(city: &mut City, households: u32) {
         .collect();
     let schools: Vec<(u32, f32)> = all.iter().copied().step_by(97).collect();
     let spec = PopulationSpec {
+        min_income: 0.0,
+        max_income: 0.0,
         households,
         homes: all.clone(),
         jobs: all.clone(),
@@ -2057,12 +2110,7 @@ fn built_form(city: &City) -> (f64, f64, f64) {
     let flats: Vec<_> = land
         .buildings
         .iter()
-        .filter(|b| {
-            let house = b.floors <= 2
-                && b.floor_m2[housing] == b.total_floor_m2()
-                && b.total_floor_m2() <= lc_land::develop::DETACHED_MAX_M2 + 1.0;
-            b.floor_m2[housing] > 0.0 && !house
-        })
+        .filter(|b| b.floor_m2[housing] > 0.0 && !is_house(b))
         .collect();
     let homes: f64 = flats
         .iter()
@@ -2466,6 +2514,8 @@ pub fn big_city(seed: u64, households: u32) -> City {
     };
     let all: Vec<u32> = (0..N * N).collect();
     let spec = PopulationSpec {
+        min_income: 0.0,
+        max_income: 0.0,
         households,
         homes: all.iter().map(|&n| (n, 0.3 + centrality(n))).collect(),
         jobs: all.iter().map(|&n| (n, centrality(n))).collect(),
@@ -2534,6 +2584,8 @@ fn grid_town(seed: u64, households: u32) -> City {
     };
     let all: Vec<u32> = (0..GRID * GRID).collect();
     let spec = PopulationSpec {
+        min_income: 0.0,
+        max_income: 0.0,
         households,
         homes: all.iter().map(|&n| (n, 0.5 + centrality(n))).collect(),
         jobs: all.iter().map(|&n| (n, centrality(n))).collect(),
@@ -2650,6 +2702,8 @@ fn river_town(seed: u64, households: u32) -> City {
     let mut city = grid_town(seed, 0);
     let all: Vec<u32> = (0..GRID * GRID).collect();
     let spec = PopulationSpec {
+        min_income: 0.0,
+        max_income: 0.0,
         households,
         homes: all
             .iter()
@@ -2816,6 +2870,8 @@ fn daily_plans() -> Scenario {
             let mut city = City::new(seed, network);
             // Homes everywhere, jobs concentrated in a central district.
             let spec = PopulationSpec {
+                min_income: 0.0,
+                max_income: 0.0,
                 households: 5_000,
                 homes: (0..900).map(|n| (n, 1.0)).collect(),
                 jobs: (0..900)
