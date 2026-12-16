@@ -106,6 +106,7 @@ pub fn all() -> Vec<Scenario> {
         bus_lines_follow_the_streets(),
         vehicles_lay_over_at_termini(),
         lines_start_at_stations(),
+        car_free_streets_are_trails(),
         alleys_fill_with_small_shops(),
         round_plazas_fill(),
         leisure_trips_go_somewhere(),
@@ -1570,6 +1571,57 @@ fn station_town(seed: u64) -> City {
         city.draw_street([c, 0.0], [c, 800.0], crate::StreetKind::Local);
     }
     city
+}
+
+fn car_free_streets_are_trails() -> Scenario {
+    Scenario {
+        name: "car_free_streets_are_trails",
+        description: "A car-free street is a trail, like a greenway: in a grid of local streets with a car-free street across the middle, no lot faces the car-free street, while the blocks either side are still lined with lots facing their local streets, backing onto the trail.",
+        seed: 9,
+        days: 0,
+        build: station_town,
+        measure: |city| {
+            let pos = city.network.positions();
+            let kind = |a: u32, b: u32| {
+                city.network
+                    .out_edges(a)
+                    .iter().find(|e| e.to == b)
+                    .map(crate::StreetKind::of_edge)
+            };
+            let mut m = Metrics::default();
+            let parcels = &city.land.parcels;
+            let facing = parcels
+                .iter()
+                .filter(|p| kind(p.street[0], p.street[1]) == Some(crate::StreetKind::CarFree))
+                .count();
+            // Lots in the blocks either side of the trail (y = 400), facing
+            // the local streets round those blocks.
+            let beside = parcels
+                .iter()
+                .filter(|p| {
+                    let y = (p.front[0][1] + p.front[1][1]) / 2.0;
+                    (200.0..600.0).contains(&y) && (pos[p.street[0] as usize][1] - 400.0).abs() > 1.0
+                })
+                .count();
+            m.set("lots", parcels.len() as f64);
+            m.set("lots_facing_car_free_street", facing as f64);
+            m.set("lots_beside_car_free_street", beside as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("lots_facing_car_free_street") != 0.0 {
+                return Err(format!("{} lots face the car-free street", g("lots_facing_car_free_street")));
+            }
+            if g("lots_beside_car_free_street") < 20.0 {
+                return Err(format!(
+                    "only {} lots in the blocks beside the trail",
+                    g("lots_beside_car_free_street")
+                ));
+            }
+            Ok(())
+        },
+    }
 }
 
 fn lines_start_at_stations() -> Scenario {

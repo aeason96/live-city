@@ -31,7 +31,9 @@ pub const MIN_SEGMENT_M: f32 = 1.0;
 pub enum StreetKind {
     /// Gone: nobody can use it.
     Removed,
-    /// Walking and cycling only: a wide paved street with trees.
+    /// Walking and cycling only: a wide paved trail with trees, like a
+    /// greenway or a promenade. No building faces it: lots front the
+    /// streets either side and back onto it.
     CarFree,
     /// A narrow lane between buildings, about 4 m wall to wall, for
     /// walking and slow cycling only: a Tokyo yokocho or a medieval
@@ -103,11 +105,13 @@ impl StreetKind {
         }
     }
 
-    /// Can buildings face it? Not an expressway: no sidewalk, no door.
+    /// Can buildings face it? Not an expressway (no sidewalk, no door)
+    /// and not a car-free street, which is a trail through the blocks: a
+    /// lane lined with doors is an alley.
     pub fn has_frontage(self) -> bool {
         matches!(
             self,
-            StreetKind::CarFree | StreetKind::Alley | StreetKind::Local | StreetKind::Avenue
+            StreetKind::Alley | StreetKind::Local | StreetKind::Avenue
         )
     }
 
