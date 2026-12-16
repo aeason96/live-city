@@ -96,6 +96,17 @@ pub struct Market {
     /// four-storey streets and towers only where rents pay for the step.
     #[serde(default = "default_high_rise_cost_share")]
     pub high_rise_cost_share: f32,
+    /// How far rents per use have climbed above (or fallen toward) what
+    /// today's demand and supply alone would set: landlords raise rents
+    /// a little every day that their space stays full with people still
+    /// queueing for it, and ease them while it stands empty. A town out
+    /// of land keeps getting dearer until rebuilding taller pays.
+    #[serde(default = "default_rent_level")]
+    pub rent_level: [f32; 5],
+}
+
+fn default_rent_level() -> [f32; 5] {
+    [1.0; 5]
 }
 
 fn default_walkup_floors() -> u8 {
@@ -165,6 +176,7 @@ impl Default for Market {
             margin_spread: default_margin_spread(),
             walkup_floors: default_walkup_floors(),
             high_rise_cost_share: default_high_rise_cost_share(),
+            rent_level: default_rent_level(),
         }
     }
 }
@@ -421,7 +433,7 @@ pub fn scarcity(market: &Market, supply_m2: &[f32; 5]) -> [f32; 5] {
         let s = supply_m2[u].max(1.0);
         let rent = (d / s).powf(market.scarcity_elasticity).clamp(0.2, 3.0);
         let occupancy = (d / s).min(1.0);
-        out[u] = rent * occupancy;
+        out[u] = rent * occupancy * market.rent_level[u];
     }
     out
 }
@@ -542,9 +554,21 @@ fn site_rent(
     rent
 }
 
-/// Whether replacing `old` with `prop` pays: only if the new building's
-/// profit is worth half as much again as the old building's income.
-fn replacing_pays(prop: &Proposal, old: &Building, rent: &[f32; 5], market: &Market) -> bool {
+/// Demolition and clearing cost per m² of the floor area torn down.
+pub const DEMOLITION_COST_M2: f32 = 150.0;
+
+/// Whether replacing `old` with `prop` pays: a developer who must earn
+/// `need` on the new building can pay the owner more than the old
+/// building is worth standing, after tearing it down. Old buildings give
+/// way where rents have risen well past what they were built for, so a
+/// town's first houses near a growing centre become flats.
+fn replacing_pays(
+    prop: &Proposal,
+    old: &Building,
+    rent: &[f32; 5],
+    market: &Market,
+    need: f32,
+) -> bool {
     let old_income: f32 = old
         .floor_m2
         .iter()
@@ -552,7 +576,10 @@ fn replacing_pays(prop: &Proposal, old: &Building, rent: &[f32; 5], market: &Mar
         .map(|(a, r)| a * r)
         .sum::<f32>()
         * 0.7;
-    prop.value - prop.cost >= 1.5 * old_income / (market.cap_rate + market.building_tax_rate)
+    let standing = old_income / (market.cap_rate + market.building_tax_rate);
+    let residual =
+        prop.value - prop.cost * (1.0 + need) - old.total_floor_m2() * DEMOLITION_COST_M2;
+    residual >= standing
 }
 
 /// Adds the costs of the site: building on a slope, and the pioneer cost
@@ -771,7 +798,9 @@ pub fn appraise(
     let standing = land.occupant[p].map(|b| land.buildings[b as usize]);
     let verdict = match (standing, proposal) {
         (Some(old), _) if old.public.is_some() => Verdict::Public,
-        (Some(old), Some(prop)) if pays && !held && replacing_pays(&prop, &old, &rent, market) => {
+        (Some(old), Some(prop))
+            if pays && !held && replacing_pays(&prop, &old, &rent, market, need) =>
+        {
             Verdict::WouldReplace
         }
         (Some(_), _) => Verdict::Stays,
@@ -929,7 +958,7 @@ pub fn develop(
         // Redevelop only if the new building is worth far more than the old.
         if let Some(old) = land.occupant[p] {
             let old = land.buildings[old as usize];
-            if !replacing_pays(&prop, &old, &rent, market) {
+            if !replacing_pays(&prop, &old, &rent, market, required_margin_at(market, p)) {
                 continue;
             }
             for (s, a) in supply.iter_mut().zip(old.floor_m2) {
