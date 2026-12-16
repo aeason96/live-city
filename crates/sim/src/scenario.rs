@@ -3934,7 +3934,7 @@ fn parks_survive_a_street_drawn_through_them() -> Scenario {
 fn parks_spread_over_open_ground() -> Scenario {
     Scenario {
         name: "parks_spread_over_open_ground",
-        description: "On a blank map with a grid of 200 m blocks, the player makes three lots along one street a park, then drags the park 60 m back over the open middle of the block, away from any street. The open ground joins the park: the park at least doubles in area, a square of park off by itself or on a street is refused, and the street corners by the park score better for parks on foot. A new street drawn across the block later takes the open ground under it; lots laid out along it mostly on the park stay park, and at least 60% of the park's area is left.",
+        description: "On a blank map with a grid of 200 m blocks, the player makes three lots along one street a park, then drags the park 60 m back over the open middle of the block, away from any street. The open ground joins the park: the park at least doubles in area, a park can also start on its own in the open middle of another block (no lot there), but never on a street, and the street corners by the park score better for parks on foot. A new street drawn across the block later takes the open ground under it; lots laid out along it mostly on the park stay park, and at least 60% of the park's area is left.",
         seed: 7,
         days: 0,
         build: |seed| City::blank(seed, 0),
@@ -3978,7 +3978,7 @@ fn parks_spread_over_open_ground() -> Scenario {
             m.set("cells_added", added as f64);
             m.set("park_m2_after", c.land.park_m2() as f64);
             m.set("walk_parks_after", c.walk_parks()[node] as f64);
-            m.set("lone_cell_taken", c.set_park_cell(cell(100.0, 300.0), true) as u8 as f64);
+            m.set("block_middle_taken", c.set_park_cell(cell(100.0, 300.0), true) as u8 as f64);
             m.set("street_cell_taken", c.set_park_cell(cell(300.0, 400.0), true) as u8 as f64);
             // A street across the block, through the open ground.
             c.draw_street([200.0, 270.0], [400.0, 270.0], crate::StreetKind::Local);
@@ -3996,8 +3996,11 @@ fn parks_spread_over_open_ground() -> Scenario {
             if g("park_m2_after") < 2.0 * g("park_m2_lots") {
                 return Err(format!("the park grew only from {} to {} m²", g("park_m2_lots"), g("park_m2_after")));
             }
-            if g("lone_cell_taken") > 0.0 || g("street_cell_taken") > 0.0 {
-                return Err("park was laid out away from any park, or on a street".into());
+            if g("block_middle_taken") < 1.0 {
+                return Err("no park could start in the open middle of a block".into());
+            }
+            if g("street_cell_taken") > 0.0 {
+                return Err("park was laid out on a street".into());
             }
             if g("walk_parks_after") <= g("walk_parks_before") {
                 return Err("the bigger park scores no better on foot".into());

@@ -129,8 +129,9 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   and entering at the ends of each run, a clearing (a pond in a park of
   2,500 m² or more). Dragging on from a park spreads it over open ground
   off the lots (`lc_land::ParkCell`, 5 m squares, a 3-square brush): across
-  gaps between lots and back from any street, as long as each square
-  touches the park and keeps clear of lots, streets and water. Squares
+  gaps between lots, back from any street, or on its own in a block's
+  empty middle, as long as each square keeps clear of lots, streets and
+  water. Squares
   count as park at the street corner nearest them. A new street takes the
   squares under it; a new lot standing mostly on squares is park; a park
   or public building whose lot a new street cuts moves onto the lots left

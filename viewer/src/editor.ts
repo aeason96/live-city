@@ -455,7 +455,7 @@ export class Editor {
           break;
         }
         case "park":
-          h.textContent = `${touch ? "Tap" : "Click"} a lot to make it a park, or drag across several; drag on from a park to spread it over the open ground beside it. Homes a short walk away are worth more and people come to spend their free time, but nobody can build there and the city pays the upkeep. ${touch ? "Tap" : "Click"} a park to give it back to developers.`;
+          h.textContent = `${touch ? "Tap" : "Click"} a lot to make it a park, or drag across several; on open ground off the lots (a block's empty middle, or beside a park) it paints park wherever you drag. Homes a short walk away are worth more and people come to spend their free time, but nobody can build there and the city pays the upkeep. ${touch ? "Tap" : "Click"} a park to give it back to developers.`;
           break;
         case "signal":
           h.textContent = `${touch ? "Tap" : "Click"} a junction to switch its traffic lights on or off. ${this.lit.size} junctions have lights; by default every junction on an avenue does.`;
@@ -692,7 +692,7 @@ export class Editor {
     if (!ok && this.parkClick) {
       this.flash(
         this.tool === "park"
-          ? "No room there: parks go on the lots along streets, or onto open ground right beside a park."
+          ? "No room there: parks go on lots or open ground, not on streets or water."
           : "No lot there: public buildings go on the lots along streets.",
         true,
       );
@@ -1104,7 +1104,7 @@ export class Editor {
     if (this.tool === "park" || this.tool === "public") {
       const lot = lotAt(this.lots, p);
       if (!lot) {
-        // Off the lots a park spreads over open ground beside a park;
+        // Off the lots a park can go on any open ground;
         // nothing else can go there, and a red mark says so.
         this.view.setGhost("");
         if (this.tool === "public") layers.push({ rings: [p], ring: 11 * px, color: BAD_COLOR, opacity: 0.9 });
