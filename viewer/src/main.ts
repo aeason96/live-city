@@ -183,6 +183,7 @@ function handle(m: FromWorker) {
       editor.setParks(m.parks);
       view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
       editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals, m.stations);
+      editor.setLots(m.lots, m.publicForms);
       setBusy(false);
       ahead = true;
       send({ type: "traffic" });
@@ -203,6 +204,7 @@ function handle(m: FromWorker) {
     editor.setParks(m.parks);
     view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
     editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals, m.stations);
+    editor.setLots(m.lots, m.publicForms);
     setBusy(false);
     streetCount = m.streets.length;
     if (m.edit && m.ok !== false) autosaveSoon(AUTOSAVE_AFTER_EDIT_MS);
@@ -222,6 +224,7 @@ function handle(m: FromWorker) {
   if (m.type === "land") {
     // A park laid out or cleared.
     editor.setParks(m.parks, m.ok);
+    editor.setLots(m.lots);
     if (pending) {
       // Tomorrow was already worked out without this park: work it out
       // again with it, as after a street edit.
