@@ -2,6 +2,7 @@ import { STRIDE as BUILDING_STRIDE } from "./buildings";
 import { CAR_STRIDE, PERSON_STRIDE, TRANSIT_STRIDE } from "./vehicles";
 import { CityScene } from "./scene";
 import { Editor } from "./editor";
+import { showLot } from "./lot";
 import { decorate, icon } from "./icons";
 import "@fontsource/archivo/500.css";
 import "@fontsource/archivo/700.css";
@@ -185,6 +186,12 @@ function handle(m: FromWorker) {
   }
   if (m.type === "policies") {
     showPolicies(m.values);
+    return;
+  }
+  if (m.type === "lot") {
+    editor.showLot(m.outline);
+    showLot($("lot-body"), m.report);
+    document.body.classList.add("open-lot");
     return;
   }
   if (dropNextState) {
@@ -406,6 +413,10 @@ function openPanel(which?: "hud" | "side") {
     );
   }
 }
+$("close-lot").onclick = () => {
+  document.body.classList.remove("open-lot");
+  editor.showLot([]);
+};
 $("open-hud").onclick = () => openPanel("hud");
 $("open-side").onclick = () => openPanel("side");
 $("view").addEventListener("pointerdown", () => small.matches && openPanel());

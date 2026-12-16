@@ -27,6 +27,8 @@ export type ToWorker =
   | { type: "removeStation"; index: number }
   /** Asks the way a line through `stops` would run, for the preview. */
   | { type: "linePath"; vehicle: number; stops: number[]; key: string }
+  /** The lot inspector's report on the lot under (x, y), in metres. */
+  | { type: "inspectLot"; x: number; y: number }
   | { type: "grow"; days: number }
   | { type: "traffic" }
   /** Grow one day, then plan and drive its traffic. */
@@ -93,6 +95,32 @@ export interface Budget {
   balance: number;
 }
 
+/** Floor area or rent per use, keyed like the simulation's uses. */
+export type PerUse = { housing: number; retail: number; office: number; workshop: number; civic: number };
+
+/** A building on a lot, as the lot inspector reports it. */
+export type LotBuilding = { floors: number; footprint_m2: number; floor_m2: PerUse; parking: number };
+
+/** A project a developer could build: whole-project value and cost. */
+export type LotProposal = LotBuilding & { detached: boolean; value: number; cost: number; margin: number };
+
+/** What a developer sees on a lot today: `Sim.lot_report`. */
+export type LotReport = {
+  lot: number;
+  verdict: "stays" | "would_replace" | "would_build" | "too_thin" | "nothing_fits";
+  area_m2: number;
+  /** Yearly rent per m², after scarcity. */
+  rent: PerUse;
+  scarcity: PerUse;
+  required_margin: number;
+  site_cost_share: number;
+  pioneer: boolean;
+  rent_rise_needed: number;
+  proposal: LotProposal | null;
+  paying: LotProposal | null;
+  standing: (LotBuilding & { built_day: number }) | null;
+};
+
 export type FromWorker =
   | {
       /** The whole network, sent at start and after every edit. */
@@ -134,6 +162,8 @@ export type FromWorker =
       ms: number;
     }
   | { type: "policies"; values: Record<string, number> }
+  /** The lot inspector's answer: the lot's corners (metres) and report, or none under that point. */
+  | { type: "lot"; outline: number[]; report: LotReport | null }
   | {
       type: "movers";
       t: number;

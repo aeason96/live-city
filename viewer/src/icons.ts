@@ -5,6 +5,8 @@
 
 const ICONS: Record<string, string> = {
   look: `<path d="M12 3v18M3 12h18"/><path d="M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>`,
+  // A magnifying glass over a lot.
+  inspect: `<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l6 6"/><path d="M8 12.5v-4h5v4"/>`,
   street: `<path d="M8 3L6 21M16 3l2 18"/><path d="M12 4v3M12 10.5v3M12 17v3"/>`,
   avenue: `<path d="M5 3L2 21M19 3l3 18"/><path d="M12 3v18"/><path d="M8.5 5v2.5M8 11v2.5M7.5 17v2.5M15.5 5v2.5M16 11v2.5M16.5 17v2.5"/>`,
   carfree: `<circle cx="13" cy="4.5" r="1.8"/><path d="M11 21l2-6-3-3 1-4 3 3 3 1"/><path d="M10 12l-3 2v3"/><path d="M13 15l2 6"/>`,

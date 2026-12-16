@@ -112,7 +112,42 @@ pub struct Land {
     pub neighbours: Vec<[Option<ParcelId>; 2]>,
 }
 
+impl Parcel {
+    /// Corners of a laid-out lot, in order: front start, front end, back
+    /// end, back start (the lot reaches back on the left of its front).
+    /// All four are the front start for parcels without a shape.
+    pub fn corners(&self) -> [[f32; 2]; 4] {
+        let [p, q] = self.front;
+        let len = (q[0] - p[0]).hypot(q[1] - p[1]).max(1e-6);
+        let (nx, ny) = (-(q[1] - p[1]) / len, (q[0] - p[0]) / len);
+        let (bx, by) = (nx * self.depth_m, ny * self.depth_m);
+        [p, q, [q[0] + bx, q[1] + by], [p[0] + bx, p[1] + by]]
+    }
+
+    /// Whether the point lies on this laid-out lot.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        let [p, q] = self.front;
+        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        let len = dx.hypot(dy);
+        if len <= 0.0 || self.depth_m <= 0.0 {
+            return false;
+        }
+        let (rx, ry) = (x - p[0], y - p[1]);
+        let along = (rx * dx + ry * dy) / len;
+        let back = (rx * -dy + ry * dx) / len;
+        (0.0..=len).contains(&along) && (0.0..=self.depth_m).contains(&back)
+    }
+}
+
 impl Land {
+    /// The laid-out lot under a point, if any.
+    pub fn parcel_at(&self, x: f32, y: f32) -> Option<ParcelId> {
+        self.parcels
+            .iter()
+            .position(|p| p.contains(x, y))
+            .map(|i| i as ParcelId)
+    }
+
     pub fn add_parcel(&mut self, node: NodeId, area_m2: f32) -> ParcelId {
         self.parcels.push(Parcel {
             node,
@@ -286,6 +321,49 @@ impl Land {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Oracle: a point is on a convex lot if it is on the inner side of
+    /// all four edges of its corner polygon.
+    fn inside_polygon(c: &[[f32; 2]; 4], x: f32, y: f32) -> bool {
+        (0..4).all(|i| {
+            let (a, b) = (c[i], c[(i + 1) % 4]);
+            (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) >= -1e-3
+        })
+    }
+
+    #[test]
+    fn parcel_at_finds_the_lot_under_a_point() {
+        let mut rng = lc_network::rng::Rng::new(5);
+        let mut land = Land::default();
+        for i in 0..60u32 {
+            let p = land.add_parcel(i, 0.0);
+            let a = rng.unit_f64() as f32 * std::f32::consts::TAU;
+            let (x, y) = (i as f32 * 100.0, (i % 7) as f32 * 100.0);
+            let w = 8.0 + 20.0 * rng.unit_f64() as f32;
+            let parcel = &mut land.parcels[p as usize];
+            parcel.front = [[x, y], [x + w * a.cos(), y + w * a.sin()]];
+            parcel.depth_m = 10.0 + 30.0 * rng.unit_f64() as f32;
+        }
+        for _ in 0..5_000 {
+            let (x, y) = (
+                rng.unit_f64() as f32 * 6_100.0 - 50.0,
+                rng.unit_f64() as f32 * 800.0 - 50.0,
+            );
+            let oracle =
+                (0..land.parcels.len()).find(|&i| inside_polygon(&land.parcels[i].corners(), x, y));
+            let found = land.parcel_at(x, y).map(|p| p as usize);
+            // Lots here do not overlap, so the answer is unique up to edges.
+            if let (Some(o), Some(f)) = (oracle, found) {
+                assert_eq!(o, f, "at ({x}, {y})");
+            } else {
+                assert_eq!(oracle.is_some(), found.is_some(), "at ({x}, {y})");
+            }
+        }
+        // A lot's own middle is on it.
+        let c = land.parcels[3].corners();
+        let mid = [(c[0][0] + c[2][0]) / 2.0, (c[0][1] + c[2][1]) / 2.0];
+        assert_eq!(land.parcel_at(mid[0], mid[1]), Some(3));
+    }
 
     #[test]
     fn rebuild_replaces_and_units_count() {

@@ -141,6 +141,16 @@ input[type="range"]:disabled { opacity: 0.45; cursor: default; }
 }
 #hud { left: calc(var(--safe-l) + var(--gap)); width: 292px; transform: translateX(-14px); }
 #side { right: calc(var(--safe-r) + var(--gap)); width: 290px; transform: translateX(14px); }
+#lot { right: calc(var(--safe-r) + var(--gap)); width: 300px; z-index: 5; transform: translateX(14px); }
+body.open-lot #lot { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+#lot .lot-head { display: flex; align-items: center; justify-content: space-between; }
+#lot .lot-head button { min-height: 30px; padding: 4px 8px; }
+#lot .lot-head button .lbl { display: none; }
+#lot .lot-title { font-weight: 700; margin: 2px 0 6px; }
+#lot p { margin: 6px 0; }
+#lot table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12px; }
+#lot th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11px; }
+#lot td, #lot th { padding: 3px 4px; border-bottom: 1px solid var(--edge); }
 body.open-hud #hud, body.open-side #side { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
 .panel h1 { display: none; }
 .panel h2 { margin: 12px 0 8px; font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.09em; }

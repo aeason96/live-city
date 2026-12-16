@@ -323,6 +323,8 @@ pub struct Proposal {
     pub building: Building,
     pub value: f32,
     pub cost: f32,
+    /// A detached house in its yard (see [`Template::detached`]).
+    pub detached: bool,
 }
 
 impl Proposal {
@@ -434,6 +436,7 @@ pub fn price(
             },
             value,
             cost,
+            detached: t.detached,
         };
         if best.is_none_or(|b| p.value - p.cost > b.value - b.cost) {
             best = Some(p);
@@ -465,14 +468,25 @@ fn site_rent(
     rent
 }
 
+/// Whether replacing `old` with `prop` pays: only if the new building's
+/// profit is worth half as much again as the old building's income.
+fn replacing_pays(prop: &Proposal, old: &Building, rent: &[f32; 5], market: &Market) -> bool {
+    let old_income: f32 = old
+        .floor_m2
+        .iter()
+        .zip(rent)
+        .map(|(a, r)| a * r)
+        .sum::<f32>()
+        * 0.7;
+    prop.value - prop.cost >= 1.5 * old_income / (market.cap_rate + market.building_tax_rate)
+}
+
 /// Adds the costs of the site: building on a slope, and the pioneer cost
 /// on a lot with no built neighbour. Parcels without a street layout have
 /// no neighbours and pay no pioneer cost.
 fn site_costs(mut prop: Proposal, land: &Land, p: usize, market: &Market) -> Proposal {
     prop.cost *= 1.0 + market.slope_cost_per_grade * land.parcels[p].grade;
-    let [a, b] = land.neighbours[p];
-    let built = |n: Option<u32>| n.is_some_and(|n| land.occupant[n as usize].is_some());
-    if (a.is_some() || b.is_some()) && !built(a) && !built(b) {
+    if is_pioneer(land, p) {
         prop.cost *= 1.0 + market.pioneer_cost_share;
     }
     prop
@@ -522,6 +536,163 @@ pub struct RoundReport {
 /// parcels plus every empty lot next to a building, take them best site
 /// first, and build where profitable. Supply is updated as they go, so the
 /// market tightens within a round and the weaker sites are left for later.
+/// What a lot's developer would see today: the sums behind what stands
+/// on it, or behind why it is empty. Read by the lot inspector; it runs
+/// the same rules as [`develop`], so it explains decisions rather than
+/// making them.
+#[derive(Clone, Debug)]
+pub struct Appraisal {
+    pub area_m2: f32,
+    /// Yearly rent per m² by use, after citywide scarcity.
+    pub rent: [f32; 5],
+    /// The scarcity multiplier on each use's rent (1 where supply meets
+    /// demand, above 1 where space is short).
+    pub scarcity: [f32; 5],
+    /// Extra cost of this site as a share of construction cost: slope,
+    /// and being first on an empty street.
+    pub site_cost_share: f32,
+    /// Neither neighbouring lot on the street is built.
+    pub pioneer: bool,
+    /// Profit over cost a developer requires before building.
+    pub required_margin: f32,
+    /// What a developer proposes here: the most profitable project the
+    /// rules allow, site costs included.
+    pub proposal: Option<Proposal>,
+    /// The most profitable project that does earn the required margin,
+    /// when the proposal does not and one exists.
+    pub paying: Option<Proposal>,
+    /// How much higher every rent would have to be, as a share, for some
+    /// project to earn the required margin; 0 when one already does.
+    pub rent_rise_needed: f32,
+    /// What stands here now.
+    pub standing: Option<Building>,
+    pub verdict: Verdict,
+}
+
+/// The upshot of an [`Appraisal`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Built, and replacing it would not pay.
+    Stays,
+    /// Built, and a new building would pay enough to replace it.
+    WouldReplace,
+    /// Empty, and the proposal pays: built once developers look at it,
+    /// while demand lasts.
+    WouldBuild,
+    /// Empty: the proposal earns too thin a margin.
+    TooThin,
+    /// Empty: no project fits the lot under the rules (too small, or
+    /// parking takes the whole lot).
+    NothingFits,
+}
+
+impl Verdict {
+    pub fn name(self) -> &'static str {
+        match self {
+            Verdict::Stays => "stays",
+            Verdict::WouldReplace => "would_replace",
+            Verdict::WouldBuild => "would_build",
+            Verdict::TooThin => "too_thin",
+            Verdict::NothingFits => "nothing_fits",
+        }
+    }
+}
+
+/// The developer's sums for parcel `p` (see [`Appraisal`]).
+pub fn appraise(
+    land: &Land,
+    loc: &Location,
+    rules: &BuildRules,
+    market: &Market,
+    p: usize,
+) -> Appraisal {
+    let mut supply = [0.0f32; 5];
+    for b in &land.buildings {
+        for (s, a) in supply.iter_mut().zip(b.floor_m2) {
+            *s += a;
+        }
+    }
+    let scarce = scarcity(market, &supply);
+    let rent = site_rent(loc, land, p, &scarce, market);
+    let area = land.parcels[p].area_m2;
+    let site_rules = rules_at(rules, loc, land.parcels[p].node as usize);
+    let site = |b: Proposal| site_costs(b, land, p, market);
+    let proposal = best_proposal(area, &rent, &site_rules, market).map(site);
+    // Every project the rules allow, for the one that pays and for how
+    // far rents would have to rise.
+    let mut paying: Option<Proposal> = None;
+    let mut rise = f32::INFINITY;
+    for t in &TEMPLATES {
+        for floors in 1..=site_rules.max_floors {
+            let Some(prop) = price(t, floors, area, &rent, &site_rules, market).map(site) else {
+                continue;
+            };
+            if prop.margin() >= market.required_margin {
+                rise = 0.0;
+                if paying.is_none_or(|b| prop.value - prop.cost > b.value - b.cost) {
+                    paying = Some(prop);
+                }
+            } else if prop.value > 0.0 {
+                // Value is proportional to rent, cost is not.
+                rise = rise.min(prop.cost * (1.0 + market.required_margin) / prop.value - 1.0);
+            }
+        }
+    }
+    let pays = proposal.is_some_and(|b| b.margin() >= market.required_margin);
+    if pays {
+        paying = None;
+    }
+    let standing = land.occupant[p].map(|b| land.buildings[b as usize]);
+    let verdict = match (standing, proposal) {
+        (Some(old), Some(prop)) if pays && replacing_pays(&prop, &old, &rent, market) => {
+            Verdict::WouldReplace
+        }
+        (Some(_), _) => Verdict::Stays,
+        (None, None) => Verdict::NothingFits,
+        (None, Some(_)) if pays => Verdict::WouldBuild,
+        (None, Some(_)) => Verdict::TooThin,
+    };
+    let plain = price_free_site(land, p, market);
+    Appraisal {
+        area_m2: area,
+        rent,
+        scarcity: scarce,
+        site_cost_share: plain,
+        pioneer: is_pioneer(land, p),
+        required_margin: market.required_margin,
+        proposal,
+        paying,
+        rent_rise_needed: if rise.is_finite() { rise } else { 0.0 },
+        standing,
+        verdict,
+    }
+}
+
+/// Neither neighbouring lot on the street is built (and it has some).
+fn is_pioneer(land: &Land, p: usize) -> bool {
+    let [a, b] = land.neighbours[p];
+    let built = |n: Option<u32>| n.is_some_and(|n| land.occupant[n as usize].is_some());
+    (a.is_some() || b.is_some()) && !built(a) && !built(b)
+}
+
+/// The share [`site_costs`] adds to construction cost on parcel `p`.
+fn price_free_site(land: &Land, p: usize, market: &Market) -> f32 {
+    let unit = Proposal {
+        building: Building {
+            parcel: 0,
+            footprint_m2: 0.0,
+            floors: 0,
+            floor_m2: [0.0; 5],
+            parking: 0,
+            built_day: 0,
+        },
+        value: 0.0,
+        cost: 1.0,
+        detached: false,
+    };
+    site_costs(unit, land, p, market).cost - 1.0
+}
+
 pub fn develop(
     land: &mut Land,
     loc: &Location,
@@ -603,16 +774,7 @@ pub fn develop(
         // Redevelop only if the new building is worth far more than the old.
         if let Some(old) = land.occupant[p] {
             let old = land.buildings[old as usize];
-            let old_income: f32 = old
-                .floor_m2
-                .iter()
-                .zip(&rent)
-                .map(|(a, r)| a * r)
-                .sum::<f32>()
-                * 0.7;
-            if prop.value - prop.cost
-                < 1.5 * old_income / (market.cap_rate + market.building_tax_rate)
-            {
+            if !replacing_pays(&prop, &old, &rent, market) {
                 continue;
             }
             for (s, a) in supply.iter_mut().zip(old.floor_m2) {
@@ -759,5 +921,72 @@ mod tests {
             "built {housing} m² for 100k m² of demand"
         );
         assert!(housing > 0.4 * 100_000.0, "built only {housing} m²");
+    }
+
+    /// The inspector's sums agree with what developers do: a lot it says
+    /// would be built is built, as the building it proposed, and a lot it
+    /// says is too thin or has nothing that fits stays empty.
+    #[test]
+    fn appraisal_matches_development() {
+        let demand = [20_000.0, 2_000.0, 6_000.0, 2_000.0, 0.0];
+        let market = Market {
+            demand_m2: demand,
+            ..Market::default()
+        };
+        let rules = BuildRules::default();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut round = 0;
+        for access in [0.0f32, 0.5, 1.0, 2.0, 3.0] {
+            for block in [12.0f32, 40.0, 100.0] {
+                // Space already let elsewhere, from short to glut.
+                for supplied in [0.3f32, 0.9, 1.1, 2.0] {
+                    round += 1;
+                    let mut land = Land::one_parcel_per_node(2, block);
+                    // Too small to rebuild, so only lot 0 is in play.
+                    land.parcels[1].area_m2 = 10.0;
+                    land.build(Building {
+                        parcel: 1,
+                        footprint_m2: 100.0,
+                        floors: 1,
+                        floor_m2: demand.map(|d| d * supplied),
+                        parking: 0,
+                        built_day: 0,
+                    });
+                    let loc = flat_location(2, access);
+                    let a = appraise(&land, &loc, &rules, &market, 0);
+                    seen.insert(a.verdict.name());
+                    assert_eq!(
+                        a.paying.is_some(),
+                        a.verdict == Verdict::TooThin && a.rent_rise_needed == 0.0
+                    );
+                    develop(&mut land, &loc, &rules, &market, 1.0, 0, round);
+                    let built = land.occupant[0].map(|b| land.buildings[b as usize]);
+                    match a.verdict {
+                        Verdict::WouldBuild => {
+                            let b = built.expect("built as appraised");
+                            let p = a.proposal.unwrap().building;
+                            assert_eq!((b.floors, b.floor_m2), (p.floors, p.floor_m2));
+                            assert_eq!(a.rent_rise_needed, 0.0);
+                        }
+                        Verdict::TooThin | Verdict::NothingFits => {
+                            assert!(built.is_none(), "{a:?}")
+                        }
+                        v => panic!("an empty lot appraised as {v:?}"),
+                    }
+                    if let Some(b) = built {
+                        let again = appraise(&land, &loc, &rules, &market, 0);
+                        assert_eq!(again.standing.map(|s| s.floors), Some(b.floors));
+                        assert!(matches!(
+                            again.verdict,
+                            Verdict::Stays | Verdict::WouldReplace
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            seen.contains("would_build") && seen.contains("too_thin"),
+            "{seen:?}"
+        );
     }
 }

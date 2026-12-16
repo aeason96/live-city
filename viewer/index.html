@@ -159,6 +159,7 @@
           <span class="group-label">View</span>
           <div class="group-btns">
             <button data-tool="look" data-icon="look" class="active" title="Pan and look around (Esc)">Look</button>
+            <button data-tool="inspect" data-icon="inspect" title="Click a lot to see a developer's sums for it: why it is built as it is, or empty">Inspect lot</button>
           </div>
         </div>
         <div class="group" data-group="roads">
@@ -196,6 +197,11 @@
         </div>
       </div>
     </nav>
+
+    <aside id="lot" class="panel" aria-label="Lot inspector">
+      <div class="lot-head"><h2>Lot inspector</h2><button id="close-lot" data-icon="close" title="Close">Close</button></div>
+      <div id="lot-body"></div>
+    </aside>
 
     <aside id="side" class="panel" aria-label="Transit lines and policies">
       <section id="lines-panel">
