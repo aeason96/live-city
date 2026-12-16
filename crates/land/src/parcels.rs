@@ -62,6 +62,9 @@ pub struct Parcel {
     /// How steep the ground under it is, rise over run: hillside lots need
     /// retaining walls and stepped foundations. Zero on flat land.
     pub grade: f32,
+    /// Can vans and lorries reach its door? Not on an alley, so no
+    /// workshop or depot can work there.
+    pub vehicle_access: bool,
 }
 
 /// A building: a footprint, a height and floor space per use.
@@ -116,6 +119,7 @@ impl Land {
             depth_m: 0.0,
             street: [node, node],
             grade: 0.0,
+            vehicle_access: true,
         });
         self.occupant.push(None);
         self.neighbours.push([None, None]);

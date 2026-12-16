@@ -31,8 +31,13 @@ pub const MIN_SEGMENT_M: f32 = 1.0;
 pub enum StreetKind {
     /// Gone: nobody can use it.
     Removed,
-    /// Walking and cycling only.
+    /// Walking and cycling only: a wide paved street with trees.
     CarFree,
+    /// A narrow lane between buildings, about 4 m wall to wall, for
+    /// walking and slow cycling only: a Tokyo yokocho or a medieval
+    /// lane. Lots along it are narrow, so it fills with small shops,
+    /// bars and eateries.
+    Alley,
     /// 30 km/h, one lane each way, open to all.
     Local,
     /// 50 km/h, two lanes each way, open to all.
@@ -46,7 +51,7 @@ impl StreetKind {
         let walk_bike = Modes::WALK | Modes::BIKE;
         match self {
             StreetKind::Removed => Modes::empty(),
-            StreetKind::CarFree => walk_bike,
+            StreetKind::CarFree | StreetKind::Alley => walk_bike,
             StreetKind::Local | StreetKind::Avenue => walk_bike | Modes::CAR,
             StreetKind::Expressway => Modes::CAR,
         }
@@ -55,6 +60,8 @@ impl StreetKind {
     pub fn speed_mps(self) -> f32 {
         match self {
             StreetKind::Removed | StreetKind::CarFree | StreetKind::Local => 8.3,
+            // Cyclists weave between people and doorways at a jog.
+            StreetKind::Alley => ALLEY_SPEED_MPS,
             StreetKind::Avenue => 13.9,
             StreetKind::Expressway => 27.8,
         }
@@ -66,7 +73,12 @@ impl StreetKind {
         if e.modes == Modes::empty() {
             StreetKind::Removed
         } else if !e.modes.contains(Modes::CAR) {
-            StreetKind::CarFree
+            // Slower than 5 m/s: an alley.
+            if (e.car_ms as u64) * 5 > (e.length_m as u64) * 1000 {
+                StreetKind::Alley
+            } else {
+                StreetKind::CarFree
+            }
         } else if !e.modes.contains(Modes::WALK) {
             StreetKind::Expressway
         } else if (e.car_ms as u64) * 10 < (e.length_m as u64) * 1000 {
@@ -83,6 +95,8 @@ impl StreetKind {
         match self {
             StreetKind::Removed => 0.0,
             StreetKind::CarFree => 3.0,
+            // Shopfronts open straight onto the paving.
+            StreetKind::Alley => 2.0,
             StreetKind::Local => 6.5,
             StreetKind::Avenue => 10.5,
             StreetKind::Expressway => 11.0,
@@ -93,10 +107,25 @@ impl StreetKind {
     pub fn has_frontage(self) -> bool {
         matches!(
             self,
-            StreetKind::CarFree | StreetKind::Local | StreetKind::Avenue
+            StreetKind::CarFree | StreetKind::Alley | StreetKind::Local | StreetKind::Avenue
         )
     }
+
+    /// Preferred width of the lots facing it, metres, where it differs
+    /// from the usual: small shopfronts along an alley.
+    pub fn lot_frontage_m(self) -> Option<f32> {
+        match self {
+            StreetKind::Alley => Some(ALLEY_LOT_FRONTAGE_M),
+            _ => None,
+        }
+    }
 }
+
+/// How fast a bike can go along an alley, metres per second (about
+/// 11 km/h). Walkers are slower than this anyway.
+pub const ALLEY_SPEED_MPS: f32 = 3.0;
+/// Width of a typical lot along an alley: a small bar or shop.
+pub const ALLEY_LOT_FRONTAGE_M: f32 = 7.0;
 
 /// A two-way street between two nodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -505,6 +534,44 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    #[test]
+    fn every_kind_reads_back_from_its_edges() {
+        use StreetKind::*;
+        for kind in [CarFree, Alley, Local, Avenue, Expressway] {
+            let mut m = StreetMap::new();
+            m.draw([0.0, 0.0], [57.3, 0.0], kind);
+            assert_eq!(StreetKind::of_edge(&m.to_graph().out_edges(0)[0]), kind);
+        }
+        // Even the shortest car-free pieces, whose length rounds to 1 m.
+        for kind in [CarFree, Alley] {
+            for len in [MIN_SEGMENT_M, 1.49] {
+                let spec = EdgeSpec {
+                    from: 0,
+                    to: 1,
+                    length_m: len,
+                    speed_mps: kind.speed_mps(),
+                    modes: kind.modes(),
+                };
+                let g = Graph::from_edges(2, &[spec]);
+                assert_eq!(StreetKind::of_edge(&g.out_edges(0)[0]), kind, "{len} m");
+            }
+        }
+    }
+
+    #[test]
+    fn alleys_are_for_walking_and_slow_cycling() {
+        let mut m = StreetMap::new();
+        m.draw([0.0, 0.0], [90.0, 0.0], StreetKind::Alley);
+        m.draw([0.0, 100.0], [90.0, 100.0], StreetKind::CarFree);
+        let g = m.to_graph();
+        let time = |from: NodeId, p: Profile| dijkstra(&g, from, p)[from as usize + 1];
+        let (alley, wide) = (0, 2);
+        assert_eq!(time(alley, Profile::Car), None);
+        // Walking is the same pace; cycling is slower in the alley.
+        assert_eq!(time(alley, Profile::Walk), time(wide, Profile::Walk));
+        assert!(time(alley, Profile::Bike).unwrap() > time(wide, Profile::Bike).unwrap());
     }
 
     #[test]

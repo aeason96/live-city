@@ -38,8 +38,8 @@ const JUNCTION_PICK_M = 40;
 /** Hover marks for the lights tool: a junction with lights, and one without. */
 const LIGHTS_ON_COLOR = 0x2ecc71;
 const LIGHTS_OFF_COLOR = 0x95a5a6;
-const ROAD_COLOR = ["#d9cfb8", "#8a8f94", "#6c7176", "#4f5459"].map((c) => parseInt(c.slice(1), 16));
-const ROAD_WIDTH = [4, 8, 14, 20];
+const ROAD_COLOR = ["#d9cfb8", "#8a8f94", "#6c7176", "#4f5459", "#000000", "#8f8a80"].map((c) => parseInt(c.slice(1), 16));
+const ROAD_WIDTH = [4, 8, 14, 20, 0, 4];
 const VEHICLE_NAMES = ["bus", "tram", "metro"];
 const JOIN_COLOR = 0x27ae60;
 const GUIDE_COLOR = 0x3498db;
