@@ -39,6 +39,7 @@
         <li title="City budget balance per day"><span>Budget</span><b data-stat="budget">–</b></li>
         <li title="Congestion: how much longer drives take than on empty streets"><span>Traffic</span><b data-stat="congestion">–</b></li>
       </ul>
+      <button id="open-report" class="bar-btn" data-icon="report" title="Report an issue: the city, the view and a note in one file, to send to Claude">Report</button>
       <button id="open-side" class="bar-btn" data-icon="policies" aria-expanded="false" title="Transit lines and policies">Policies</button>
     </header>
 
@@ -255,6 +256,27 @@
           <ul id="showcase-list" class="save-list showcase-list" aria-label="Showcase cities"></ul>
         </div>
         <p class="start-foot"><button id="start-open" class="linkish">Open a city file…</button> · <a href="./gallery.html" target="_blank">Every model, up close ↗</a></p>
+      </div>
+    </div>
+    <!--
+      Report an issue (src/report.ts): a picture of the map is taken and the
+      city saved the moment it opens; the player adds a note and shares the
+      file (share sheet on phones and Safari) or downloads it.
+    -->
+    <div id="report" class="overlay" role="dialog" aria-modal="true" aria-labelledby="report-title" hidden>
+      <div class="report-card">
+        <p class="kicker">Report an issue</p>
+        <h2 id="report-title">Send this moment to Claude</h2>
+        <img id="report-shot" alt="The map as it looks now" />
+        <label class="report-label" for="report-note">What looks wrong? <span>(optional)</span></label>
+        <textarea id="report-note" rows="3" maxlength="4000" placeholder="e.g. the tram runs through the houses on the hill"></textarea>
+        <p class="note">One file with this city's save, where you are looking, the time, the chosen tool and this picture. Claude can open it exactly as you see it.</p>
+        <div class="report-buttons">
+          <button id="report-share" class="go" data-icon="share" title="Send the report with the share sheet, for example to the Claude app" hidden>Share</button>
+          <button id="report-download" data-icon="download" title="Save the report as a file, to attach in a chat with Claude">Download</button>
+          <button id="report-cancel" data-icon="close" title="Close without sending (Esc)">Cancel</button>
+        </div>
+        <p id="report-state" class="note" role="status" aria-live="polite"></p>
       </div>
     </div>
     <div id="loading" class="overlay" role="status" aria-live="polite" hidden>
