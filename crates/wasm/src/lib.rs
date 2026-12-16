@@ -42,10 +42,10 @@ pub const QUEUE_SPACING_M: f32 = 8.0;
 pub const WAIT_BEHIND_STOP_M: f32 = 4.0;
 
 /// Side of the blank map the viewer shows, metres.
-pub const BLANK_WORLD_M: f32 = 6_000.0;
+pub const BLANK_WORLD_M: f32 = lc_sim::layout::MAP_SIDE_M;
 /// Generated land reaches this far beyond the blank map on every side, so
 /// hills and water run on past its edge.
-pub const TERRAIN_MARGIN_M: f32 = 1_000.0;
+pub const TERRAIN_MARGIN_M: f32 = lc_sim::layout::MAP_MARGIN_M;
 /// Spacing of the terrain grid, metres.
 pub const TERRAIN_CELL_M: f32 = 25.0;
 
@@ -240,15 +240,22 @@ impl Sim {
     /// Side of the square area the viewer shows, metres.
     pub fn world_size(&self) -> f32 {
         if self.editable() {
-            return BLANK_WORLD_M;
+            // The map it was drawn on: older saves keep their larger map.
+            return match &self.city.terrain {
+                Some(t) => ((t.nx - 1) as f32 * t.cell_m + 2.0 * t.origin[0]).max(1.0),
+                None => self.extent().max(BLANK_WORLD_M),
+            };
         }
-        let max = self
-            .city
+        self.extent().max(1.0)
+    }
+
+    /// The furthest any node reaches east or north, metres.
+    fn extent(&self) -> f32 {
+        self.city
             .network
             .positions()
             .iter()
-            .fold(0f32, |m, p| m.max(p[0]).max(p[1]));
-        max.max(1.0)
+            .fold(0f32, |m, p| m.max(p[0]).max(p[1]))
     }
 
     /// Draws a street of `kind` (a `STREET_*` constant other than removed)

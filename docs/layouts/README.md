@@ -27,7 +27,7 @@ Hand-written layouts can draw roads as shapes (`straight`, `bend`,
 `freeform`, `circle`) and give stations and stops as `[x, y]` points (the
 nearest junction within 30 m); exported layouts list the street map's
 nodes and streets exactly. The viewer's map is the square from (0, 0) to
-(6000, 6000) metres.
+(5000, 5000) metres.
 
 Every `.json` file here must build: `cargo test -p lc-sim layout` checks.
 
