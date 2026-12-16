@@ -6,6 +6,7 @@ pub mod demo;
 pub mod editor;
 pub mod foot;
 pub mod layout;
+pub mod noise;
 pub mod save;
 pub mod scenario;
 pub mod showcase;
@@ -134,6 +135,20 @@ pub struct City {
     /// overriding the default (signals where an avenue meets other
     /// streets, see [`lc_movement::signals::default_signalised`]).
     pub signal_overrides: std::collections::BTreeMap<u32, bool>,
+    /// Households that moved in during today, hour by hour (see
+    /// [`City::grow_day`]), so a viewer can show them arriving as its clock
+    /// passes. Empty before the first day of growth.
+    #[serde(default)]
+    pub arrivals_today: Vec<Arrival>,
+}
+
+/// Households moving in together at one time of day.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Arrival {
+    /// Time of day, ms after midnight.
+    pub at_ms: u32,
+    pub households: u32,
+    pub people: u32,
 }
 
 /// Steepest approach ramp to a bridge, rise over run.
@@ -160,7 +175,8 @@ impl std::fmt::Debug for StaticRouters {
 /// many small towns.
 pub const REGIONAL_SHARE: f64 = 0.5;
 
-/// Daily growth of the export base at an appeal of 1, while firms find
+/// Growth of the export base in each development round (see
+/// [`DEVELOP_HOURS`]) at an appeal of 1, while firms find
 /// the workers they need (see [`City::grow_economy`]).
 pub const BASE_GROWTH_PER_DAY: f32 = 0.01;
 /// Share of the jobs firms want that may stand open before they stop
@@ -185,6 +201,17 @@ pub const MAX_APPEAL: f32 = 2.0;
 /// Directions around town in which [`City::gateways`] finds a road out.
 const GATEWAY_SECTORS: usize = 8;
 
+/// Hours of the day in which developers decide what to build: four
+/// rounds, evenly spread (crews work shifts round the clock), each what a whole day's round was when days were four times
+/// shorter to play. A day stands in for months of development, and a
+/// played day lasts minutes: at this pace a town grows about as fast per
+/// minute of play as it did then.
+pub const DEVELOP_HOURS: [u64; 4] = [0, 6, 12, 18];
+
+/// How much a city grows in a day, relative to the pace it was first
+/// tuned at: one tuned day per development round.
+pub const GROWTH_PACE: f32 = DEVELOP_HOURS.len() as f32;
+
 /// How much a m² of park draws people out in their free time, against
 /// 0.01 per m² of cafés and bars and 0.3 per home (visiting friends): a
 /// half-hectare park draws about as many as 330 homes.
@@ -192,7 +219,18 @@ pub const PARK_VISITS_PER_M2: f32 = 0.02;
 
 /// Days of arrivals developers build ahead for: space that newcomers at
 /// today's pace could fill in this time. More would stand empty.
-pub const LEASE_UP_DAYS: f32 = 5.0;
+pub const LEASE_UP_DAYS: f32 = 5.0 / GROWTH_PACE;
+
+/// Growth runs hour by hour through the day.
+pub const MS_PER_HOUR: SimTime = 60 * 60 * MS_PER_SECOND;
+pub const GROWTH_STEPS_PER_DAY: u64 = 24;
+
+/// How long a building takes to put up, ms: a couple of hours for the
+/// site and most of an hour for each storey. (Real building takes months;
+/// a day stands in for that time.)
+pub fn build_ms(floors: u8) -> u32 {
+    ((2.0 + 0.8 * floors as f64) * MS_PER_HOUR as f64) as u32
+}
 
 /// Yearly household income from which a household pays for space: it
 /// looks for a large home (see [`lc_land::LARGE_HOME_M2`]), and lives in
@@ -201,9 +239,9 @@ pub const RICH_INCOME: f32 = 90_000.0;
 /// Share of newcomers who are rich, until enough have moved in to tell.
 pub const RICH_SHARE: f32 = 0.17;
 
-/// Daily change in the housing rent level while homes are short or
-/// standing empty (see [`City::update_rent_level`]): 1% a day, so a
-/// month of shortage raises rents by a third.
+/// Change in the housing rent level in each development round while
+/// homes are short or standing empty (see [`City::update_rent_level`]):
+/// 1% a round, so 30 rounds of shortage raise rents by a third.
 pub const RENT_DRIFT: f32 = 0.01;
 /// Share of homes empty below which the market counts as tight: only
 /// homes between tenants.
@@ -340,6 +378,7 @@ impl City {
             terrain: None,
             node_heights: Vec::new(),
             signal_overrides: Default::default(),
+            arrivals_today: Vec::new(),
         }
     }
 
@@ -677,6 +716,7 @@ impl City {
             walk_parks: self.walk_parks(),
             walk_services: self.walk_services(),
             neighbourhood: Vec::new(),
+            noise_db: self.noise_db(),
         }
         .with_margin(self.land.parcels.iter().map(|p| p.node as usize))
         .with_neighbourhoods(
@@ -697,6 +737,17 @@ impl City {
             .into_iter()
             .map(|a| access::score(a, access::REF_PARK_M2))
             .collect()
+    }
+
+    /// Road traffic noise at every node, dB (see [`noise`]): from the
+    /// last traffic day's volumes, or what streets of each kind typically
+    /// carry before there is one.
+    pub fn noise_db(&self) -> Vec<f32> {
+        let volume = self
+            .last_day
+            .as_ref()
+            .map_or(&[][..], |d| &d.link_volume[..]);
+        noise::node_noise_db(&self.network, volume)
     }
 
     /// Civic floor space of the city's schools, libraries and clinics
@@ -731,6 +782,16 @@ impl City {
             return false;
         }
         self.set_public(parcel, on.then_some(Public::Park))
+    }
+
+    /// Lays out lot `parcel` as a park only if nothing stands on it: how
+    /// a stroke of the park brush spreads, so painting never takes a
+    /// home, a shop or a school down (replacing one is [`City::set_park`],
+    /// asked for lot by lot). Returns whether anything changed.
+    pub fn paint_park(&mut self, parcel: usize) -> bool {
+        parcel < self.land.parcels.len()
+            && self.land.occupant[parcel].is_none()
+            && self.set_park(parcel, true)
     }
 
     /// Lays out park on the open ground of cell `c` (see
@@ -910,9 +971,11 @@ impl City {
         jobs
     }
 
-    /// Households the city can take in per day (see [`City::grow_day`]).
+    /// Households the city can take in per day (see [`City::grow_day`]):
+    /// 2% of its households and 40 more at the pace it was tuned at,
+    /// times [`GROWTH_PACE`].
     pub fn arrivals_per_day(&self) -> f32 {
-        (0.02 * self.population.household_count() as f32 + 40.0) * self.appeal
+        GROWTH_PACE * (0.02 * self.population.household_count() as f32 + 40.0) * self.appeal
     }
 
     /// Workers per household among the town's residents (those who work
@@ -989,17 +1052,19 @@ impl City {
         have.max(total_jobs / self.workers_per_household())
     }
 
-    /// Moves the housing rent level (see `Market::rent_level`) one day:
+    /// Moves the housing rent level (see `Market::rent_level`) one
+    /// development round (see [`DEVELOP_HOURS`]), counting homes finished
+    /// by `t_ms`:
     /// up [`RENT_DRIFT`] while under [`TIGHT_VACANCY`] of homes stand
     /// empty and the jobs could support more households than there are
     /// homes, down while over [`SLACK_VACANCY`] stand empty, never below
     /// 1 (oversupply already lowers rents through scarcity) or above
     /// [`MAX_RENT_LEVEL`].
-    fn update_rent_level(&mut self) {
+    fn update_rent_level(&mut self, t_ms: SimTime) {
         let n = self.network.node_count();
         let homes: f32 = self
             .land
-            .open_units_by_node(Use::Housing, n, self.day())
+            .units_by_node_ready(Use::Housing, n, t_ms)
             .iter()
             .sum();
         if homes < 1.0 {
@@ -1093,9 +1158,14 @@ impl City {
     /// retail floor space, errands at offices and civic buildings.
     /// Leisure (parks and plazas) is left as configured.
     pub fn refresh_opportunities(&mut self) {
-        let n = self.network.node_count();
         // Nobody shops or works in a building still going up.
-        let day = self.day();
+        self.refresh_opportunities_at(self.now);
+    }
+
+    /// As [`City::refresh_opportunities`], counting only buildings
+    /// finished by `t_ms`: a shop opens when it is built.
+    pub fn refresh_opportunities_at(&mut self, t_ms: SimTime) {
+        let n = self.network.node_count();
         let to_list = |v: Vec<f32>| -> Vec<(u32, f32)> {
             v.into_iter()
                 .enumerate()
@@ -1103,18 +1173,18 @@ impl City {
                 .map(|(i, a)| (i as u32, a))
                 .collect()
         };
-        let retail = self.land.open_floor_by_node(Use::Retail, n, day);
+        let retail = self.land.floor_by_node_ready(Use::Retail, n, t_ms);
         if retail.iter().any(|&a| a > 0.0) {
             self.opportunities.shop = to_list(retail.clone());
             self.opportunities.eat = to_list(retail);
         }
-        let office = self.land.open_floor_by_node(Use::Office, n, day);
+        let office = self.land.floor_by_node_ready(Use::Office, n, t_ms);
         // Schools take pupils, not errands or visitors; libraries, clinics
         // and halls take both.
         let schools = self.land.public_floor_by_node(Public::School, n);
         let civic: Vec<f32> = self
             .land
-            .open_floor_by_node(Use::Civic, n, day)
+            .floor_by_node_ready(Use::Civic, n, t_ms)
             .into_iter()
             .zip(schools)
             .map(|(c, s)| (c - s).max(0.0))
@@ -1129,8 +1199,8 @@ impl City {
         }
         // Leisure: going out (cafes, bars, cinemas: retail floor), sport,
         // libraries and halls (civic), and visiting friends at home.
-        let homes = self.land.open_units_by_node(Use::Housing, n, day);
-        let retail = self.land.open_floor_by_node(Use::Retail, n, day);
+        let homes = self.land.units_by_node_ready(Use::Housing, n, t_ms);
+        let retail = self.land.floor_by_node_ready(Use::Retail, n, t_ms);
         // Parks: a walk, a game of football, a bench in the sun.
         let parks = self.land.park_m2_by_node(n);
         let leisure: Vec<f32> = retail
@@ -1147,9 +1217,15 @@ impl City {
 
     /// Vacant homes per node: housing units in finished buildings minus
     /// households living there. Homes still under construction take
-    /// nobody (see [`lc_land::Building::is_open`]).
+    /// nobody (see [`lc_land::Building::ready_by`]).
     pub fn vacant_homes(&self) -> Vec<f32> {
-        let (ordinary, large) = self.vacant_homes_by_size();
+        self.vacant_homes_at(self.now)
+    }
+
+    /// Vacant homes per node in buildings finished by time `t_ms`: nobody
+    /// moves into a building site.
+    pub fn vacant_homes_at(&self, t_ms: SimTime) -> Vec<f32> {
+        let (ordinary, large) = self.vacant_homes_by_size_at(t_ms);
         ordinary.iter().zip(large).map(|(a, b)| a + b).collect()
     }
 
@@ -1157,12 +1233,16 @@ impl City {
     /// [`City::vacant_homes`]). At each node rich households (see
     /// [`RICH_INCOME`]) are taken to fill its large homes first.
     pub fn vacant_homes_by_size(&self) -> (Vec<f32>, Vec<f32>) {
+        self.vacant_homes_by_size_at(self.now)
+    }
+
+    /// As [`City::vacant_homes_by_size`], in buildings finished by `t_ms`.
+    pub fn vacant_homes_by_size_at(&self, t_ms: SimTime) -> (Vec<f32>, Vec<f32>) {
         let n = self.network.node_count();
-        let day = self.day();
-        let mut large = self.land.open_large_homes_by_node(n, day);
+        let mut large = self.land.large_homes_by_node_ready(n, t_ms);
         let mut ordinary: Vec<f32> = self
             .land
-            .open_units_by_node(Use::Housing, n, day)
+            .units_by_node_ready(Use::Housing, n, t_ms)
             .iter()
             .zip(&large)
             .map(|(all, l)| all - l)
@@ -1192,11 +1272,15 @@ impl City {
     /// Vacant jobs per node: workplace units in finished buildings minus
     /// workers employed there.
     pub fn vacant_jobs(&self) -> Vec<f32> {
+        self.vacant_jobs_at(self.now)
+    }
+
+    /// Vacant jobs per node in buildings finished by time `t_ms`.
+    pub fn vacant_jobs_at(&self, t_ms: SimTime) -> Vec<f32> {
         let n = self.network.node_count();
-        let day = self.day();
         let mut v = vec![0f32; n];
         for u in [Use::Retail, Use::Office, Use::Workshop, Use::Civic] {
-            for (a, b) in v.iter_mut().zip(self.land.open_units_by_node(u, n, day)) {
+            for (a, b) in v.iter_mut().zip(self.land.units_by_node_ready(u, n, t_ms)) {
                 *a += b;
             }
         }
@@ -1340,25 +1424,127 @@ impl City {
         }
     }
 
-    /// One day of growth: developers build, destinations follow the new
-    /// buildings, and households move in where there are both vacant homes
-    /// and vacant jobs. Arrivals are capped at 2% of the population + 40
-    /// households per day, scaled by the town's appeal (its access to
-    /// jobs). While nearly every job is filled, the town's export trade
-    /// grows by up to 1% a day, faster where access is better (see
-    /// [`City::grow_economy`]). Returns households that arrived.
+    /// One day of growth, hour by hour: the clock moves to the start of
+    /// the next day; developers decide what to build in [`DEVELOP_HOURS`],
+    /// each round followed by crews breaking ground over the next three
+    /// hours; each building goes up over a few hours ([`build_ms`]), and
+    /// every hour households move in where finished buildings have both
+    /// vacant homes and vacant jobs. Arrivals are capped at
+    /// [`City::arrivals_per_day`], spread evenly over the day. Returns
+    /// households that arrived.
     pub fn grow_day(&mut self, develop_share: f64) -> u32 {
-        // Measured once a day: developers and newcomers both read the
-        // morning's accessibility.
-        self.apply_policies();
-        let loc = self.location();
-        self.appeal = self.measure_appeal(&loc);
-        self.update_rent_level();
-        self.move_up(&loc);
-        self.develop_at(&loc, develop_share);
-        self.refresh_opportunities();
-        let (homes, large_homes) = self.vacant_homes_by_size();
-        let jobs = self.vacant_jobs();
+        self.now = (self.day() + 1) * MS_PER_DAY;
+        self.grow_through_today(develop_share)
+    }
+
+    /// Today's growth, hour by hour (see [`City::grow_day`]), without
+    /// moving the clock. Returns households that arrived.
+    fn grow_through_today(&mut self, develop_share: f64) -> u32 {
+        let midnight = self.day() * MS_PER_DAY;
+        self.arrivals_today.clear();
+        let mut loc = None;
+        let mut arrived = 0u32;
+        for hour in 0..GROWTH_STEPS_PER_DAY {
+            if let Some(round) = DEVELOP_HOURS.iter().position(|&h| h == hour) {
+                // Each round reads accessibility afresh, and a few
+                // households rethink their cars.
+                self.apply_policies();
+                let l = self.location();
+                self.appeal = self.measure_appeal(&l);
+                self.update_rent_level(midnight + hour * MS_PER_HOUR);
+                self.move_up(&l, midnight + hour * MS_PER_HOUR);
+                self.reconsider_cars(&l);
+                let workers = self
+                    .population
+                    .p_work
+                    .iter()
+                    .filter(|w| w.is_some())
+                    .count();
+                let openings = self.job_demand().iter().sum::<f32>() - workers as f32;
+                self.grow_economy(openings);
+                self.break_ground(&l, develop_share, round as u64);
+                loc = Some(l);
+            }
+            let l = match &loc {
+                Some(l) => l,
+                None => loc.insert(self.location()),
+            };
+            // Arrivals so far may not pass the day's cap pro rata.
+            let cap = self.arrivals_per_day();
+            let allowed = (cap * (hour + 1) as f32 / GROWTH_STEPS_PER_DAY as f32).floor() as u32;
+            let end = midnight + (hour + 1) * MS_PER_HOUR;
+            let l = l.clone();
+            let came = self.move_in(&l, end, allowed.saturating_sub(arrived), hour);
+            if came.households > 0 {
+                self.arrivals_today.push(came);
+            }
+            arrived += came.households;
+        }
+        self.refresh_opportunities_at(midnight + MS_PER_DAY);
+        arrived
+    }
+
+    /// One development round, `round` of today: developers consider
+    /// `share` of parcels (and every empty lot next to a building) and
+    /// schedule what they build, each crew starting at its own minute in
+    /// the three hours after the round.
+    fn break_ground(&mut self, loc: &Location, share: f64, round: u64) {
+        let day = self.day();
+        let before: Vec<bool> = self
+            .land
+            .buildings
+            .iter()
+            .map(|b| b.built_day as u64 == day && b.build_ms > 0)
+            .collect();
+        self.market = self.market_today();
+        // Round 0 keeps the seed a whole day's round had.
+        let seed = self.seed
+            ^ 0xDE5E_1095
+            ^ day.wrapping_mul(0x2545_F491_4F6C_DD1D)
+            ^ round.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        lc_land::develop(
+            &mut self.land,
+            loc,
+            &self.build_rules,
+            &self.market,
+            share,
+            day as u32,
+            seed,
+        );
+        let first = DEVELOP_HOURS[round as usize] * 60;
+        for (i, b) in self.land.buildings.iter_mut().enumerate() {
+            // New this round: built today and not yet given a schedule.
+            let fresh = b.public.is_none()
+                && b.built_day as u64 == day
+                && b.build_ms == 0
+                && !before.get(i).copied().unwrap_or(false);
+            if !fresh {
+                continue;
+            }
+            let mut rng = lc_network::rng::Rng::new(
+                seed ^ (b.parcel as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9),
+            );
+            let minute = first + rng.below(180);
+            b.start_ms = (minute * 60_000) as u32;
+            b.build_ms = build_ms(b.floors);
+        }
+    }
+
+    /// Up to `max` households move in, into homes in buildings finished
+    /// by `t_ms`, where there are jobs for them in finished buildings.
+    fn move_in(&mut self, loc: &Location, t_ms: SimTime, max: u32, hour: u64) -> Arrival {
+        // Midnight at the end of the day stays in this day: 24:00.
+        let at_ms = (t_ms - self.day() * MS_PER_DAY) as u32;
+        let none = Arrival {
+            at_ms,
+            households: 0,
+            people: 0,
+        };
+        if max == 0 {
+            return none;
+        }
+        let (homes, large_homes) = self.vacant_homes_by_size_at(t_ms);
+        let jobs = self.vacant_jobs_at(t_ms);
         // Only whole vacant units can take a household or a worker.
         let whole = |v: &[f32]| v.iter().map(|h| h.max(0.0).floor()).sum::<f32>();
         let (free_homes, free_large) = (whole(&homes), whole(&large_homes));
@@ -1372,16 +1558,14 @@ impl City {
             .filter(|w| w.is_some())
             .count() as f32;
         let openings = self.job_demand().iter().sum::<f32>() - workers;
-        self.grow_economy(openings);
         let free_jobs: f32 = jobs
             .iter()
             .map(|j| j.max(0.0).floor())
             .sum::<f32>()
             .min(openings.max(0.0));
-        let cap = self.arrivals_per_day();
         let arrivals = (free_homes + free_large)
             .min(free_jobs / self.workers_per_household())
-            .min(cap)
+            .min(max as f32)
             .floor();
         // Newcomers are rich in the usual share (see [`RICH_SHARE`]): the
         // rich take free large homes first, everyone else ordinary ones.
@@ -1396,11 +1580,13 @@ impl City {
         ];
         let total = rich_large + others;
         if total < 1.0 {
-            return 0;
+            return none;
         }
-        self.reconsider_cars(&loc);
         let first = self.population.person_count();
-        let day_seed = self.seed ^ 0x6A09_E667 ^ self.day().wrapping_mul(0xBB67_AE85_84CA_A73B);
+        let day_seed = self.seed
+            ^ 0x6A09_E667
+            ^ self.day().wrapping_mul(0xBB67_AE85_84CA_A73B)
+            ^ hour.wrapping_mul(0x3C6E_F372_FE94_F82B);
         for (i, (count, vacant, min_income, max_income)) in batches.into_iter().enumerate() {
             if count < 1.0 {
                 continue;
@@ -1433,13 +1619,18 @@ impl City {
         }
         self.trade_commuters(first);
         self.assign_schools();
-        total as u32
+        Arrival {
+            at_ms,
+            households: total as u32,
+            people: (self.population.person_count() - first) as u32,
+        }
     }
 
     /// Rich households living in ordinary homes move into the large homes
-    /// standing empty, the best-connected first.
-    fn move_up(&mut self, loc: &Location) {
-        let (_, mut large) = self.vacant_homes_by_size();
+    /// standing empty in buildings finished by `t_ms`, the best-connected
+    /// first.
+    fn move_up(&mut self, loc: &Location, t_ms: SimTime) {
+        let (_, mut large) = self.vacant_homes_by_size_at(t_ms);
         let mut free: Vec<usize> = (0..large.len()).filter(|&i| large[i] >= 1.0).collect();
         if free.is_empty() {
             return;
@@ -1450,9 +1641,8 @@ impl City {
                 .then(a.cmp(&b))
         });
         let n = self.network.node_count();
-        let day = self.day();
         // Large homes at each node not yet taken by its own rich households.
-        let mut spare = self.land.open_large_homes_by_node(n, day);
+        let mut spare = self.land.large_homes_by_node_ready(n, t_ms);
         let pop = &self.population;
         let mut moves = Vec::new();
         let mut next = 0;
@@ -1994,14 +2184,20 @@ impl City {
         true
     }
 
-    /// One calendar day of a running city: it grows overnight (developers
-    /// build, people move in, households rethink their cars), then everyone
-    /// travels through the day on the new streets and buildings. Advances
-    /// the clock by exactly one day, unlike calling [`City::grow_day`] and
+    /// One calendar day of a running city: the clock moves to the next
+    /// midnight, everyone who lives here travels through the day, and the
+    /// city grows hour by hour as they do (see [`City::grow_day`]):
+    /// households that move in today travel from tomorrow. Advances the
+    /// clock by exactly one day, unlike calling [`City::grow_day`] and
     /// [`City::run_traffic_day`] separately, which each count a day.
     pub fn live_day(&mut self, develop_share: f64) -> DayStats {
-        self.grow_day(develop_share);
-        self.rerun_today()
+        self.now = (self.day() + 1) * MS_PER_DAY;
+        // Trips go to what stands this morning, edits since yesterday's
+        // growth included (a new park, a cleared lot).
+        self.refresh_opportunities();
+        let stats = self.rerun_today();
+        self.grow_through_today(develop_share);
+        stats
     }
 
     /// Plans and drives today's traffic again without moving the clock,

@@ -96,6 +96,8 @@ export function showLot(el: HTMLElement, r: LotReport | null) {
   if (r.neighbourhood >= 1.02) para(`More people want to live in this neighbourhood than it has homes for: homes here let for ${pct(r.neighbourhood - 1)} more.`, "hint");
   else if (r.neighbourhood <= 0.98) para(`This neighbourhood has more homes than people want here: homes let for ${pct(1 - r.neighbourhood)} less.`, "hint");
   if (r.park_rent >= 1) para(`Parks within a short walk add $${Math.round(r.park_rent)} a year to each m² of home here.`, "hint");
+  if (r.noise_rent >= 1) para(`Traffic noise here is ${Math.round(r.noise_db)} dB: it takes $${Math.round(r.noise_rent)} a year off each m² of home.`, "hint");
+  else if (r.noise_db > 0) para(`Traffic noise here is ${Math.round(r.noise_db)} dB: quiet enough not to touch rents.`, "hint");
   if (r.service_rent >= 1) para(`Schools, libraries and clinics within a walk add $${Math.round(r.service_rent)} a year to each m² of home here.`, "hint");
   const site: string[] = [];
   if (r.site_cost_share > 0.001) site.push(`building here costs ${pct(r.site_cost_share)} extra`);

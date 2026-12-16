@@ -8,6 +8,7 @@
 import * as THREE from "three";
 import { MeshBuilder, hash01, type V3 } from "./mesh";
 import { treeMesh } from "./roads";
+import { PATH_HALF_M, heartSpot, outsideCircle } from "./parkHeart";
 
 /** Floats per park record in `Sim.parks`: four corners, then 0 for a lot or 1 for open ground. */
 export const PARK_STRIDE = 9;
@@ -25,10 +26,6 @@ const PATH_Y = 0.2;
 const WATER_Y = 0.22;
 /** Grass and paths are draped over the ground in pieces about this long, metres. */
 const CELL_M = 4;
-/** Half the width of a path, metres. */
-const PATH_HALF_M = 1.2;
-/** Radius of the clearing in a small park, metres. */
-const CLEARING_M = 3.5;
 /** A park at least this big (m²) gets a pond in the middle. */
 const POND_AREA_M2 = 2500;
 /** Trees are tried on a jittered grid this fine, metres. */
@@ -321,18 +318,31 @@ export function buildParks(
         }
       }
     }
-    // The heart of the park: the middle of the lot nearest its middle.
+    // The heart of the park: a pond or a clearing in the middle of a lot
+    // near its middle, as big as fits inside the park with the path and
+    // benches round it (never over a neighbour's lot).
     const mid: P = [mine.reduce((s, l) => s + l.centre[0], 0) / mine.length, mine.reduce((s, l) => s + l.centre[1], 0) / mine.length];
     // The lots carry the paths; open ground between them is just lawn and trees.
     const onStreet = mine.filter((l) => !l.open);
     const hubs = onStreet.length ? onStreet : mine;
-    const heart = hubs.reduce((h, l) => (dist(l.centre, mid) < dist(h.centre, mid) ? l : h));
-    const pond = area >= POND_AREA_M2;
-    const roomy = Math.min(dist(heart.c[0], heart.c[1]), dist(heart.c[0], heart.c[3])) / 2;
-    const radius = pond ? Math.max(4, Math.min(roomy + 3, 3 + Math.sqrt(area) / 12)) : CLEARING_M;
+    const inPark = (q: P) => pieces.inside(q, (i) => mineSet.has(i));
+    const pondWant = area >= POND_AREA_M2 ? 3 + Math.sqrt(area) / 12 : 0;
+    let spot = heartSpot(hubs.map((l) => l.centre), mid, inPark, pondWant);
+    // No room for a pond on the lots: out in the open ground, if there is.
+    if (pondWant && !spot?.pond && hubs.length < mine.length) {
+      const open = heartSpot(mine.filter((l) => l.open).map((l) => l.centre), mid, inPark, pondWant);
+      if (open?.pond) spot = open;
+    }
+    const pond = spot?.pond ?? false;
+    const radius = spot?.radius ?? 0;
+    const heart = { centre: spot?.centre ?? mid };
     // Paths: lot to lot through their middles, and in from the street at
     // each end of a run of lots along it (and now and then along a long run).
     const segments: [P, P][] = [];
+    // A heart off the lots: a path out to the nearest lot.
+    if (spot && onStreet.length && !onStreet.some((l) => l.centre === spot!.centre)) {
+      segments.push([spot.centre, onStreet.reduce((n, l) => (dist(l.centre, spot!.centre) < dist(n.centre, spot!.centre) ? l : n)).centre]);
+    }
     for (const [i, j] of links) if (!lots[i].open && !lots[j].open) segments.push([lots[i].centre, lots[j].centre]);
     // Lots joined only across open ground: the shortest paths that tie them together.
     for (const [a, q] of bridges(onStreet, links.filter(([i, j]) => !lots[i].open && !lots[j].open).map(([i, j]) => [onStreet.indexOf(lots[i]), onStreet.indexOf(lots[j])]))) {
@@ -345,21 +355,11 @@ export function buildParks(
     }
     // A pond fills the heart: paths stop at the path round its shore.
     const shore = radius + PATH_HALF_M;
-    const clip = ([a, q]: [P, P]): [P, P] | undefined => {
-      if (!pond) return [a, q];
-      const [da, dq] = [dist(a, heart.centre), dist(q, heart.centre)];
-      if (da < shore && dq < shore) return undefined;
-      const cut = (inside: P, outside: P): P => {
-        const t = (dist(outside, heart.centre) - shore) / Math.max(dist(inside, outside), 1e-3);
-        return [outside[0] + (inside[0] - outside[0]) * t, outside[1] + (inside[1] - outside[1]) * t];
-      };
-      if (da < shore) return [cut(a, q), q];
-      if (dq < shore) return [a, cut(q, a)];
-      return [a, q];
-    };
-    const drawn = segments.map(clip).filter((s): s is [P, P] => !!s);
+    const drawn = segments.flatMap((seg) => (pond ? outsideCircle(seg, heart.centre, shore) : [seg]));
     for (const [a, q] of drawn) path(a, q);
-    if (pond) {
+    if (!spot) {
+      // No room for a heart: lawn, paths and trees only.
+    } else if (pond) {
       for (let k = 0; k < 16; k++) {
         const [a0, a1] = [(k * Math.PI) / 8, ((k + 1) * Math.PI) / 8];
         const [h0, h1]: [P, P] = [
@@ -375,12 +375,12 @@ export function buildParks(
     }
     // Benches facing the middle: round the clearing, or on the pond path.
     const benchR = pond ? shore + PATH_HALF_M + 0.5 : radius + 0.4;
-    for (const a of pond ? [0.4, 2.0, 3.6, 5.2] : [Math.PI / 2, (3 * Math.PI) / 2]) {
+    for (const a of !spot ? [] : pond ? [0.4, 2.0, 3.6, 5.2] : [Math.PI / 2, (3 * Math.PI) / 2]) {
       const [cx, cy] = [Math.cos(a), Math.sin(a)];
       bench([heart.centre[0] + benchR * cx, heart.centre[1] + benchR * cy], [-cy, cx]);
     }
     // Trees over the rest, clear of paths, the middle and the street.
-    const keepClear = pond ? shore + PATH_HALF_M + 2.5 : radius + 3;
+    const keepClear = !spot ? 0 : pond ? shore + PATH_HALF_M + 2.5 : radius + 3;
     for (const l of mine) {
       const [c0, c1, , c3] = l.c;
       const width = dist(c0, c1);

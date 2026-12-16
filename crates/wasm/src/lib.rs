@@ -20,9 +20,9 @@ pub const SHAPE_FREEFORM: u32 = 2;
 pub const SHAPE_CIRCLE: u32 = 3;
 
 /// Floats per building record in [`Sim::buildings`].
-pub const BUILDING_STRIDE: usize = 16;
+pub const BUILDING_STRIDE: usize = 18;
 /// Floats per lot record in [`Sim::lots`].
-pub const LOT_STRIDE: usize = 8;
+pub const LOT_STRIDE: usize = 9;
 /// Floats per mover position: `[x, y, dir_x, dir_y]`.
 pub const MOVER_STRIDE: usize = 4;
 /// Floats per car record in [`Sim::cars_at`]: a mover plus the car's id.
@@ -540,8 +540,11 @@ impl Sim {
     /// One record per building, [`BUILDING_STRIDE`] floats each:
     /// `[x0, y0, x1, y1, lot_depth_m, footprint_m2, floors, housing_m2,
     /// retail_m2, office_m2, workshop_m2, civic_m2, built_day, wealth,
-    /// lane, public]`, where `built_day` is the day whose night it went up in:
-    /// buildings put up overnight before [`Sim::day`] `d` carry `d - 1`;
+    /// lane, public, start_h, build_h]`, where `built_day` is the day
+    /// construction started on, `start_h` the hour of that day it started
+    /// (fractional) and `build_h` how many hours it takes; it is finished
+    /// from `built_day * 24 + start_h + build_h` hours (0, 0 for buildings
+    /// that stood finished from the start of `built_day`);
     /// `wealth` is how well off its neighbourhood is, 0..1 (see
     /// `City::area_wealth`); `lane` is 1 on a lot no van can reach (an
     /// alley), else 0; `public` is which of the city's buildings it is,
@@ -567,6 +570,8 @@ impl Sim {
                     .and_then(|k| PUBLICS.iter().position(|&q| q == k))
                     .map_or(0.0, |i| i as f32 + 1.0),
             );
+            out.push(b.start_ms as f32 / 3_600_000.0);
+            out.push(b.build_ms as f32 / 3_600_000.0);
         }
         out
     }
@@ -592,11 +597,12 @@ impl Sim {
     }
 
     /// Every laid-out lot, [`LOT_STRIDE`] floats each: `[x0, y0, x1, y1,
-    /// depth_m, area_m2, lane, public]`, where the front edge runs along
+    /// depth_m, area_m2, lane, public, built]`, where the front edge runs along
     /// the sidewalk from (x0, y0) to (x1, y1) and the lot reaches
     /// `depth_m` back on its left (as in [`Sim::buildings`]); `lane` is 1
     /// on a lot no van can reach; `public` is what the city keeps there,
-    /// numbered as in [`Sim::public_at`]. Lots without a shape are left
+    /// numbered as in [`Sim::public_at`]; `built` is 1 where anything
+    /// stands (a park too), 0 on an empty lot. Lots without a shape are left
     /// out. The viewer previews parks and public buildings on these.
     pub fn lots(&self) -> Vec<f32> {
         let land = &self.city.land;
@@ -611,7 +617,18 @@ impl Sim {
                 .and_then(|k| PUBLICS.iter().position(|&q| q == k))
                 .map_or(0, |k| k + 1);
             let lane = if p.vehicle_access { 0.0 } else { 1.0 };
-            out.extend_from_slice(&[x0, y0, x1, y1, p.depth_m, p.area_m2, lane, public as f32]);
+            let built = if land.occupant[i].is_some() { 1.0 } else { 0.0 };
+            out.extend_from_slice(&[
+                x0,
+                y0,
+                x1,
+                y1,
+                p.depth_m,
+                p.area_m2,
+                lane,
+                public as f32,
+                built,
+            ]);
         }
         out
     }
@@ -634,6 +651,17 @@ impl Sim {
         match self.city.land.parcel_at(x, y) {
             Some(p) => self.city.set_park(p as usize, on),
             None => self.city.paint_park_cells(x, y, PARK_BRUSH_CELLS, on) > 0,
+        }
+    }
+
+    /// Paints park at (x, y), as a stroke of the park brush does: the lot
+    /// there becomes a park only if it is empty (see [`City::paint_park`]);
+    /// off the lots, the open ground around it. Never takes anything
+    /// down. Returns false if nothing changed.
+    pub fn paint_park_at(&mut self, x: f32, y: f32) -> bool {
+        match self.city.land.parcel_at(x, y) {
+            Some(p) => self.city.paint_park(p as usize),
+            None => self.city.paint_park_cells(x, y, PARK_BRUSH_CELLS, true) > 0,
         }
     }
 
@@ -701,6 +729,17 @@ impl Sim {
             })
             .collect();
         format!("[{}]", items.join(","))
+    }
+
+    /// Households that moved in today: `[seconds after midnight,
+    /// households, people]` per arrival, in time order (see
+    /// `City::grow_day`).
+    pub fn arrivals_today(&self) -> Vec<u32> {
+        self.city
+            .arrivals_today
+            .iter()
+            .flat_map(|a| [a.at_ms / 1000, a.households, a.people])
+            .collect()
     }
 
     /// Advances one day of growth: developers build, people move in.
@@ -1125,13 +1164,16 @@ impl Sim {
             lc_land::develop::PARK_RENT * self.city.walk_parks().get(node).copied().unwrap_or(0.0);
         let service_rent = lc_land::develop::SERVICE_RENT
             * self.city.walk_services().get(node).copied().unwrap_or(0.0);
+        let noise_db = self.city.noise_db().get(node).copied().unwrap_or(0.0);
+        let noise_rent =
+            lc_land::develop::NOISE_RENT_PER_DB * (noise_db - lc_land::develop::QUIET_DB).max(0.0);
         let public = self
             .city
             .land
             .public_use(p as usize)
             .map_or("null".to_string(), |k| format!("\"{}\"", k.name()));
         format!(
-            "{{\"lot\":{p},\"verdict\":\"{}\",\"neighbourhood\":{:.3},\"park_rent\":{park_rent:.1},\"service_rent\":{service_rent:.1},\"public\":{public},\"area_m2\":{:.1},\"rent\":{},\"scarcity\":{},\"required_margin\":{:.4},\"site_cost_share\":{:.4},\"pioneer\":{},\"rent_rise_needed\":{:.4},\"proposal\":{},\"standing\":{}}}",
+            "{{\"lot\":{p},\"verdict\":\"{}\",\"neighbourhood\":{:.3},\"park_rent\":{park_rent:.1},\"service_rent\":{service_rent:.1},\"noise_db\":{noise_db:.1},\"noise_rent\":{noise_rent:.1},\"public\":{public},\"area_m2\":{:.1},\"rent\":{},\"scarcity\":{},\"required_margin\":{:.4},\"site_cost_share\":{:.4},\"pioneer\":{},\"rent_rise_needed\":{:.4},\"proposal\":{},\"standing\":{}}}",
             a.verdict.name(),
             a.neighbourhood,
             a.area_m2,
@@ -1502,10 +1544,11 @@ mod tests {
         let b = sim.buildings();
         assert!(!b.is_empty() && b.len().is_multiple_of(BUILDING_STRIDE));
         for r in b.chunks(BUILDING_STRIDE) {
-            // On a lot along a street: about 14 m wide, up to 28 m deep.
+            // On a lot along a street: about 14 m wide, up to 48 m deep
+            // (28 m but in a big block).
             let frontage = (r[2] - r[0]).hypot(r[3] - r[1]);
             assert!(
-                (6.0..=25.0).contains(&frontage) && (8.0..=28.0).contains(&r[4]),
+                (6.0..=25.0).contains(&frontage) && (8.0..=48.0).contains(&r[4]),
                 "{r:?}"
             );
             assert!(r[5] <= frontage * r[4] * 1.001);
@@ -1590,6 +1633,12 @@ mod tests {
             .find(|r| r[..4] == sim.lot_outline(lot)[..4])
             .expect("the lot is still there");
         assert_eq!(r[7], 3.0, "a library");
+        assert_eq!(r[8], 1.0, "built on");
+        // Painting park over it takes nothing down; asking for it lot by lot does.
+        assert!(!sim.paint_park_at(x, y));
+        assert_eq!(sim.public_at(x, y), 3);
+        assert!(sim.set_park_at(x, y, true));
+        assert_eq!(sim.public_at(x, y), 1);
         let forms = sim.public_forms();
         assert_eq!(forms.len(), 1 + PUBLICS.len());
         assert!(forms[0] > 0.0 && forms[0] <= 1.0);
@@ -2077,7 +2126,10 @@ mod tests {
             replayed.starts_with(&sim.today_json()[..sim.today_json().find("\"trips\"").unwrap()])
         );
         assert!(!cars(&mut loaded, t, 1.0).is_empty());
-        assert!(!people(&mut loaded, t, 1.0).is_empty());
+        // A small town: at any one moment nobody may be out on foot, but
+        // someone is over the morning.
+        assert!((14..=20)
+            .any(|half_hour| { !people(&mut loaded, half_hour as f64 * 1.8e6, 1.0).is_empty() }));
         assert_eq!(loaded.transit_at(t), sim.transit_at(t));
         // And tomorrow is the same day in both.
         assert_eq!(loaded.live_day(), sim.live_day());

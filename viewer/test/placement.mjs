@@ -8,9 +8,9 @@ import { LOT_STRIDE, inQuad, lotAt, lotInfo } from "../src/placement.ts";
 // Two lots on one street running east: 20 m wide and 30 m deep, reaching
 // north (left of the front). Then one facing west on the far side.
 const lots = new Float32Array([
-  0, 0, 20, 0, 30, 600, 0, 0,
-  20, 0, 40, 0, 30, 600, 1, 3,
-  100, 50, 100, 30, 25, 500, 0, 1,
+  0, 0, 20, 0, 30, 600, 0, 0, 0,
+  20, 0, 40, 0, 30, 600, 1, 3, 1,
+  100, 50, 100, 30, 25, 500, 0, 1, 1,
 ]);
 assert.equal(lots.length / LOT_STRIDE, 3);
 assert.equal(lotAt(lots, [10, 15])?.index, 0, "inside the first lot");
@@ -20,6 +20,7 @@ const second = lotAt(lots, [30, 29]);
 assert.equal(second?.index, 1);
 assert.equal(second.public, 3, "a library");
 assert.ok(second.lane, "an alley lot");
+assert.ok(second.built && !lotAt(lots, [10, 15]).built, "built on, and empty");
 // Front (100, 50) -> (100, 30) runs south: its left is east.
 assert.equal(lotAt(lots, [110, 40])?.index, 2);
 assert.equal(lotAt(lots, [90, 40]), undefined, "the right of the front is no lot");
@@ -33,7 +34,7 @@ const many = new Float32Array(LOT_STRIDE * 50);
 for (let i = 0; i < 50; i++) {
   const a = rnd() * 2 * Math.PI;
   const [x, y, w] = [i * 100, (i % 7) * 100, 8 + 20 * rnd()];
-  many.set([x, y, x + w * Math.cos(a), y + w * Math.sin(a), 10 + 30 * rnd(), 0, 0, 0], i * LOT_STRIDE);
+  many.set([x, y, x + w * Math.cos(a), y + w * Math.sin(a), 10 + 30 * rnd(), 0, 0, 0, 0], i * LOT_STRIDE);
 }
 for (let k = 0; k < 3000; k++) {
   const p = [rnd() * 5000 - 50, rnd() * 700 - 50];

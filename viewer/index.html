@@ -19,16 +19,16 @@
     <header id="topbar">
       <button id="open-hud" class="bar-btn" data-icon="city" aria-expanded="false" title="City: new maps, land and today's clock">Live City</button>
       <div id="clockbox" class="pill">
-        <button id="play" class="play" aria-label="Run" title="Run the city: it grows overnight and its people travel through each day (Space)"></button>
+        <button id="play" class="play" aria-label="Run" title="Run the city: it grows hour by hour while its people travel through each day (Space)"></button>
         <div id="mini">
           <span class="day">Day <b id="top-day">0</b></span>
           <span id="top-clock" class="time">00:00</span>
         </div>
         <!-- Three clock speeds: game minutes per real second. The buttons set this select. -->
         <select id="speed" hidden>
-          <option value="300">1×</option>
-          <option value="1200" selected>2×</option>
-          <option value="6000">3×</option>
+          <option value="120">1×</option>
+          <option value="360" selected>2×</option>
+          <option value="1200">3×</option>
         </select>
         <div id="speeds" class="speeds" role="radiogroup" aria-label="Speed"></div>
         <i id="dayfill" aria-hidden="true"></i>
@@ -51,7 +51,7 @@
         <h2>New city</h2>
         <div class="buttons">
           <button id="new-blank" data-icon="blank" title="Start again on an empty map">New blank map</button>
-          <button id="new-demo" data-icon="town" title="Lay out a new town on the chosen land, already 50 days old">Demo town</button>
+          <button id="new-demo" data-icon="town" title="Lay out a new town on the chosen land, already 12 days old">Demo town</button>
         </div>
         <div class="buttons">
           <button id="open-start" data-icon="menu" title="Back to the start menu">Start menu</button>
@@ -178,7 +178,8 @@
         <div class="group" data-group="public">
           <span class="group-label">Public</span>
           <div class="group-btns">
-            <button data-tool="park" data-icon="park" title="Click a lot to make it a park, or drag across several (or paint it over open ground off the lots): nearby homes are worth more and people come in their free time">Park</button>
+            <button data-tool="park" data-icon="park" title="Click an empty lot to make it a park, or drag to paint park over empty lots and open ground (it never knocks anything down; click a built lot twice to replace it): nearby homes are worth more and people come in their free time">Park</button>
+            <button data-tool="unpark" data-icon="remove" title="Click a park, or drag across parks, to give the land back to developers">Clear park</button>
             <button data-tool="public" data-public="2" data-icon="school" title="Build a school on a lot: children who live nearest it go there">School</button>
             <button data-tool="public" data-public="3" data-icon="library" title="Build a library on a lot: people visit in their free time and on errands">Library</button>
             <button data-tool="public" data-public="4" data-icon="clinic" title="Build a clinic on a lot: people go there on errands">Clinic</button>
@@ -256,7 +257,7 @@
           </button>
           <button id="start-demo" class="choice featured">
             <span class="choice-art" data-art="town"></span>
-            <span class="choice-text"><b id="start-demo-title">Demo city</b><span id="start-demo-note">A town 50 days old: streets, transit and a few thousand people already living there.</span></span>
+            <span class="choice-text"><b id="start-demo-title">Demo city</b><span id="start-demo-note">A town 12 days old: streets, transit and a few thousand people already living there.</span></span>
           </button>
         </div>
         <!-- Listed from showcase/index.json when the site has them. -->
