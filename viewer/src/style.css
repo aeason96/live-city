@@ -1,7 +1,7 @@
 /*
- * Live City HUD. Dark glass panels float over the map: a top bar (city
- * panel, clock, numbers, policies), two drawers and a tool dock at the
- * bottom. Every colour, radius and timing comes from the variables below.
+ * Live City HUD: a top bar (city panel, clock, numbers, policies), two
+ * drawers and a tool dock at the bottom, floating over the map. The layout
+ * comes first; the enamel signage art direction at the end dresses it.
  */
 :root {
   --glass: rgba(17, 23, 31, 0.8);
@@ -104,7 +104,10 @@ input[type="range"]:disabled { opacity: 0.45; cursor: default; }
 #mini .day { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
 #mini .day b { color: var(--text); font-weight: 700; }
 #mini .time { font: 650 17px/1.1 ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }
-#speed { height: 32px; border-radius: 16px; font-size: 12.5px; background-color: rgba(255, 255, 255, 0.06); border-color: transparent; }
+.speeds { display: flex; gap: 2px; padding: 2px; border-radius: 16px; background: rgba(20, 20, 20, 0.07); }
+.speeds button { min-width: 34px; height: 30px; padding: 0 6px; border: none; border-radius: 14px; background: transparent; cursor: pointer; font-family: "Archivo Black", sans-serif; font-size: 13px; color: var(--muted); transition: background-color var(--fast), color var(--fast); }
+.speeds button:hover { color: var(--text); }
+.speeds button[aria-checked="true"] { background: #161616; color: #f3ecd9; }
 /* How far through the day: a thin glow along the clock's bottom edge. */
 #dayfill { position: absolute; left: 0; bottom: 0; height: 2px; width: var(--day, 0%); background: linear-gradient(90deg, #5b8def, var(--sun) 50%, #e2725b); opacity: 0.9; transition: width 0.25s linear; }
 
@@ -297,7 +300,6 @@ body.open-hud #hud, body.open-side #side { opacity: 1; visibility: visible; tran
   .bar-btn { width: 44px; padding: 0; justify-content: center; }
   #clockbox { margin: 0 auto; }
   #mini { min-width: 0; }
-  #speed { max-width: 92px; }
   #status { font-size: 12px; padding: 6px 12px; }
   .panel { width: min(320px, calc(100vw - 2 * var(--gap) - var(--safe-l) - var(--safe-r))) !important; z-index: 6; }
   .panel button:not(#line-list button) { min-height: 40px; }
@@ -320,7 +322,6 @@ body.open-hud #hud, body.open-side #side { opacity: 1; visibility: visible; tran
 @media (max-width: 420px) {
   #mini .day { font-size: 10px; }
   #mini .time { font-size: 15px; }
-  #speed { max-width: 82px; font-size: 12px; padding-left: 8px; }
 }
 /* Landscape phones: a slimmer dock leaves room for the map. */
 @media (max-height: 520px) and (orientation: landscape) {
@@ -410,6 +411,73 @@ body.loading-open #topbar, body.loading-open #tools, body.loading-open .panel, b
   .choice-art { width: 42px; height: 42px; flex: none; }
   .start-foot { margin-top: 10px; }
 }
+
+/* =====================================================================
+ * Art direction, ENAMEL SIGNAGE: the city's own street furniture. Cream enamel plates
+ * with heavy black rims and hard drop shadows, bold grotesk lettering,
+ * tool groups tagged with line colours like route bullets, and the
+ * numbers on a black departure board in signal amber. These rules dress
+ * the layout above; colours come from the variables set on body here.
+ * ===================================================================== */
+body {
+  --glass: #f3ecd9; --glass-strong: #f3ecd9; --glass-hi: rgba(20, 20, 20, 0.05);
+  --edge: rgba(20, 20, 20, 0.16); --edge-strong: #161616;
+  --text: #161616; --muted: #57514a; --faint: #8b8378;
+  --accent: #161616; --accent-soft: rgba(20, 20, 20, 0.08); --accent-ink: #f3ecd9;
+  --sun: #e2402d; --good: #1f8a4c; --bad: #e2402d;
+  --radius: 12px; --radius-sm: 8px;
+  --shadow: 0 5px 0 #161616;
+  --blur: none;
+  color-scheme: light;
+  font-family: "Archivo", "Helvetica Neue", sans-serif;
+}
+body :is(#topbar .pill, #topbar .bar-btn, .panel, #tools, #status, .start-card, .loading-card) { border: 3px solid #161616; }
+body :is(.panel h2, .group-label, .kicker, .start-label, #replay legend, .start-card h1, .choice-text b, .bar-btn .lbl) { font-family: "Archivo Black", sans-serif; font-weight: 400; }
+body .panel h2, body #replay legend { color: #161616; letter-spacing: 0.06em; font-size: 12px; }
+body #chips li { background: #161616; border: 3px solid #161616; border-radius: 8px; box-shadow: 0 5px 0 rgba(0, 0, 0, 0.35); }
+body #chips span { color: #b9b2a5; }
+body #chips b { color: #ffc42e; font-family: "Archivo", sans-serif; }
+body #chips b.down { color: #ff7a64; }
+body #chips b.up { color: #6be39a; }
+body .group-label { display: inline-block; align-self: flex-start; padding: 1px 8px; border-radius: 10px; color: #fff; letter-spacing: 0.08em; font-size: 10px; background: #161616; }
+body .group[data-group="view"] .group-label { background: #1d6fd8; }
+body .group[data-group="roads"] .group-label { background: #f2a900; color: #161616; }
+body .group[data-group="transit"] .group-label { background: #e2402d; }
+body .group[data-group="edit"] .group-label { background: #6b655d; }
+body .group[data-group="layers"] .group-label { background: #1f8a4c; }
+body .group + .group { border-left: 2px solid rgba(20, 20, 20, 0.2); }
+body .palette button { color: #161616; font-weight: 700; border-radius: 10px; }
+body .palette button .lbl { color: #3a3631; }
+body .palette button:hover:not(:disabled) { background: rgba(20, 20, 20, 0.07); }
+body .palette button.active, body .palette button.active:hover:not(:disabled) { background: #161616; color: #f3ecd9; box-shadow: none; }
+body .palette button.active .lbl { color: #f3ecd9; }
+body .palette button.layer[aria-pressed="true"] { border: 2px solid #1f8a4c; background: rgba(31, 138, 76, 0.1); }
+body .palette button.layer[aria-pressed="true"]::before { background: #1f8a4c; box-shadow: none; }
+body #topbar .bar-btn[aria-expanded="true"] { background: #161616; color: #f3ecd9; border-color: #161616; }
+body #play { background: #e2402d; color: #fff; border: 3px solid #161616; }
+body #play.playing { background: #161616; color: #fff; box-shadow: none; }
+body :is(#mini .time, #clock) { font-family: "Archivo Black", sans-serif; font-weight: 400; letter-spacing: 0.02em; }
+body #mini .day b { color: #e2402d; }
+body .panel button:not(#line-list button), body #tray button, body .chips-row button { border: 2px solid #161616; background: #fff; font-weight: 700; }
+body #tray .segmented { border: 2px solid #161616; background: #fff; }
+body #tray .segmented button { border: none; }
+body #tray .segmented button.active { background: #161616; color: #f3ecd9; }
+body #tray button.go { background: #1f8a4c; color: #fff; }
+body #tray button.danger { background: #e2402d; color: #fff; }
+body .chips-row button[aria-checked="true"] { background: #161616; color: #f3ecd9; }
+body .kicker { color: #e2402d; }
+body .start-card h1 { font-size: 52px; letter-spacing: -0.01em; }
+body .choice { border: 3px solid #161616; background: #fff; box-shadow: 0 5px 0 #161616; }
+body .choice:hover { background: #fff; box-shadow: 0 8px 0 #161616; border-color: #161616; }
+body .choice.featured { background: #ffc42e; border-color: #161616; }
+body .choice-art { background: #161616; color: #fff; border-radius: 50%; }
+body .choice.featured .choice-art { background: #e2402d; color: #fff; }
+body .choice-text span { color: #3a3631; }
+body .overlay { background: rgba(243, 236, 217, 0.25); }
+body select option { background: #fff; color: #161616; }
+body input[type="range"]::-webkit-slider-runnable-track { height: 6px; background: linear-gradient(90deg, #161616 var(--p), rgba(20, 20, 20, 0.15) var(--p)); }
+body input[type="range"]::-webkit-slider-thumb { border-color: #161616; background: #ffc42e; }
+body .gallery-link a, body #measure { color: #1d6fd8; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; animation: none !important; }
