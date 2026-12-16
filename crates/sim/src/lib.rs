@@ -188,6 +188,18 @@ const GATEWAY_SECTORS: usize = 8;
 /// today's pace could fill in this time. More would stand empty.
 pub const LEASE_UP_DAYS: f32 = 5.0;
 
+/// Daily change in the housing rent level while homes are short or
+/// standing empty (see [`City::update_rent_level`]): 1% a day, so a
+/// month of shortage raises rents by a third.
+pub const RENT_DRIFT: f32 = 0.01;
+/// Share of homes empty below which the market counts as tight: only
+/// homes between tenants.
+pub const TIGHT_VACANCY: f32 = 0.03;
+/// Share of homes empty above which landlords cut rents back.
+pub const SLACK_VACANCY: f32 = 0.10;
+/// Highest the housing rent level climbs.
+pub const MAX_RENT_LEVEL: f32 = 3.0;
+
 /// Every car journey of the last traffic day with its link exit times.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RecordedDrive {
@@ -745,11 +757,44 @@ impl City {
     /// [`LEASE_UP_DAYS`] at today's pace: nobody builds a town for
     /// thousands that will stand empty for months. Export firms take space
     /// at the same pace, as the workers they need arrive.
-    pub fn floor_demand(&self) -> [f32; 5] {
-        let full = self.job_demand();
-        let total_jobs: f32 = full.iter().sum();
+    /// Households the town's jobs could support, or the households it
+    /// has if more.
+    pub fn housing_target(&self) -> f32 {
+        let total_jobs: f32 = self.job_demand().iter().sum();
         let have = self.population.household_count() as f32;
-        let target = have.max(total_jobs / self.workers_per_household());
+        have.max(total_jobs / self.workers_per_household())
+    }
+
+    /// Moves the housing rent level (see `Market::rent_level`) one day:
+    /// up [`RENT_DRIFT`] while under [`TIGHT_VACANCY`] of homes stand
+    /// empty and the jobs could support more households than there are
+    /// homes, down while over [`SLACK_VACANCY`] stand empty, never below
+    /// 1 (oversupply already lowers rents through scarcity) or above
+    /// [`MAX_RENT_LEVEL`].
+    fn update_rent_level(&mut self) {
+        let n = self.network.node_count();
+        let homes: f32 = self
+            .land
+            .open_units_by_node(Use::Housing, n, self.day())
+            .iter()
+            .sum();
+        if homes < 1.0 {
+            return;
+        }
+        let have = self.population.household_count() as f32;
+        let vacancy = 1.0 - have / homes;
+        let short = self.housing_target() > homes;
+        let level = &mut self.market.rent_level[Use::Housing.index()];
+        if vacancy < TIGHT_VACANCY && short {
+            *level = (*level * (1.0 + RENT_DRIFT)).min(MAX_RENT_LEVEL);
+        } else if vacancy > SLACK_VACANCY {
+            *level = (*level * (1.0 - RENT_DRIFT)).max(1.0);
+        }
+    }
+
+    pub fn floor_demand(&self) -> [f32; 5] {
+        let have = self.population.household_count() as f32;
+        let target = self.housing_target();
         let households = target.min(have + self.arrivals_per_day() * LEASE_UP_DAYS);
         let share = if target > 0.0 {
             households / target
@@ -985,6 +1030,7 @@ impl City {
         self.apply_policies();
         let loc = self.location();
         self.appeal = self.measure_appeal(&loc);
+        self.update_rent_level();
         self.develop_at(&loc, develop_share);
         self.refresh_opportunities();
         let homes = self.vacant_homes();
