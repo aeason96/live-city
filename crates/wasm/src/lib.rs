@@ -601,8 +601,11 @@ impl Sim {
             if k == 0 || cars[k - 1].link != c.link {
                 room = len;
             }
-            // A car held at a light stops before the crossing.
-            let stop = if self.held(c).is_some() {
+            // A car held at a light stops before the crossing, and one
+            // ending its trip at a junction with lights parks before it
+            // rather than in the middle of the crossing.
+            let parks = c.last && self.signals.at(b).is_some();
+            let stop = if parks || self.held(c).is_some() {
                 len - self.stop_back_m[b as usize]
             } else {
                 len

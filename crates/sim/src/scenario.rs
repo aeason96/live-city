@@ -104,6 +104,7 @@ pub fn all() -> Vec<Scenario> {
         lines_start_at_stations(),
         alleys_fill_with_small_shops(),
         leisure_trips_go_somewhere(),
+        towns_trade_commuters_with_the_region(),
     ]
 }
 
@@ -2273,7 +2274,11 @@ fn mode_shares(city: &City) -> Metrics {
         .iter()
         .filter(|t| t.mode == TravelMode::Car)
         .filter(|t| {
-            city.population.hh_cars[city.population.p_household[t.person as usize] as usize] == 0
+            // People driving in from other towns are numbered after the
+            // residents and bring their own cars.
+            let p = t.person as usize;
+            p < city.population.person_count()
+                && city.population.hh_cars[city.population.p_household[p] as usize] == 0
         })
         .count();
     m.set("car_trips_by_car_free_households", drove_without_car as f64);
@@ -2651,6 +2656,93 @@ fn leisure_trips_go_somewhere() -> Scenario {
             Ok(())
         },
     }
+}
+
+fn towns_trade_commuters_with_the_region() -> Scenario {
+    Scenario {
+        name: "towns_trade_commuters_with_the_region",
+        description: "A demo town grown for 12 days trades commuters with its region, as real small towns do: 20-50% of its workers drive out to jobs in other towns each morning, as many people drive in to the jobs they leave, so it grows as many households as a town without commuting (within 10%). Cars carry 15-50% of all trips instead of a few percent, and the roads out of town carry at least three times the traffic of a typical street.",
+        seed: 7,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let grown = |share: f64| {
+                let mut c = crate::demo::demo_town(city.seed, crate::Landform::Flat, 6_000.0, 1_000.0);
+                c.regional_share = share;
+                for _ in 0..12 {
+                    c.live_day(0.1);
+                }
+                c
+            };
+            let mut m = Metrics::default();
+            let closed = grown(0.0);
+            m.set("households_closed", closed.population.household_count() as f64);
+            m.set("car_share_closed", car_share(&closed));
+            let c = grown(crate::REGIONAL_SHARE);
+            let pop = &c.population;
+            let workers = pop.p_work.iter().filter(|w| w.is_some()).count();
+            let away = pop.p_away.iter().filter(|a| **a).count();
+            m.set("households", pop.household_count() as f64);
+            m.set("workers", workers as f64);
+            m.set("out_commuters", away as f64);
+            m.set("in_commuters", c.incommuters.len() as f64);
+            m.set("car_share", car_share(&c));
+            // Daily cars on the roads out of town against the median
+            // street that carries any.
+            let gates = c.gateways();
+            let vol = &c.last_day.as_ref().expect("a traffic day").link_volume;
+            let mut busy: Vec<u32> = vol.iter().copied().filter(|&v| v > 0).collect();
+            busy.sort_unstable();
+            let median = busy.get(busy.len() / 2).copied().unwrap_or(0) as f64;
+            let g = &c.network;
+            let edge: Vec<f64> = gates
+                .iter()
+                .flat_map(|&a| g.edge_range(a).map(|e| vol[e] as f64))
+                .collect();
+            let into: f64 = (0..g.node_count() as u32)
+                .flat_map(|a| g.edge_range(a).filter(|&e| gates.contains(&g.edge(e).to)).map(|e| vol[e] as f64))
+                .sum();
+            m.set("gateways", gates.len() as f64);
+            m.set("gateway_road_cars_per_day", (edge.iter().sum::<f64>() + into) / gates.len().max(1) as f64);
+            m.set("median_street_cars_per_day", median);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let out = g("out_commuters") / g("workers").max(1.0);
+            if !(0.2..=0.5).contains(&out) {
+                return Err(format!("{:.0}% of workers commute out", 100.0 * out));
+            }
+            if g("in_commuters") != g("out_commuters") {
+                return Err(format!("{} commute in, {} out", g("in_commuters"), g("out_commuters")));
+            }
+            let ratio = g("households") / g("households_closed").max(1.0);
+            if (ratio - 1.0).abs() > 0.1 {
+                return Err(format!("{} households, {} without commuting", g("households"), g("households_closed")));
+            }
+            let share = g("car_share");
+            if !(0.15..=0.5).contains(&share) || share < 2.0 * g("car_share_closed") {
+                return Err(format!("cars carry {:.0}% of trips ({:.0}% without commuting)", 100.0 * share, 100.0 * g("car_share_closed")));
+            }
+            if g("gateway_road_cars_per_day") < 3.0 * g("median_street_cars_per_day") {
+                return Err(format!(
+                    "{:.0} cars a day on the roads out of town, {:.0} on a typical street",
+                    g("gateway_road_cars_per_day"),
+                    g("median_street_cars_per_day")
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn car_share(city: &City) -> f64 {
+    let cars = city
+        .trips
+        .iter()
+        .filter(|t| t.mode == TravelMode::Car)
+        .count();
+    cars as f64 / city.trips.len().max(1) as f64
 }
 
 #[cfg(test)]
