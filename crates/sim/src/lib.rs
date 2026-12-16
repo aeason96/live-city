@@ -676,8 +676,14 @@ impl City {
             passers: self.passers(),
             walk_parks: self.walk_parks(),
             walk_services: self.walk_services(),
+            neighbourhood: Vec::new(),
         }
         .with_margin(self.land.parcels.iter().map(|p| p.node as usize))
+        .with_neighbourhoods(
+            &self.land,
+            self.network.positions(),
+            self.market.neighbourhood_elasticity,
+        )
     }
 
     /// Parks within a short walk of every node, scored (see

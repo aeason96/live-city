@@ -1131,8 +1131,9 @@ impl Sim {
             .public_use(p as usize)
             .map_or("null".to_string(), |k| format!("\"{}\"", k.name()));
         format!(
-            "{{\"lot\":{p},\"verdict\":\"{}\",\"park_rent\":{park_rent:.1},\"service_rent\":{service_rent:.1},\"public\":{public},\"area_m2\":{:.1},\"rent\":{},\"scarcity\":{},\"required_margin\":{:.4},\"site_cost_share\":{:.4},\"pioneer\":{},\"rent_rise_needed\":{:.4},\"proposal\":{},\"standing\":{}}}",
+            "{{\"lot\":{p},\"verdict\":\"{}\",\"neighbourhood\":{:.3},\"park_rent\":{park_rent:.1},\"service_rent\":{service_rent:.1},\"public\":{public},\"area_m2\":{:.1},\"rent\":{},\"scarcity\":{},\"required_margin\":{:.4},\"site_cost_share\":{:.4},\"pioneer\":{},\"rent_rise_needed\":{:.4},\"proposal\":{},\"standing\":{}}}",
             a.verdict.name(),
+            a.neighbourhood,
             a.area_m2,
             per_use(&a.rent),
             per_use(&a.scarcity),

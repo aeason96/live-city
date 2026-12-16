@@ -115,6 +115,15 @@ pub struct Market {
     /// [`Market::demand_m2`] leaves out those who have one.
     #[serde(default)]
     pub large_home_demand: f32,
+    /// How strongly housing rent follows the balance of demand and supply
+    /// in each neighbourhood (see [`Location::with_neighbourhoods`]): 0
+    /// prices homes the same wherever they stand once access is counted.
+    #[serde(default = "default_neighbourhood_elasticity")]
+    pub neighbourhood_elasticity: f32,
+}
+
+fn default_neighbourhood_elasticity() -> f32 {
+    0.5
 }
 
 fn default_rent_level() -> [f32; 5] {
@@ -191,6 +200,7 @@ impl Default for Market {
             rent_level: default_rent_level(),
             large_home_rent: 0.0,
             large_home_demand: 0.0,
+            neighbourhood_elasticity: default_neighbourhood_elasticity(),
         }
     }
 }
@@ -226,6 +236,10 @@ pub struct Location {
     /// other measures (see `lc_sim::access`); empty where the city has
     /// none.
     pub walk_services: Vec<f32>,
+    /// Housing rent multiplier per node from its neighbourhood's demand
+    /// against its supply (see [`Location::with_neighbourhoods`]); empty
+    /// where every node is 1.
+    pub neighbourhood: Vec<f32>,
 }
 
 impl Location {
@@ -333,7 +347,125 @@ pub fn location_rent(loc: &Location, node: usize) -> [f32; 5] {
     for u in 0..5 {
         rent[u] += (p[u] - loc.margin[u]).max(0.0);
     }
+    rent[Use::Housing.index()] *= loc.neighbourhood.get(node).copied().unwrap_or(1.0);
     rent
+}
+
+/// Side of the squares neighbourhoods are counted in, m. A neighbourhood
+/// is a square and the eight around it: about 600 m across, a ten-minute
+/// walk.
+pub const NEIGHBOURHOOD_CELL_M: f32 = 200.0;
+/// How sharply households favour the better places: demand for a
+/// neighbourhood grows with the square of its housing rent before
+/// neighbourhood pricing, so a place worth a third more draws nearly
+/// twice the households per m² of land.
+pub const APPEAL_EXPONENT: f32 = 4.0;
+/// Least and most a neighbourhood's housing rent can stand from the
+/// town's.
+pub const NEIGHBOURHOOD_RENT_RANGE: [f32; 2] = [0.67, 1.5];
+/// Housing floor area at which a neighbourhood's own market counts for
+/// half its rent, m²: about 25 homes. A few houses on a new street are
+/// priced like the town's.
+pub const NEIGHBOURHOOD_MARKET_M2: f32 = 2000.0;
+
+impl Location {
+    /// Sets [`Location::neighbourhood`]: housing rent follows demand
+    /// against supply in each neighbourhood, not only in the town.
+    ///
+    /// Households want to live in a neighbourhood in proportion to its
+    /// housed land, weighted by its appeal (housing rent from access,
+    /// parks and services, to the power [`APPEAL_EXPONENT`]). Where that
+    /// demand is a larger share of the town's than the neighbourhood's
+    /// share of the homes, its rents rise, and where it has more homes
+    /// than its appeal draws, they fall: so a new block of flats lowers
+    /// rents around it rather than across town, and a well-placed street
+    /// of houses gets dearer until rebuilding pays. Multipliers average 1
+    /// over where households want to live, so the town's rent level is
+    /// unchanged.
+    /// Nodes with no homes within a neighbourhood stay at 1.
+    pub fn with_neighbourhoods(
+        mut self,
+        land: &Land,
+        positions: &[[f32; 2]],
+        elasticity: f32,
+    ) -> Location {
+        self.neighbourhood = Vec::new();
+        if elasticity <= 0.0 || positions.is_empty() {
+            return self;
+        }
+        let h = Use::Housing.index();
+        let mut floor = vec![0f32; land.parcels.len()];
+        for b in &land.buildings {
+            if b.public.is_none() {
+                floor[b.parcel as usize] += b.floor_m2[h];
+            }
+        }
+        let housed: Vec<usize> = (0..floor.len()).filter(|&p| floor[p] > 0.0).collect();
+        if housed.is_empty() {
+            return self;
+        }
+        let appeal: Vec<f64> = housed
+            .iter()
+            .map(|&p| location_rent(&self, land.parcels[p].node as usize)[h] as f64)
+            .collect();
+        let mean = appeal.iter().sum::<f64>() / appeal.len() as f64;
+        let cell = |n: usize| {
+            let [x, y] = positions[n];
+            (
+                (x / NEIGHBOURHOOD_CELL_M).floor() as i64,
+                (y / NEIGHBOURHOOD_CELL_M).floor() as i64,
+            )
+        };
+        let (mut lo, mut hi) = ((i64::MAX, i64::MAX), (i64::MIN, i64::MIN));
+        for n in 0..positions.len() {
+            let (x, y) = cell(n);
+            lo = (lo.0.min(x), lo.1.min(y));
+            hi = (hi.0.max(x), hi.1.max(y));
+        }
+        let (w, ht) = ((hi.0 - lo.0 + 1) as usize, (hi.1 - lo.1 + 1) as usize);
+        let index = |(x, y): (i64, i64)| (y - lo.1) as usize * w + (x - lo.0) as usize;
+        let (mut demand, mut supply) = (vec![0f64; w * ht], vec![0f64; w * ht]);
+        for (&p, &a) in housed.iter().zip(&appeal) {
+            let c = index(cell(land.parcels[p].node as usize));
+            demand[c] += land.parcels[p].area_m2 as f64 * (a / mean).powf(APPEAL_EXPONENT as f64);
+            supply[c] += floor[p] as f64;
+        }
+        let (total_d, total_s) = (demand.iter().sum::<f64>(), supply.iter().sum::<f64>());
+        // Each square's neighbourhood: it and the eight around it.
+        let mut factor = vec![1f64; w * ht];
+        for y in 0..ht {
+            for x in 0..w {
+                let (mut d, mut s) = (0.0, 0.0);
+                for yy in y.saturating_sub(1)..(y + 2).min(ht) {
+                    for xx in x.saturating_sub(1)..(x + 2).min(w) {
+                        d += demand[yy * w + xx];
+                        s += supply[yy * w + xx];
+                    }
+                }
+                if s > 0.0 {
+                    let f = ((d / total_d) / (s / total_s)).powf(elasticity as f64);
+                    let weight = s / (s + NEIGHBOURHOOD_MARKET_M2 as f64);
+                    factor[y * w + x] = 1.0 + (f - 1.0) * weight;
+                }
+            }
+        }
+        // Average 1 where households want to live, so the rent of the
+        // homes the town still wants (built where demand runs ahead) is
+        // the town's: neighbourhoods move rents between places, not up.
+        let mean_factor = (0..w * ht).map(|c| factor[c] * demand[c]).sum::<f64>() / total_d;
+        let [min, max] = NEIGHBOURHOOD_RENT_RANGE;
+        self.neighbourhood = (0..positions.len())
+            .map(|n| {
+                let f = factor[index(cell(n))];
+                if f == 1.0 {
+                    1.0
+                } else {
+                    ((f / mean_factor) as f32).clamp(min, max)
+                }
+            })
+            .collect();
+        self
+    }
 }
 
 /// A project type: which use goes on the ground floor and which above.
@@ -876,6 +1008,9 @@ pub struct Appraisal {
     /// What stands here now.
     pub standing: Option<Building>,
     pub verdict: Verdict,
+    /// Housing rent here relative to the town's from its neighbourhood's
+    /// demand against supply (see [`Location::with_neighbourhoods`]).
+    pub neighbourhood: f32,
 }
 
 /// The upshot of an [`Appraisal`].
@@ -965,6 +1100,11 @@ pub fn appraise(
     };
     let plain = price_free_site(land, p, market);
     Appraisal {
+        neighbourhood: loc
+            .neighbourhood
+            .get(land.parcels[p].node as usize)
+            .copied()
+            .unwrap_or(1.0),
         area_m2: area,
         rent,
         scarcity: scarce,
@@ -1144,6 +1284,7 @@ mod tests {
             passers: Vec::new(),
             walk_parks: Vec::new(),
             walk_services: Vec::new(),
+            neighbourhood: Vec::new(),
         }
     }
 

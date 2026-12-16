@@ -83,6 +83,7 @@ pub fn all() -> Vec<Scenario> {
         towns_build_what_they_can_fill(),
         people_move_into_finished_buildings(),
         houses_fill_the_edge(),
+        neighbourhood_rents_build_up_the_centre(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -280,6 +281,167 @@ fn is_house(b: &lc_land::Building) -> bool {
     b.floors <= 2
         && b.floor_m2[lc_land::Use::Housing.index()] == b.total_floor_m2()
         && (b.has_large_homes() || b.total_floor_m2() <= lc_land::develop::DETACHED_MAX_M2 + 1.0)
+}
+
+/// Adds 60 flats' floor area (4,800 m²) to the housing building nearest
+/// the centre of a sandbox town and returns the mean relative change in
+/// location housing rent at lots within 300 m of it and over 1 km away.
+fn block_of_flats_rent_change(c: &mut City) -> (f64, f64) {
+    let h = lc_land::Use::Housing.index();
+    let centre = 20.0 * 100.0;
+    let pos = |c: &City, b: &lc_land::Building| c.land.parcels[b.parcel as usize].front[0];
+    let target = (0..c.land.buildings.len())
+        .filter(|&i| c.land.buildings[i].public.is_none() && c.land.buildings[i].floor_m2[h] > 0.0)
+        .min_by(|&a, &b| {
+            let d = |i: usize| {
+                let p = pos(c, &c.land.buildings[i]);
+                (p[0] - centre).hypot(p[1] - centre)
+            };
+            d(a).total_cmp(&d(b))
+        })
+        .expect("a town with homes");
+    let rents = |c: &City| -> Vec<f32> {
+        let loc = c.location();
+        c.land
+            .parcels
+            .iter()
+            .map(|p| lc_land::develop::location_rent(&loc, p.node as usize)[h])
+            .collect()
+    };
+    let before = rents(c);
+    c.land.buildings[target].floor_m2[h] += 4_800.0;
+    let after = rents(c);
+    c.land.buildings[target].floor_m2[h] -= 4_800.0;
+    let at = pos(c, &c.land.buildings[target]);
+    let (mut near, mut far) = ((0f64, 0f64), (0f64, 0f64));
+    for (p, (b, a)) in c.land.parcels.iter().zip(before.iter().zip(&after)) {
+        let d = (p.front[0][0] - at[0]).hypot(p.front[0][1] - at[1]);
+        let change = (*a / *b - 1.0) as f64;
+        if d <= 300.0 {
+            near = (near.0 + change, near.1 + 1.0);
+        } else if d > 1000.0 {
+            far = (far.0 + change, far.1 + 1.0);
+        }
+    }
+    (near.0 / near.1.max(1.0), far.0 / far.1.max(1.0))
+}
+
+fn neighbourhood_rents_build_up_the_centre() -> Scenario {
+    Scenario {
+        name: "neighbourhood_rents_build_up_the_centre",
+        description: "The sandbox town (two seeds) grown for 60 days, with housing rents set neighbourhood by neighbourhood and with one rent for the whole town (access counted in both). Priced by neighbourhood, the well-placed streets near the centre, where more households want to live than there are homes, stay dear until they build up, while the edge, built out with more homes than it draws, gets cheaper: the fifth of buildings nearest the centre has at least 5 points fewer houses and stands further above the edge's height, and the town houses about as many households (within 10%). A block of 60 flats added in the centre lowers housing rents within 300 m of it by at least 1%, and changes them by under 0.5% over 1 km away: one building no longer moves rents across town.",
+        seed: 81,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut m = Metrics::default();
+            for (label, elasticity) in [("local", None), ("citywide", Some(0.0))] {
+                let mut sums = [0.0f64; 5];
+                for seed in city.seed..city.seed + 2 {
+                    let mut c = sandbox_town(seed);
+                    if let Some(e) = elasticity {
+                        c.market.neighbourhood_elasticity = e;
+                    }
+                    for _ in 0..60 {
+                        c.grow_day(0.1);
+                    }
+                    let centre = 20.0 * 100.0;
+                    let loc = c.location();
+                    // (distance from the centre, is a house, floors,
+                    // housing rent), nearest first.
+                    let mut by_distance: Vec<(f32, bool, f64, f64)> = c
+                        .land
+                        .buildings
+                        .iter()
+                        .filter(|b| b.public.is_none())
+                        .map(|b| {
+                            let parcel = &c.land.parcels[b.parcel as usize];
+                            let p = parcel.front[0];
+                            let rent = lc_land::develop::location_rent(&loc, parcel.node as usize)
+                                [lc_land::Use::Housing.index()];
+                            (
+                                (p[0] - centre).hypot(p[1] - centre),
+                                is_house(b),
+                                b.floors as f64,
+                                rent as f64,
+                            )
+                        })
+                        .collect();
+                    by_distance.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let fifth = by_distance.len() / 5;
+                    let summary = |part: &[(f32, bool, f64, f64)]| {
+                        let n = part.len().max(1) as f64;
+                        (
+                            part.iter().filter(|b| b.1).count() as f64 / n,
+                            part.iter().map(|b| b.2).sum::<f64>() / n,
+                            part.iter().map(|b| b.3).sum::<f64>() / n,
+                        )
+                    };
+                    let (ih, if_, ir) = summary(&by_distance[..fifth]);
+                    let (oh, of, or) = summary(&by_distance[by_distance.len() - fifth..]);
+                    if elasticity.is_none() && seed == city.seed {
+                        let (near, far) = block_of_flats_rent_change(&mut c);
+                        m.set("flats_rent_change_within_300m", near);
+                        m.set("flats_rent_change_beyond_1km", far);
+                    }
+                    for (s, v) in sums.iter_mut().zip([
+                        c.population.household_count() as f64,
+                        ih - oh,
+                        if_ - of,
+                        ir / or,
+                        ih,
+                    ]) {
+                        *s += v / 2.0;
+                    }
+                }
+                for (k, v) in [
+                    "households",
+                    "house_share_gap",
+                    "floor_gap",
+                    "rent_ratio_centre_edge",
+                    "house_share_inner_fifth",
+                ]
+                .into_iter()
+                .zip(sums)
+                {
+                    m.set(&format!("{label}_{k}"), v);
+                }
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let (near, far) = (
+                g("flats_rent_change_within_300m"),
+                g("flats_rent_change_beyond_1km"),
+            );
+            if near > -0.01 || far.abs() >= 0.005 {
+                return Err(format!(
+                    "a block of flats moves rents {:.1}% within 300 m and {:.1}% over 1 km away",
+                    near * 100.0,
+                    far * 100.0
+                ));
+            }
+            let (lf, cf) = (g("local_floor_gap"), g("citywide_floor_gap"));
+            if lf <= cf {
+                return Err(format!(
+                    "the centre stands {lf:.2} floors over the edge priced by neighbourhood, {cf:.2} with one town rent"
+                ));
+            }
+            if g("local_house_share_inner_fifth") > g("citywide_house_share_inner_fifth") - 0.05 {
+                return Err(format!(
+                    "the centre has {:.0}% houses priced by neighbourhood, {:.0}% with one town rent",
+                    g("local_house_share_inner_fifth") * 100.0,
+                    g("citywide_house_share_inner_fifth") * 100.0
+                ));
+            }
+            let (lh, ch) = (g("local_households"), g("citywide_households"));
+            if (lh / ch - 1.0).abs() > 0.1 {
+                return Err(format!("{lh:.0} households priced by neighbourhood, {ch:.0} with one town rent"));
+            }
+            Ok(())
+        },
+    }
 }
 
 fn houses_fill_the_edge() -> Scenario {
@@ -2309,7 +2471,7 @@ fn cars_thin_out_near_trams() -> Scenario {
                 .filter(|r| r.vehicle == Vehicle::Tram)
                 .flat_map(|r| r.stops.iter().map(|&s| c.timetable.stops[s as usize].node))
                 .collect();
-            let (mut near, mut far) = ((0.0, 0.0), (0.0, 0.0));
+            let (mut near, mut far) = ((0f64, 0f64), (0f64, 0f64));
             for h in 0..c.population.household_count() {
                 let home = c.population.hh_home[h];
                 let cars = c.population.hh_cars[h] as f64;

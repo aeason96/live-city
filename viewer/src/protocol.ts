@@ -135,6 +135,8 @@ export type LotReport = {
   site_cost_share: number;
   pioneer: boolean;
   rent_rise_needed: number;
+  /** Housing rent here over the town's from the neighbourhood's demand against its supply (1 = the town's). */
+  neighbourhood: number;
   /** What parks within a short walk add to the yearly rent of a m² of home, before scarcity. */
   park_rent: number;
   /** What schools, libraries and clinics within a walk add, likewise. */
