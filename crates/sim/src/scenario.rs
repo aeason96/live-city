@@ -506,7 +506,7 @@ fn place_public_near(c: &mut City, at: [f32; 2], kind: lc_land::Public) -> Optio
 fn bare_grids_stay_small_towns() -> Scenario {
     Scenario {
         name: "bare_grids_stay_small_towns",
-        description: "The sandbox grid of plain streets, starting with the export jobs the region sends any small town, grown for 120 days twice. Left bare, it grows to a small town of 3,000 to 5,000 people within 60 days and then stops: its firms find nothing to expand for, so the export base never grows and the town has at most 5% more people on day 120 than on day 60. With a school, a clinic and a park built near the middle on day 20, families who want them draw firms, so the export base grows and the town ends at least a fifth bigger.",
+        description: "The sandbox grid of plain streets, starting with the export jobs the region sends any small town, grown for 120 days twice. Left bare, it grows to a small town of 3,000 to 5,000 people within 60 days and then declines: its firms find nothing to stay for and slowly drift away, the households whose work goes with them move out, and by day 120 the town has at least 5% fewer people than on day 60 and at least 5% of its homes stand empty. With a school, a clinic and a park built near the middle on day 20, families who want them draw firms, so the export base grows and the town ends at least a fifth bigger than on day 60.",
         seed: 81,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -544,6 +544,12 @@ fn bare_grids_stay_small_towns() -> Scenario {
                     c.base_jobs as f64 / crate::SMALL_TOWN_BASE_JOBS as f64,
                 );
                 m.set(&format!("{label}_draw"), c.measure_draw(&loc) as f64);
+                let homes: f32 = c.vacant_homes().iter().sum::<f32>()
+                    + c.population.household_count() as f32;
+                m.set(
+                    &format!("{label}_vacancy"),
+                    c.vacant_homes().iter().sum::<f32>() as f64 / homes.max(1.0) as f64,
+                );
             }
             m
         },
@@ -553,16 +559,25 @@ fn bare_grids_stay_small_towns() -> Scenario {
             if !(3_000.0..=5_000.0).contains(&peak) {
                 return Err(format!("the bare grid has {peak:.0} people on day 60"));
             }
-            if end > peak * 1.05 || g("bare_base_job_growth") > 1.0 {
+            if end > peak * 0.95 || g("bare_base_job_growth") >= 1.0 {
                 return Err(format!(
-                    "the bare grid keeps growing: {peak:.0} people on day 60, {end:.0} on day 120, export base x{:.2}",
+                    "the bare grid does not decline: {peak:.0} people on day 60, {end:.0} on day 120, export base x{:.2}",
                     g("bare_base_job_growth")
                 ));
             }
-            if g("served_base_job_growth") <= 1.0 || g("served_people") < 1.2 * end {
+            if g("bare_vacancy") < 0.05 {
                 return Err(format!(
-                    "a school, clinic and park leave the town at {:.0} people against {end:.0} bare, export base x{:.2}",
+                    "only {:.1}% of the bare grid's homes stand empty",
+                    g("bare_vacancy") * 100.0
+                ));
+            }
+            if g("served_base_job_growth") <= 1.0
+                || g("served_people") < 1.2 * g("served_people_day_60")
+            {
+                return Err(format!(
+                    "a school, clinic and park leave the town at {:.0} people on day 120 against {:.0} on day 60, export base x{:.2}",
                     g("served_people"),
+                    g("served_people_day_60"),
                     g("served_base_job_growth")
                 ));
             }
@@ -875,7 +890,7 @@ fn land_value_tax() -> Scenario {
 fn city_grows() -> Scenario {
     Scenario {
         name: "city_grows_from_its_economy",
-        description: "Empty land and 3,000 export jobs: over 120 days developers build and people move in while jobs, homes and workers stay in balance (at least 75% of homes lived in and of jobs filled). The town grows to the size those jobs support and then levels off (within 5% from day 80 to day 120): a grid of plain streets gives firms no reason to expand (see bare_grids_stay_small_towns for one that does).",
+        description: "Empty land and 3,000 export jobs: over 120 days developers build and people move in while jobs, homes and workers stay in balance (on day 40, at least 75% of homes lived in and of jobs filled). The town grows to the size those jobs support within 40 days and then slowly declines: a grid of plain streets gives firms no reason to stay, so they drift away and households follow, but gently (no more households on day 120 than on day 80, and no more than a quarter fewer than on day 40), leaving homes empty. See bare_grids_stay_small_towns for a town that draws firms.",
         seed: 71,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -885,25 +900,35 @@ fn city_grows() -> Scenario {
             city.lay_out_lots();
             city.base_jobs = 3_000;
             let mut m = Metrics::default();
+            // (homes, job places, workers) standing in the town.
+            let balance = |city: &City| {
+                let n = city.network.node_count();
+                let homes: f32 = city.land.units_by_node(lc_land::Use::Housing, n).iter().sum();
+                let jobs: f32 = [lc_land::Use::Retail, lc_land::Use::Office, lc_land::Use::Workshop]
+                    .iter()
+                    .map(|&u| city.land.units_by_node(u, n).iter().sum::<f32>())
+                    .sum();
+                let workers = city.population.p_work.iter().filter(|w| w.is_some()).count() as f64;
+                (homes as f64, jobs as f64, workers)
+            };
             for day in 1..=120 {
                 city.grow_day(0.1);
                 if day % 40 == 0 {
                     m.set(&format!("households_day{day}"), city.population.household_count() as f64);
                 }
+                if day == 40 {
+                    let (homes, jobs, workers) = balance(&city);
+                    m.set("home_occupancy_day40", city.population.household_count() as f64 / homes.max(1.0));
+                    m.set("job_occupancy_day40", workers / jobs.max(1.0));
+                }
             }
-            let n = city.network.node_count();
-            let homes: f32 = city.land.units_by_node(lc_land::Use::Housing, n).iter().sum();
-            let jobs: f32 = [lc_land::Use::Retail, lc_land::Use::Office, lc_land::Use::Workshop]
-                .iter()
-                .map(|&u| city.land.units_by_node(u, n).iter().sum::<f32>())
-                .sum();
-            let workers = city.population.p_work.iter().filter(|w| w.is_some()).count() as f64;
+            let (homes, jobs, workers) = balance(&city);
             m.set("households", city.population.household_count() as f64);
             m.set("people", city.population.person_count() as f64);
-            m.set("homes", homes as f64);
-            m.set("home_occupancy", city.population.household_count() as f64 / homes.max(1.0) as f64);
-            m.set("job_places", jobs as f64);
-            m.set("job_occupancy", workers / jobs.max(1.0) as f64);
+            m.set("homes", homes);
+            m.set("home_occupancy", city.population.household_count() as f64 / homes.max(1.0));
+            m.set("job_places", jobs);
+            m.set("job_occupancy", workers / jobs.max(1.0));
             m.set("mixed_use_share", city.land.mixed_use_share());
             m
         },
@@ -911,20 +936,23 @@ fn city_grows() -> Scenario {
             let h40 = m.get("households_day40").unwrap();
             let h80 = m.get("households_day80").unwrap();
             let h120 = m.get("households_day120").unwrap();
-            if h40 < 500.0 || h120 < h40 {
-                return Err(format!("town did not grow: {h40} households on day 40, {h120} on day 120"));
+            if h40 < 500.0 {
+                return Err(format!("town did not grow: {h40} households on day 40"));
             }
-            // Nothing draws firms, so the town stops at what its jobs support.
-            if h120 > 1.05 * h80 {
+            // Nothing draws firms, so the town slowly declines.
+            if h120 > h80 {
                 return Err(format!("the town keeps growing on its own: {h80} households on day 80, {h120} on day 120"));
             }
-            let occ = m.get("home_occupancy").unwrap();
-            if occ < 0.75 {
-                return Err(format!("only {:.0}% of homes are lived in", occ * 100.0));
+            if h120 < 0.75 * h40 {
+                return Err(format!("the town collapses: {h40} households on day 40, {h120} on day 120"));
             }
-            let jobs = m.get("job_occupancy").unwrap();
+            let occ = m.get("home_occupancy_day40").unwrap();
+            if occ < 0.75 {
+                return Err(format!("only {:.0}% of homes are lived in on day 40", occ * 100.0));
+            }
+            let jobs = m.get("job_occupancy_day40").unwrap();
             if jobs < 0.75 {
-                return Err(format!("only {:.0}% of jobs are filled", jobs * 100.0));
+                return Err(format!("only {:.0}% of jobs are filled on day 40", jobs * 100.0));
             }
             Ok(())
         },

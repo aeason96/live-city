@@ -64,6 +64,10 @@ pub struct City {
     /// Export-sector jobs (the city's economic base): firms that sell
     /// outside the city. Shops and services then grow with population.
     pub base_jobs: u32,
+    /// Most export jobs the town has had: a town that loses its draw
+    /// keeps at least half of them (see [`City::grow_economy`]).
+    #[serde(default)]
+    pub peak_base_jobs: u32,
     /// How well the town connects people to jobs, as newcomers and firms
     /// see it: 1 where its homes reach a typical share of its jobs (see
     /// [`City::measure_appeal`]), clamped to 0.2..2. Measured each
@@ -218,6 +222,12 @@ pub const FREQUENT_HEADWAY_MIN: u32 = 15;
 /// sends any small town. A bare grid of streets grows to 3,000 to 5,000
 /// people on them, and anything more the player must draw.
 pub const SMALL_TOWN_BASE_JOBS: u32 = 700;
+/// Daily loss of export jobs in a town that draws nothing (see
+/// [`City::grow_economy`]): about 30% over 90 days, as firms that
+/// cannot find what they need elsewhere in the region drift away.
+pub const BASE_DECLINE_PER_DAY: f32 = 0.004;
+/// Most households that move away in a day, as a share of all.
+pub const LEAVE_SHARE_PER_DAY: f32 = 0.01;
 /// Share of the jobs firms want that may stand open before they stop
 /// expanding.
 pub const MAX_JOB_VACANCY: f32 = 0.05;
@@ -396,6 +406,7 @@ impl City {
             policies: Policies::default(),
             costs: Costs::default(),
             base_jobs: 0,
+            peak_base_jobs: 0,
             appeal: 1.0,
             regional_share: REGIONAL_SHARE,
             incommuters: Vec::new(),
@@ -1045,22 +1056,101 @@ impl City {
     }
 
     /// Export firms expand where the town draws them (see
-    /// [`City::measure_draw`]) and they can hire: when nearly every job in
-    /// town is filled, the base grows by [`BASE_GROWTH_PER_DAY`] (a
-    /// share of it each round) at a draw of [`FULL_DRAW`] or more, and in
-    /// proportion below it. A town
-    /// that offers nothing more than any other keeps the base the region
-    /// gave it. Where jobs stand open, firms wait for workers.
+    /// [`City::measure_draw`]) and they can hire, and drift away from a
+    /// town that offers them little. Each day the base changes by
+    /// [`BASE_GROWTH_PER_DAY`] times the draw's share of [`FULL_DRAW`]
+    /// (at most all of it), less [`BASE_DECLINE_PER_DAY`] times the rest,
+    /// in the day's first round: a bare grid of streets slowly loses
+    /// firms, and one that draws a sixth of the full amount holds steady.
+    /// Firms grow or drift away only once nearly every job in town is
+    /// filled, and never shrink below half the most the town has had.
     fn grow_economy(&mut self, openings: f32, draw: f32) {
-        let wanted: f32 = self.job_demand().iter().sum();
-        if self.base_jobs == 0 || draw <= 0.0 || openings > MAX_JOB_VACANCY * wanted {
+        if self.base_jobs == 0 {
             return;
         }
-        let pace = (draw / FULL_DRAW).min(1.0);
-        // Whole jobs: a draw too slight to add half a job a round adds
-        // none, so a town barely touched stays the size the region gave.
-        let more = self.base_jobs as f32 * BASE_GROWTH_PER_DAY / DEVELOP_HOURS.len() as f32 * pace;
-        self.base_jobs += more.round() as u32;
+        let wanted: f32 = self.job_demand().iter().sum();
+        let pace = (draw / FULL_DRAW).clamp(0.0, 1.0);
+        let mut rate = BASE_GROWTH_PER_DAY * pace - BASE_DECLINE_PER_DAY * (1.0 - pace);
+        if openings > MAX_JOB_VACANCY * wanted {
+            // A town still filling its jobs is still growing: firms wait
+            // for workers before expanding, and none give up on it yet.
+            rate = 0.0;
+        }
+        self.peak_base_jobs = self.peak_base_jobs.max(self.base_jobs);
+        // Whole jobs: a change too slight to make half a job a day makes
+        // none.
+        let change = (self.base_jobs as f32 * rate).round();
+        let floor = self.peak_base_jobs / 2;
+        self.base_jobs =
+            ((self.base_jobs as f32 + change).max(0.0) as u32).max(floor.min(self.base_jobs));
+        self.peak_base_jobs = self.peak_base_jobs.max(self.base_jobs);
+    }
+
+    /// Households move away when the town has fewer jobs than people
+    /// working in it: as firms leave, those who drive in lose their jobs
+    /// in proportion, and the households whose work went with them leave
+    /// too, up to [`LEAVE_SHARE_PER_DAY`] of households a day (a share of
+    /// that each round), chosen by the city's seed. Their homes stand
+    /// empty. Returns how many households left.
+    fn move_out(&mut self, round: u64) -> u32 {
+        let pop = &self.population;
+        let households = pop.household_count();
+        if households == 0 || self.base_jobs == 0 {
+            return 0;
+        }
+        // Jobs held in town, by residents and by people driving in.
+        let held = self.local_jobs_held().count() as f32;
+        let excess = held - self.job_demand().iter().sum::<f32>();
+        if excess < 1.0 {
+            return 0;
+        }
+        // Firms let go of people who drive in from other towns as readily
+        // as of residents.
+        let in_share = self.incommuters.len() as f32 / held;
+        let drop_in = ((excess * in_share).round() as usize).min(self.incommuters.len());
+        self.incommuters.truncate(self.incommuters.len() - drop_in);
+        let excess = excess - drop_in as f32;
+        let pop = &self.population;
+        let most = (households as f32 * LEAVE_SHARE_PER_DAY / DEVELOP_HOURS.len() as f32).ceil();
+        let count = (excess / self.workers_per_household()).ceil().min(most) as usize;
+        // Households with someone working in town, in a seeded order.
+        let mut with_work = vec![false; households];
+        for (p, w) in pop.p_work.iter().enumerate() {
+            if w.is_some() && !pop.p_away[p] {
+                with_work[pop.p_household[p] as usize] = true;
+            }
+        }
+        let mut candidates: Vec<usize> = (0..households).filter(|&h| with_work[h]).collect();
+        let mut rng = lc_network::rng::Rng::new(
+            self.seed ^ 0x4C45_4156 ^ self.day().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ round,
+        );
+        let mut leaving = vec![false; households];
+        for k in 0..count.min(candidates.len()) {
+            let pick = k + rng.below((candidates.len() - k) as u64) as usize;
+            candidates.swap(k, pick);
+            leaving[candidates[k]] = true;
+        }
+        let residents_before = self.population.person_count() as u32;
+        let incommuters = self.incommuters.len() as u32;
+        let map = self.population.remove_households(&leaving);
+        let gone = map.iter().filter(|p| p.is_none()).count() as u32;
+        // Trips of in-commuters who lost their jobs go too.
+        self.trips
+            .retain(|t| t.person < residents_before + incommuters);
+        // Yesterday's trips follow their travellers to their new ids;
+        // in-commuters' trips are numbered after the residents.
+        self.trips.retain_mut(|t| match map.get(t.person as usize) {
+            Some(Some(p)) => {
+                t.person = *p;
+                true
+            }
+            Some(None) => false,
+            None => {
+                t.person -= gone;
+                true
+            }
+        });
+        count.min(candidates.len()) as u32
     }
 
     /// Floor space developers build for, per use. Housing anticipates the
@@ -1487,7 +1577,10 @@ impl City {
                     .count();
                 let openings = self.job_demand().iter().sum::<f32>() - workers as f32;
                 let draw = self.measure_draw(&l);
-                self.grow_economy(openings, draw);
+                if round == 0 {
+                    self.grow_economy(openings, draw);
+                }
+                self.move_out(round as u64);
                 self.break_ground(&l, develop_share, round as u64);
                 loc = Some(l);
             }
