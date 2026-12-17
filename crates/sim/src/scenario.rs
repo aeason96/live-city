@@ -591,7 +591,7 @@ fn oversized_grids_run_deficits() -> Scenario {
 fn schools_draw_families() -> Scenario {
     Scenario {
         name: "schools_draw_families",
-        description: "The small sandbox town (the export jobs the region sends any small town) grown for 90 days three times: bare, with a school and a clinic built on day 1 six blocks east of the middle, and with the same school and clinic built on day 60 among homes already standing. On day 61 the town's exporters cut half their jobs. Families choose their street by its school: by day 40 at least a fifth more households live within 400 m of the school's lot than on the same streets of the bare town. As households leave after the cut, those the school serves least go first, so in the town that built it on day 60 the households' mean service level (see `served`) is at least a point higher on day 90 than on day 60.",
+        description: "The small sandbox town (the export jobs the region sends any small town) grown for 90 days three times: bare, with a school and a clinic built on day 1 six blocks east of the middle, and with the same school and clinic built on day 60 among homes already standing. On day 61 the town's exporters cut half their jobs. Families choose their street by its school: by day 40 at least a fifth more households live within 400 m of the school's lot than on the same streets of the bare town. As households leave after the cut, those the school serves least go first, so in the town that built it on day 60 the households' mean service level (see `served`, as the streets were served on day 60) is at least a point higher on day 90 than on day 60.",
         seed: 83,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -623,6 +623,7 @@ fn schools_draw_families() -> Scenario {
                         .count() as f64;
                     (n, n / pop.household_count().max(1) as f64)
                 };
+                let mut served_on_day_60: Vec<f64> = Vec::new();
                 for day in 1..=90 {
                     if label == "late" && day == 60 {
                         build(&mut c);
@@ -632,16 +633,27 @@ fn schools_draw_families() -> Scenario {
                         c.base_jobs /= 2;
                     }
                     c.grow_day(0.1);
+                    if day == 60 {
+                        // How well each street is served once the late
+                        // school stands, kept fixed: cutbacks later may
+                        // trim every street's service alike, and the
+                        // check is about who leaves.
+                        let loc = c.location();
+                        served_on_day_60 = (0..c.network.node_count())
+                            .map(|i| crate::served(&loc, i) as f64)
+                            .collect();
+                    }
                     if [40, 60, 90].contains(&day) {
                         let (n, share) = near(&c);
                         m.set(&format!("{label}_near_day_{day}"), n);
                         m.set(&format!("{label}_near_share_day_{day}"), share);
-                        let loc = c.location();
+                    }
+                    if [60, 90].contains(&day) {
                         let pop = &c.population;
                         let served: f64 = pop
                             .hh_home
                             .iter()
-                            .map(|&h| crate::served(&loc, h as usize) as f64)
+                            .map(|&h| served_on_day_60[h as usize])
                             .sum();
                         m.set(
                             &format!("{label}_served_day_{day}"),
