@@ -1118,8 +1118,8 @@ impl City {
     /// (at most all of it), less [`BASE_DECLINE_PER_DAY`] times the rest,
     /// in the day's first round: a bare grid of streets slowly loses
     /// firms, and one that draws a sixth of the full amount holds steady.
-    /// Firms grow only while nearly every job in town is filled, and
-    /// never shrink below half the most the town has had.
+    /// Firms grow or drift away only once nearly every job in town is
+    /// filled, and never shrink below half the most the town has had.
     fn grow_economy(&mut self, openings: f32, draw: f32) {
         if self.base_jobs == 0 {
             return;
@@ -1127,8 +1127,9 @@ impl City {
         let wanted: f32 = self.job_demand().iter().sum();
         let pace = (draw / FULL_DRAW).clamp(0.0, 1.0);
         let mut rate = BASE_GROWTH_PER_DAY * pace - BASE_DECLINE_PER_DAY * (1.0 - pace);
-        if rate > 0.0 && openings > MAX_JOB_VACANCY * wanted {
-            // Firms wait for workers before expanding.
+        if openings > MAX_JOB_VACANCY * wanted {
+            // A town still filling its jobs is still growing: firms wait
+            // for workers before expanding, and none give up on it yet.
             rate = 0.0;
         }
         self.peak_base_jobs = self.peak_base_jobs.max(self.base_jobs);
