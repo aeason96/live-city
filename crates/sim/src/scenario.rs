@@ -277,6 +277,7 @@ pub fn all() -> Vec<Scenario> {
         tram_brings_walk_ups(),
         amenity_brings_wealth_access_brings_density(),
         new_towns_start_low(),
+        growth_levels_off_at_its_limits(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -538,6 +539,87 @@ fn drawn_grid(seed: u64, km: f32) -> City {
         c.draw_street([at, -half], [at, half], crate::StreetKind::Local);
     }
     c
+}
+
+fn growth_levels_off_at_its_limits() -> Scenario {
+    Scenario {
+        name: "growth_levels_off_at_its_limits",
+        description: "The small town on a 2.4 km grid of local streets, grown for 20 days, then once left as it is, once given a full set of town services (a school, a clinic and a park in each quarter of town), and once given a tram system (three lines 800 m apart, a tram every 10 minutes, stops every 400 m). Towns grow toward the most their limits let them hold, not at a fixed rate: the bare town peaks early and drifts down; the services lift it by about half again over the bare peak; the trams, which put the region's jobs and workers within reach without a car, lift it at least twice as far. Each levels off: between day 120 and day 150 none changes by more than 5%.",
+        seed: 89,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_land::Public;
+            let mut m = Metrics::default();
+            for label in ["bare", "services", "trams"] {
+                let mut c = drawn_grid(city.seed, 2.4);
+                let mut peak = 0usize;
+                for _ in 0..20 {
+                    c.grow_day(0.1);
+                    peak = peak.max(c.population.person_count());
+                }
+                if label == "bare" {
+                    m.set("bare_peak_by_day_20", peak as f64);
+                }
+                let at = [-800.0f32, 0.0, 800.0];
+                if label == "services" {
+                    for x in [-600.0f32, 600.0] {
+                        for y in [-600.0f32, 600.0] {
+                            place_public_near(&mut c, [x - 100.0, y], Public::School);
+                            place_public_near(&mut c, [x + 100.0, y], Public::Clinic);
+                            place_public_near(&mut c, [x, y - 100.0], Public::Park);
+                        }
+                    }
+                }
+                if label == "trams" {
+                    for (i, &y) in at.iter().enumerate() {
+                        let map = c.street_map.as_ref().unwrap();
+                        let stops: Vec<u32> = (0..=6)
+                            .map(|k| map.nearest_node([-1_200.0 + k as f32 * 400.0, y], 1.0).unwrap())
+                            .collect();
+                        assert!(c.place_station(stops[0], Vehicle::Tram).is_some());
+                        assert!(c.add_line(crate::LineSpec {
+                            name: format!("Tram {i}"),
+                            vehicle: Vehicle::Tram,
+                            stops,
+                            headway_min: 10,
+                        }));
+                    }
+                }
+                for day in 21..=150 {
+                    c.grow_day(0.1);
+                    if [60, 90, 120, 150].contains(&day) {
+                        m.set(&format!("{label}_people_day_{day}"), c.population.person_count() as f64);
+                    }
+                }
+                m.set(&format!("{label}_base_jobs"), c.base_jobs as f64);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let bare = g("bare_peak_by_day_20");
+            for label in ["bare", "services", "trams"] {
+                let (late, last) = (g(&format!("{label}_people_day_120")), g(&format!("{label}_people_day_150")));
+                if (last - late).abs() > 0.05 * last {
+                    return Err(format!("the {label} town still moves: {late:.0} people on day 120, {last:.0} on day 150"));
+                }
+            }
+            let services = g("services_people_day_150") / bare;
+            if !(1.25..=1.8).contains(&services) {
+                return Err(format!("town services take the town to {services:.2} times its bare peak"));
+            }
+            let trams = g("trams_people_day_150") / bare;
+            if !(2.0..=3.0).contains(&trams) {
+                return Err(format!("trams take the town to {trams:.2} times its bare peak"));
+            }
+            if g("bare_people_day_150") > bare {
+                return Err("the bare town keeps growing".into());
+            }
+            Ok(())
+        },
+    }
 }
 
 fn new_towns_start_low() -> Scenario {
@@ -915,6 +997,7 @@ fn schools_draw_families() -> Scenario {
                     if day == 61 {
                         // The town's biggest exporter closes half its jobs.
                         c.base_jobs /= 2;
+                        c.founding_base_jobs /= 2;
                     }
                     c.grow_day(0.1);
                     if day == 60 {
