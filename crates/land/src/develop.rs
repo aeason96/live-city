@@ -500,22 +500,28 @@ impl Proposal {
     }
 }
 
-/// Expected income multiplier per use from citywide scarcity: rents move
-/// with demand over supply, and once supply exceeds demand the extra space
-/// also sits partly empty (occupancy = demand / supply).
 /// Most a shortage can raise rents, as a multiple of the region's.
 pub const MAX_SCARCITY: f32 = 3.0;
 /// Most a shortage can raise rents in a town with nothing standing yet:
 /// enough for a first shop, workshop or house to pay, not for towers.
-pub const NEW_TOWN_SCARCITY: f32 = 1.8;
-/// Floor space of a use at which a town is established enough for a
-/// shortage of it to lift rents halfway from [`NEW_TOWN_SCARCITY`] to [`MAX_SCARCITY`]:
-/// about 300 homes' worth. Below it, a new town's first buildings are let
+pub const NEW_TOWN_SCARCITY: f32 = 2.0;
+/// Floor space of every use together at which a town is established
+/// enough for a shortage to lift rents halfway from [`NEW_TOWN_SCARCITY`]
+/// to [`MAX_SCARCITY`]: about a hundred homes and their shops. Below it, a new town's first buildings are let
 /// near the region's rents, so they are houses and low blocks, not towers.
-pub const ESTABLISHED_M2: f32 = 25_000.0;
+pub const ESTABLISHED_M2: f32 = 12_000.0;
 
+/// Expected income multiplier per use from citywide scarcity: rents move
+/// with demand over supply, and once supply exceeds demand the extra space
+/// also sits partly empty (occupancy = demand / supply).
 pub fn scarcity(market: &Market, supply_m2: &[f32; 5]) -> [f32; 5] {
     let mut out = [1.0; 5];
+    // A town with little standing competes with the region for its
+    // tenants: they can live or open shop in the next town, so rents rise
+    // far above the region's only once there is a real town to be short of.
+    let town_m2: f32 = supply_m2.iter().sum();
+    let most = NEW_TOWN_SCARCITY
+        + (MAX_SCARCITY - NEW_TOWN_SCARCITY) * town_m2 / (town_m2 + ESTABLISHED_M2);
     for u in 0..5 {
         // Nobody to rent to: space earns nothing.
         if market.demand_m2[u] <= 0.0 {
@@ -524,11 +530,6 @@ pub fn scarcity(market: &Market, supply_m2: &[f32; 5]) -> [f32; 5] {
         }
         let d = market.demand_m2[u].max(1.0);
         let s = supply_m2[u].max(1.0);
-        // A town with little standing competes with the region for its
-        // tenants: they can live in the next town, so rents rise far
-        // above the region's only once there is a real town to be short of.
-        let most = NEW_TOWN_SCARCITY
-            + (MAX_SCARCITY - NEW_TOWN_SCARCITY) * supply_m2[u] / (supply_m2[u] + ESTABLISHED_M2);
         let rent = (d / s).powf(market.scarcity_elasticity).clamp(0.2, most);
         let occupancy = (d / s).min(1.0);
         out[u] = rent * occupancy * market.rent_level[u];
