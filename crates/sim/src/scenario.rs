@@ -271,6 +271,7 @@ pub fn all() -> Vec<Scenario> {
         houses_fill_the_edge(),
         bare_grids_stay_small_towns(),
         jams_slow_growth(),
+        schools_draw_families(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -516,6 +517,92 @@ fn serve_the_middle(c: &mut City) {
         (Public::Park, 0.0, 150.0),
     ] {
         place_public_near(c, [centre + dx, centre + dy], kind);
+    }
+}
+
+fn schools_draw_families() -> Scenario {
+    Scenario {
+        name: "schools_draw_families",
+        description: "The small sandbox town (the export jobs the region sends any small town) grown for 90 days three times: bare, with a school and a clinic built on day 1 six blocks east of the middle, and with the same school and clinic built on day 60 among homes already standing. On day 61 the town's exporters cut half their jobs. Families choose their street by its school: by day 40 at least a fifth more households live within 400 m of the school's lot than on the same streets of the bare town. As households leave after the cut, those the school serves least go first, so in the town that built it on day 60 the households' mean service level (see `served`) is at least a point higher on day 90 than on day 60.",
+        seed: 83,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_land::Public;
+            let mut m = Metrics::default();
+            let at = [2_600.0, 2_000.0];
+            let build = |c: &mut City| {
+                place_public_near(c, [at[0], at[1] - 100.0], Public::School);
+                place_public_near(c, [at[0], at[1] + 100.0], Public::Clinic);
+            };
+            for label in ["bare", "school", "late"] {
+                let mut c = sandbox_town(city.seed);
+                c.base_jobs = crate::SMALL_TOWN_BASE_JOBS;
+                if label == "school" {
+                    build(&mut c);
+                }
+                let near = |c: &City| {
+                    let pos = c.network.positions();
+                    let pop = &c.population;
+                    let n = pop
+                        .hh_home
+                        .iter()
+                        .filter(|&&h| {
+                            let p = pos[h as usize];
+                            (p[0] - at[0]).hypot(p[1] - at[1]) <= 400.0
+                        })
+                        .count() as f64;
+                    (n, n / pop.household_count().max(1) as f64)
+                };
+                for day in 1..=90 {
+                    if label == "late" && day == 60 {
+                        build(&mut c);
+                    }
+                    if day == 61 {
+                        // The town's biggest exporter closes half its jobs.
+                        c.base_jobs /= 2;
+                    }
+                    c.grow_day(0.1);
+                    if [40, 60, 90].contains(&day) {
+                        let (n, share) = near(&c);
+                        m.set(&format!("{label}_near_day_{day}"), n);
+                        m.set(&format!("{label}_near_share_day_{day}"), share);
+                        let loc = c.location();
+                        let pop = &c.population;
+                        let served: f64 = pop
+                            .hh_home
+                            .iter()
+                            .map(|&h| crate::served(&loc, h as usize) as f64)
+                            .sum();
+                        m.set(
+                            &format!("{label}_served_day_{day}"),
+                            served / pop.household_count().max(1) as f64,
+                        );
+                    }
+                }
+                m.set(&format!("{label}_households"), c.population.household_count() as f64);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("school_near_day_40") < 1.2 * g("bare_near_day_40") {
+                return Err(format!(
+                    "a school draws few families: {:.0} households near it on day 40 against {:.0} on the same streets without it",
+                    g("school_near_day_40"),
+                    g("bare_near_day_40")
+                ));
+            }
+            if g("late_served_day_90") < g("late_served_day_60") + 0.01 {
+                return Err(format!(
+                    "families the late school serves leave as readily as the rest: households are served {:.1}% on day 60, {:.1}% on day 90",
+                    g("late_served_day_60") * 100.0,
+                    g("late_served_day_90") * 100.0
+                ));
+            }
+            Ok(())
+        },
     }
 }
 
