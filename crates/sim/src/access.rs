@@ -240,6 +240,11 @@ pub fn score(raw: f32, reference: f32) -> f32 {
     (1.0 + raw / reference * (std::f32::consts::E - 1.0)).ln()
 }
 
+/// The raw accessibility a [`score`] stands for.
+pub fn unscore(score: f32, reference: f32) -> f32 {
+    reference * (score.exp() - 1.0) / (std::f32::consts::E - 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
