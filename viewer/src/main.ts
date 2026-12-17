@@ -1442,6 +1442,8 @@ if (demoParam === null && params.get("blank") === null) openStart();
     send({ type: "drawShape", shape: 0, points: [...from, ...to], kind }),
   /** shape: 0 straight, 1 curve, 2 freeform, 3 circle; points as in protocol.ts. */
   drawShape: (shape: number, points: number[], kind = 1) => send({ type: "drawShape", shape, points, kind }),
+  /** A stroke of the park brush through `points` (x, y, x, y, ...), as a drag paints it. */
+  parkStroke: (points: number[], on = true) => send({ type: "parkStroke", points, on }),
   editor,
   at: (hours: number) => {
     clock = hours * 3600;

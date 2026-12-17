@@ -1859,30 +1859,28 @@ fn own_ground_town(seed: u64) -> Metrics {
     if let Some(fp) = second.and_then(|i| c.station_footprint(&c.stations[i])) {
         let mid = [(fp[0][0] + fp[2][0]) / 2.0, (fp[0][1] + fp[2][1]) / 2.0];
         for dx in [-20.0, 0.0, 20.0] {
-            c.paint_park_cells(mid[0] + dx, mid[1], 3, true);
+            c.paint_open_park(mid[0] + dx, mid[1], 17.5, true);
         }
     }
-    let cell_quad = |cell: &lc_land::ParkCell| {
-        lc_land::ground::square(
-            [
-                cell.x as f32 * lc_land::PARK_CELL_M,
-                cell.y as f32 * lc_land::PARK_CELL_M,
-            ],
-            lc_land::PARK_CELL_M,
-        )
-    };
-    m.set("park_cells", c.land.park_cells.len() as f64);
+    let open = lc_land::open_park::shape_of(&c.land.open_parks);
+    let on_stations: f64 = feet
+        .iter()
+        .map(|f| {
+            lc_land::open_park::overlap_m2(
+                &open,
+                &geo::MultiPolygon::new(vec![lc_land::open_park::polygon(f)]),
+            )
+        })
+        .sum();
     m.set(
-        "park_cells_on_stations",
+        "open_park_m2",
         c.land
-            .park_cells
+            .open_parks
             .iter()
-            .filter(|cell| {
-                feet.iter()
-                    .any(|f| crate::station_site::quads_overlap(&cell_quad(cell), f))
-            })
-            .count() as f64,
+            .map(lc_land::OpenPark::area_m2)
+            .sum::<f32>() as f64,
     );
+    m.set("open_park_m2_on_stations", on_stations);
     // City ground under any station: park and public lots.
     let city_lots_under = (0..c.land.parcels.len())
         .filter(|&p| c.land.parcels[p].depth_m > 0.0 && c.land.public_use(p).is_some())
@@ -1925,11 +1923,11 @@ fn the_city_keeps_its_own_ground() -> Scenario {
             if g("second_station_placed") < 1.0 {
                 return Err("the second station did not fit on its own street".into());
             }
-            if g("park_cells_on_stations") > 0.0 {
-                return Err(format!("{} park squares painted on station ground", g("park_cells_on_stations")));
+            if g("open_park_m2_on_stations") > 0.5 {
+                return Err(format!("{:.1} m² of park painted on station ground", g("open_park_m2_on_stations")));
             }
-            if g("park_cells") < 10.0 {
-                return Err(format!("painting round the station laid only {} squares of park", g("park_cells")));
+            if g("open_park_m2") < 250.0 {
+                return Err(format!("painting round the station laid only {:.0} m² of park", g("open_park_m2")));
             }
             Ok(())
         },
@@ -4412,7 +4410,7 @@ fn park_strokes_never_take_buildings_down() -> Scenario {
 fn parks_spread_over_open_ground() -> Scenario {
     Scenario {
         name: "parks_spread_over_open_ground",
-        description: "On a blank map with a grid of 200 m blocks, the player makes three lots along one street a park, then drags the park 80 m back over the open middle of the block (lots in a block that big reach 48 m deep round it), away from any street. The open ground joins the park: the park at least doubles in area, a park can also start on its own in the open middle of another block (no lot there), but never on a street, and the street corners by the park score better for parks on foot. A new street drawn across the block later takes the open ground under it; lots laid out along it mostly on the park stay park, and at least 60% of the park's area is left.",
+        description: "On a blank map with a grid of 200 m blocks, the player makes three lots along one street a park, then drags the park 80 m back over the open middle of the block (with a round brush 10 m across) (lots in a block that big reach 48 m deep round it), away from any street. The open ground joins the park: the park at least doubles in area, a park can also start on its own in the open middle of another block (no lot there), but never on a street, and the street corners by the park score better for parks on foot. A new street drawn across the block later takes the open ground under it; lots laid out along it mostly on the park stay park, and at least 60% of the park's area is left.",
         seed: 7,
         seeds: 1,
         days: 0,
@@ -4445,25 +4443,27 @@ fn parks_spread_over_open_ground() -> Scenario {
             m.set("park_m2_lots", c.land.park_m2() as f64);
             m.set("walk_parks_before", c.walk_parks()[node] as f64);
             // Dragging north from the park's back, 80 m, as wide as the lots.
-            let cell = lc_land::ParkCell::index_of;
-            let mut added = 0;
-            for x in [282.5, 287.5, 292.5, 297.5, 302.5, 307.5, 312.5, 317.5] {
+            let mut added = 0.0;
+            for x in [285.0, 295.0, 305.0, 315.0] {
                 let mut y = 257.5;
                 while y < 340.0 {
-                    added += c.set_park_cell(cell(x, y), true) as usize;
+                    added += c.paint_open_park(x, y, 5.0, true);
                     y += 5.0;
                 }
             }
-            m.set("cells_added", added as f64);
+            m.set("open_m2_added", added as f64);
             m.set("park_m2_after", c.land.park_m2() as f64);
             m.set("walk_parks_after", c.walk_parks()[node] as f64);
-            m.set("block_middle_taken", c.set_park_cell(cell(100.0, 300.0), true) as u8 as f64);
-            m.set("street_cell_taken", c.set_park_cell(cell(300.0, 400.0), true) as u8 as f64);
+            m.set("block_middle_taken", (c.paint_open_park(100.0, 300.0, 2.5, true) > 0.0) as u8 as f64);
+            m.set("street_cell_taken", (c.paint_open_park(300.0, 400.0, 2.5, true) > 0.0) as u8 as f64);
             // A street across the block, through the open ground.
             c.draw_street([200.0, 300.0], [400.0, 300.0], crate::StreetKind::Local);
-            m.set("cells_after_street", c.land.park_cells.len() as f64);
-            let on_street = c.land.park_cells.iter().filter(|k| (k.centre()[1] - 300.0).abs() < 6.0 && (200.0..=400.0).contains(&k.centre()[0])).count();
-            m.set("cells_on_new_street", on_street as f64);
+            let open = lc_land::open_park::shape_of(&c.land.open_parks);
+            let street = lc_land::open_park::polygon(&lc_land::ground::band([200.0, 300.0], [400.0, 300.0], 5.0));
+            m.set(
+                "open_m2_on_new_street",
+                lc_land::open_park::overlap_m2(&open, &geo::MultiPolygon::new(vec![street])),
+            );
             m.set("park_m2_after_street", c.land.park_m2() as f64);
             m
         },
@@ -4484,8 +4484,8 @@ fn parks_spread_over_open_ground() -> Scenario {
             if g("walk_parks_after") <= g("walk_parks_before") {
                 return Err("the bigger park scores no better on foot".into());
             }
-            if g("cells_on_new_street") > 0.0 {
-                return Err("park cells left under the new street".into());
+            if g("open_m2_on_new_street") > 0.5 {
+                return Err(format!("{:.1} m² of park left under the new street", g("open_m2_on_new_street")));
             }
             if g("park_m2_after_street") < 0.6 * g("park_m2_after") {
                 return Err(format!("the new street took too much park: {} of {} m² left", g("park_m2_after_street"), g("park_m2_after")));

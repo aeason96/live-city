@@ -28,7 +28,7 @@ use crate::City;
 pub const MAGIC: &[u8; 4] = b"LCSV";
 
 /// Version of the save format this build writes and reads.
-pub const SAVE_VERSION: u32 = 1;
+pub const SAVE_VERSION: u32 = 2;
 
 /// Deflate level. The fastest, which costs a little size: zlib's default
 /// level 6 takes six times as long for a file 15% smaller.

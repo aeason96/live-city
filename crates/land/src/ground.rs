@@ -28,9 +28,10 @@ pub enum Holder {
     Station(u32),
     /// A lot, by parcel id.
     Lot(ParcelId),
-    /// A square of park on open ground, by its index in
-    /// [`crate::Land::park_cells`].
-    ParkCell(u32),
+    /// Park on open ground, by its index in
+    /// [`crate::Land::open_parks`], one triangle of it (corners as a quad
+    /// with its last corner repeated).
+    OpenPark(u32),
 }
 
 /// What a claim is, for the rules.
@@ -147,6 +148,14 @@ impl Ground {
     /// Every claim whose ground overlaps `quad` by more than a sliver, in
     /// the order they were added.
     pub fn overlapping(&self, quad: &Quad) -> Vec<(Holder, Claim)> {
+        self.overlapping_shapes(quad)
+            .into_iter()
+            .map(|(h, c, _)| (h, c))
+            .collect()
+    }
+
+    /// [`Ground::overlapping`], with the ground each claim holds.
+    pub fn overlapping_shapes(&self, quad: &Quad) -> Vec<(Holder, Claim, Quad)> {
         let mut ids: Vec<u32> = cells_of(quad)
             .flat_map(|c| self.cells.get(&c).into_iter().flatten().copied())
             .collect();
@@ -154,7 +163,10 @@ impl Ground {
         ids.dedup();
         ids.into_iter()
             .filter(|&i| quads_overlap(quad, &self.quads[i as usize]))
-            .map(|i| (self.holders[i as usize], self.claims[i as usize]))
+            .map(|i| {
+                let i = i as usize;
+                (self.holders[i], self.claims[i], self.quads[i])
+            })
             .collect()
     }
 
