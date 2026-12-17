@@ -506,7 +506,7 @@ fn place_public_near(c: &mut City, at: [f32; 2], kind: lc_land::Public) -> Optio
 fn bare_grids_stay_small_towns() -> Scenario {
     Scenario {
         name: "bare_grids_stay_small_towns",
-        description: "The sandbox grid of plain streets, starting with the export jobs the region sends any small town, grown for 120 days twice. Left bare, it grows to a small town of 3,000 to 5,000 people within 60 days and then declines: its firms find nothing to stay for and slowly drift away, the households whose work goes with them move out, and by day 120 the town has at least 5% fewer people than on day 60 and at least 5% of its homes stand empty. With a school, a clinic and a park built near the middle on day 20, families who want them draw firms, so the export base grows and the town ends at least a fifth bigger than on day 60.",
+        description: "The sandbox grid of plain streets, starting with the export jobs the region sends any small town, grown for 120 days twice. Left bare, it grows to a small town of 3,000 to 5,000 people within 60 days and then declines: its firms find nothing to stay for and slowly drift away, the households whose work goes with them move out, and by day 120 the town has at least 5% fewer people than on day 60 and at least 5% of its homes stand empty. Houses left empty for a month come down, so it also has at least 3% fewer buildings than on day 60. With a school, a clinic and a park built near the middle on day 20, families who want them draw firms, so the export base grows and the town ends at least a fifth bigger than on day 60.",
         seed: 81,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -518,6 +518,7 @@ fn bare_grids_stay_small_towns() -> Scenario {
                 let mut c = sandbox_town(city.seed);
                 c.base_jobs = crate::SMALL_TOWN_BASE_JOBS;
                 let mut people_day_60 = 0;
+                let mut buildings_day_60 = 0;
                 for day in 1..=120 {
                     if served && day == 20 {
                         use lc_land::Public;
@@ -534,10 +535,13 @@ fn bare_grids_stay_small_towns() -> Scenario {
                     c.grow_day(0.1);
                     if day == 60 {
                         people_day_60 = c.population.person_count();
+                        buildings_day_60 = c.land.buildings.len();
                     }
                 }
                 let loc = c.location();
                 m.set(&format!("{label}_people_day_60"), people_day_60 as f64);
+                m.set(&format!("{label}_buildings_day_60"), buildings_day_60 as f64);
+                m.set(&format!("{label}_buildings"), c.land.buildings.len() as f64);
                 m.set(&format!("{label}_people"), c.population.person_count() as f64);
                 m.set(
                     &format!("{label}_base_job_growth"),
@@ -569,6 +573,13 @@ fn bare_grids_stay_small_towns() -> Scenario {
                 return Err(format!(
                     "only {:.1}% of the bare grid's homes stand empty",
                     g("bare_vacancy") * 100.0
+                ));
+            }
+            if g("bare_buildings") > 0.97 * g("bare_buildings_day_60") {
+                return Err(format!(
+                    "empty houses stay standing: {:.0} buildings on day 60, {:.0} on day 120",
+                    g("bare_buildings_day_60"),
+                    g("bare_buildings")
                 ));
             }
             if g("served_base_job_growth") <= 1.0
