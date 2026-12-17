@@ -155,6 +155,11 @@ pub struct City {
     /// passes. Empty before the first day of growth.
     #[serde(default)]
     pub arrivals_today: Vec<Arrival>,
+    /// Lots whose house or block of flats has stood with nobody living
+    /// in it, by lot, with the day it was first found empty (see
+    /// [`City::take_down_empty`]).
+    #[serde(default)]
+    pub empty_since: std::collections::BTreeMap<u32, u32>,
 }
 
 /// Households moving in together at one time of day.
@@ -226,6 +231,9 @@ pub const SMALL_TOWN_BASE_JOBS: u32 = 700;
 /// [`City::grow_economy`]): about 30% over 90 days, as firms that
 /// cannot find what they need elsewhere in the region drift away.
 pub const BASE_DECLINE_PER_DAY: f32 = 0.004;
+/// Days a building of homes stands with nobody living in it before its
+/// owner gives up and it comes down, leaving the lot free.
+pub const ABANDON_DAYS: u32 = 30;
 /// Most households that move away in a day, as a share of all.
 pub const LEAVE_SHARE_PER_DAY: f32 = 0.01;
 /// Share of the jobs firms want that may stand open before they stop
@@ -431,6 +439,7 @@ impl City {
             laid_out: None,
             graded: None,
             arrivals_today: Vec::new(),
+            empty_since: Default::default(),
         }
     }
 
@@ -1086,6 +1095,72 @@ impl City {
         self.peak_base_jobs = self.peak_base_jobs.max(self.base_jobs);
     }
 
+    /// Takes down buildings of homes that have stood empty for
+    /// [`ABANDON_DAYS`]. Households count at the street corner they live
+    /// on, so at each corner they fill its finished homes newest first,
+    /// and a building none of them fills stands empty. Only buildings
+    /// holding nothing but homes come down: shops and offices below keep
+    /// a building in use. Returns how many came down.
+    fn take_down_empty(&mut self) -> u32 {
+        let n = self.network.node_count();
+        let now = self.now;
+        let today = self.day() as u32;
+        let mut households = vec![0f32; n];
+        for &h in &self.population.hh_home {
+            households[h as usize] += 1.0;
+        }
+        let land = &self.land;
+        let h = Use::Housing.index();
+        // Finished buildings of homes only, newest first at each corner.
+        let mut homes: Vec<usize> = (0..land.buildings.len())
+            .filter(|&b| {
+                let b = &land.buildings[b];
+                b.public.is_none()
+                    && b.ready_by(now)
+                    && b.floor_m2[h] > 0.0
+                    && b.floor_m2[h] >= b.total_floor_m2()
+            })
+            .collect();
+        homes.sort_by_key(|&b| {
+            let b = &land.buildings[b];
+            (
+                land.parcels[b.parcel as usize].node,
+                std::cmp::Reverse(b.ready_ms()),
+                b.parcel,
+            )
+        });
+        // Buildings with homes and some other use count as lived in.
+        for b in &land.buildings {
+            if b.public.is_none() && b.floor_m2[h] > 0.0 && b.floor_m2[h] < b.total_floor_m2() {
+                let node = land.parcels[b.parcel as usize].node as usize;
+                households[node] = (households[node] - b.units(Use::Housing)).max(0.0);
+            }
+        }
+        let mut empty = std::collections::BTreeSet::new();
+        for &b in &homes {
+            let b = &land.buildings[b];
+            let node = land.parcels[b.parcel as usize].node as usize;
+            if households[node] > 0.0 {
+                households[node] -= b.units(Use::Housing);
+            } else {
+                empty.insert(b.parcel);
+            }
+        }
+        self.empty_since.retain(|p, _| empty.contains(p));
+        let mut gone = Vec::new();
+        for p in empty {
+            let since = *self.empty_since.entry(p).or_insert(today);
+            if today >= since + ABANDON_DAYS {
+                gone.push(p);
+            }
+        }
+        for &p in &gone {
+            self.land.clear(p as usize);
+            self.empty_since.remove(&p);
+        }
+        gone.len() as u32
+    }
+
     /// Households move away when the town has fewer jobs than people
     /// working in it: as firms leave, those who drive in lose their jobs
     /// in proportion, and the households whose work went with them leave
@@ -1579,6 +1654,7 @@ impl City {
                 let draw = self.measure_draw(&l);
                 if round == 0 {
                     self.grow_economy(openings, draw);
+                    self.take_down_empty();
                 }
                 self.move_out(round as u64);
                 self.break_ground(&l, develop_share, round as u64);
