@@ -220,12 +220,13 @@ pub const BASE_GROWTH_PER_DAY: f32 = 0.02;
 pub const BASE_CLOSE_PER_DAY: f32 = 0.04;
 /// Export jobs a town that offers firms nothing beyond any town in the
 /// region can hold, as a share of those it was founded with: a bare grid
-/// of streets loses about a third of them.
-pub const BARE_CEILING: f32 = 0.7;
+/// of streets loses about two in five of them.
+pub const BARE_CEILING: f32 = 0.6;
 /// Draw of schools, libraries and clinics within a walk of every home:
-/// with parks too, a full set of town services holds about half as
-/// many export jobs again as the town was founded with.
-pub const SERVICE_DRAW: f32 = 0.4;
+/// with parks too, a full set of town services holds a quarter more
+/// export jobs than the town was founded with, and its own staff and
+/// the families it draws add more people still.
+pub const SERVICE_DRAW: f32 = 0.5;
 /// How well schools, libraries and clinics within a walk serve the homes
 /// at `node`: their floor space after the decay with walking time, as a
 /// share of [`SERVED_FLOOR_M2`], at most 1.
@@ -266,7 +267,7 @@ pub const JAM_DRAW: f32 = 0.75;
 /// Draw of a frequent transit stop within a walk of every home: frequent
 /// transit puts the region's jobs and workers within reach without a
 /// car, the biggest single lift a town can get.
-pub const TRANSIT_DRAW: f32 = 2.0;
+pub const TRANSIT_DRAW: f32 = 2.1;
 /// Civic floor space a home must reach on foot, after the decay with
 /// walking time (see [`access::services_on_foot`]), to count as served:
 /// a small school about ten minutes' walk away.

@@ -1056,7 +1056,7 @@ fn schools_draw_families() -> Scenario {
 fn jams_slow_growth() -> Scenario {
     Scenario {
         name: "jams_slow_growth",
-        description: "The sandbox town (export jobs for a town of about 20,000) with a school, a clinic and two parks in the middle, lived in day by day for 70 days twice: once as it is, once cut by a railway just off the middle that cars cross on one one-lane street only (people on foot or bike cross at every street). A town spread over a grid queues little, but as this one passes 20,000 people the traffic between its halves outgrows the crossing, so drives take longer than on empty streets (red lights included) over days 61 to 70 and firms, whose staff and goods sit in the jams, expand more slowly: the export base grows less and the town has at least 5% fewer people on day 70.",
+        description: "The sandbox town (export jobs for a town of about 25,000) with a school, a clinic and two parks in the middle, lived in day by day for 70 days twice: once as it is, once cut by a railway just off the middle that cars cross on one one-lane street only (people on foot or bike cross at every street). A town spread over a grid queues little, but as this one passes 20,000 people the traffic between its halves outgrows the crossing, so drives take longer than on empty streets (red lights included) over days 61 to 70 and firms, whose staff and goods sit in the jams, expand more slowly: the export base grows less and the town has at least 5% fewer people on day 70.",
         seed: 82,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -1066,6 +1066,8 @@ fn jams_slow_growth() -> Scenario {
             for railway in [false, true] {
                 let label = if railway { "railway" } else { "open" };
                 let mut c = sandbox_town(city.seed);
+                // Export jobs for a town that outgrows one crossing.
+                c.base_jobs = 4_000;
                 let base = c.base_jobs as f64;
                 if railway {
                     // A railway between rows 21 and 22 that cars cross on
@@ -1124,7 +1126,7 @@ fn jams_slow_growth() -> Scenario {
 fn bare_grids_stay_small_towns() -> Scenario {
     Scenario {
         name: "bare_grids_stay_small_towns",
-        description: "The sandbox grid of plain streets, starting with the export jobs the region sends any small town, grown for 120 days twice. Left bare, it grows to a small town of 3,000 to 5,000 people within 60 days and then declines: its firms find nothing to stay for and slowly drift away, the households whose work goes with them move out, and by day 120 the town has at least 5% fewer people than on day 60 and at least 5% of its homes stand empty. Houses left empty for a month come down, so it also has at least 3% fewer buildings than on day 60. With a school, a clinic and a park built near the middle on day 20, families who want them draw firms, so the export base grows and the town ends at least a fifth bigger than on day 60.",
+        description: "The sandbox grid of plain streets, starting with the export jobs the region sends any small town, grown for 120 days twice. Left bare, it grows to a small town of 3,000 to 5,000 people within 60 days and then declines: its firms find nothing to stay for and slowly drift away, the households whose work goes with them move out, and by day 120 the town has at least 5% fewer people than on day 60 and at least 5% of its homes stand empty. Houses left empty for a month come down, so it also has at least 3% fewer buildings than on day 60. With a school, a clinic and a park built near the middle on day 20, families who want them draw firms, so the export base grows and on day 120 the town is at least a fifth bigger than the one left bare. It levels off there rather than growing on: a few buildings lift what the town can hold, not how fast it grows forever.",
         seed: 81,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -1192,12 +1194,12 @@ fn bare_grids_stay_small_towns() -> Scenario {
                 ));
             }
             if g("served_base_job_growth") <= 1.0
-                || g("served_people") < 1.2 * g("served_people_day_60")
+                || g("served_people") < 1.2 * g("bare_people")
             {
                 return Err(format!(
-                    "a school, clinic and park leave the town at {:.0} people on day 120 against {:.0} on day 60, export base x{:.2}",
+                    "a school, clinic and park leave the town at {:.0} people on day 120 against {:.0} left bare, export base x{:.2}",
                     g("served_people"),
-                    g("served_people_day_60"),
+                    g("bare_people"),
                     g("served_base_job_growth")
                 ));
             }

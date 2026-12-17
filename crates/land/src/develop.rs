@@ -504,7 +504,7 @@ impl Proposal {
 pub const MAX_SCARCITY: f32 = 3.0;
 /// Most a shortage can raise rents in a town with nothing standing yet:
 /// enough for a first shop, workshop or house to pay, not for towers.
-pub const NEW_TOWN_SCARCITY: f32 = 2.0;
+pub const NEW_TOWN_SCARCITY: f32 = 2.2;
 /// Floor space of every use together at which a town is established
 /// enough for a shortage to lift rents halfway from [`NEW_TOWN_SCARCITY`]
 /// to [`MAX_SCARCITY`]: about a hundred homes and their shops. Below it, a new town's first buildings are let
