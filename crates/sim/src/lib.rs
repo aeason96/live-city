@@ -206,6 +206,15 @@ pub const BASE_GROWTH_PER_DAY: f32 = 0.01;
 pub const FULL_DRAW: f32 = 0.25;
 /// Draw of schools, libraries and clinics within a walk of every home.
 pub const SERVICE_DRAW: f32 = 0.25;
+/// How well schools, libraries and clinics within a walk serve the homes
+/// at `node`: their floor space after the decay with walking time, as a
+/// share of [`SERVED_FLOOR_M2`], at most 1.
+pub fn served(loc: &Location, node: usize) -> f32 {
+    loc.walk_services.get(node).map_or(0.0, |&s| {
+        (access::unscore(s, access::REF_SERVICE_M2) / SERVED_FLOOR_M2).min(1.0)
+    })
+}
+
 /// Draw of a park within a walk of every home.
 pub const PARK_DRAW: f32 = 0.1;
 /// Draw a town loses for each unit of delay on its roads (see
@@ -219,6 +228,14 @@ pub const TRANSIT_DRAW: f32 = 0.25;
 /// walking time (see [`access::services_on_foot`]), to count as served:
 /// a small school about ten minutes' walk away.
 pub const SERVED_FLOOR_M2: f32 = 150.0;
+/// How much more a newcomer favours a home with schools, libraries and
+/// clinics within a walk (see [`SERVED_FLOOR_M2`]) over one without:
+/// families choose their street by its school.
+pub const SERVICE_PULL: f32 = 1.0;
+/// Spread in the order households leave a declining town (see
+/// [`City::move_out`]), on the 0 to 1 scale of [`served`]: a family half
+/// served may still leave before one with no school near.
+pub const LEAVE_JITTER: f32 = 0.5;
 /// Park a home must reach on foot, after the decay with walking time (see
 /// [`access::parks_on_foot`]), to have one nearby: a park of one lot
 /// about five minutes' walk away.
@@ -1065,11 +1082,7 @@ impl City {
                 .sum::<f32>()
                 / units
         };
-        let served = |i: usize| {
-            loc.walk_services
-                .get(i)
-                .is_some_and(|&s| access::unscore(s, access::REF_SERVICE_M2) >= SERVED_FLOOR_M2)
-        };
+        let served = |i: usize| served(loc, i) >= 1.0;
         let park = |i: usize| {
             loc.walk_parks
                 .get(i)
@@ -1201,9 +1214,11 @@ impl City {
     /// working in it: as firms leave, those who drive in lose their jobs
     /// in proportion, and the households whose work went with them leave
     /// too, up to [`LEAVE_SHARE_PER_DAY`] of households a day (a share of
-    /// that each round), chosen by the city's seed. Their homes stand
-    /// empty. Returns how many households left.
-    fn move_out(&mut self, round: u64) -> u32 {
+    /// that each round): those least served by schools and clinics
+    /// within a walk first (see [`served`]), in an order jittered by the
+    /// city's seed (see [`LEAVE_JITTER`]). Their homes
+    /// stand empty. Returns how many households left.
+    fn move_out(&mut self, loc: &Location, round: u64) -> u32 {
         let pop = &self.population;
         let households = pop.household_count();
         if households == 0 || self.base_jobs == 0 {
@@ -1231,15 +1246,26 @@ impl City {
                 with_work[pop.p_household[p] as usize] = true;
             }
         }
-        let mut candidates: Vec<usize> = (0..households).filter(|&h| with_work[h]).collect();
+        // Families with a school and clinic within a walk stay longest:
+        // households leave in order of how well they are served, with a
+        // seeded jitter so neighbours do not all go together.
         let mut rng = lc_network::rng::Rng::new(
             self.seed ^ 0x4C45_4156 ^ self.day().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ round,
         );
+        let mut candidates: Vec<(f32, usize)> = (0..households)
+            .filter(|&h| with_work[h])
+            .map(|h| {
+                let jitter = rng.below(1_000) as f32 / 1_000.0;
+                (
+                    served(loc, pop.hh_home[h] as usize) + LEAVE_JITTER * jitter,
+                    h,
+                )
+            })
+            .collect();
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut leaving = vec![false; households];
-        for k in 0..count.min(candidates.len()) {
-            let pick = k + rng.below((candidates.len() - k) as u64) as usize;
-            candidates.swap(k, pick);
-            leaving[candidates[k]] = true;
+        for &(_, h) in candidates.iter().take(count) {
+            leaving[h] = true;
         }
         let residents_before = self.population.person_count() as u32;
         let incommuters = self.incommuters.len() as u32;
@@ -1692,7 +1718,7 @@ impl City {
                     self.grow_economy(openings, draw);
                     self.take_down_empty();
                 }
-                self.move_out(round as u64);
+                self.move_out(&l, round as u64);
                 self.break_ground(&l, develop_share, round as u64);
                 loc = Some(l);
             }
@@ -1822,7 +1848,8 @@ impl City {
             if count < 1.0 {
                 continue;
             }
-            // Newcomers prefer homes with good access to jobs.
+            // Newcomers prefer homes with good access to jobs, and with a
+            // school and clinic within a walk (see [`SERVICE_PULL`]).
             let spec = lc_agents::PopulationSpec {
                 min_income,
                 max_income,
@@ -1831,7 +1858,10 @@ impl City {
                     .iter()
                     .enumerate()
                     .filter(|(_, h)| **h >= 1.0)
-                    .map(|(i, h)| (i as u32, h * (0.5 + loc.household_jobs(i))))
+                    .map(|(i, h)| {
+                        let pull = 1.0 + SERVICE_PULL * served(loc, i);
+                        (i as u32, h * (0.5 + loc.household_jobs(i)) * pull)
+                    })
                     .collect(),
                 jobs: jobs
                     .iter()
