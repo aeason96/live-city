@@ -89,6 +89,27 @@ assert.ok(blank.node_positions().length > nodesBefore + 2 * 30, "curves become m
 assert.ok(!blank.draw_shape(3, new Float32Array([0, 0, 1]), 1), "too small a circle");
 blank.grow_day();
 
+// Park on open ground: exact shapes, sent as triangles (last corner twice).
+{
+  const field = Sim.blank(3);
+  assert.ok(field.draw_street(0, 0, 200, 0, 1));
+  assert.ok(field.lot_at(100, 150) < 0, "open ground behind the lots");
+  assert.ok(field.paint_park_at(100, 150));
+  assert.ok(field.is_park_at(100, 150) && field.public_at(100, 150) === 1);
+  const parks = field.parks();
+  assert.ok(parks.length > 0 && parks.length % 9 === 0);
+  let area = 0;
+  for (let i = 0; i < parks.length; i += 9) {
+    assert.equal(parks[i + 8], 1, "open ground");
+    assert.deepEqual([parks[i + 6], parks[i + 7]], [parks[i + 4], parks[i + 5]], "a triangle");
+    const [ax, ay, bx, by, cx, cy] = parks.slice(i, i + 6);
+    area += Math.abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2;
+  }
+  assert.ok(Math.abs(area - Math.PI * 64) < 0.05 * Math.PI * 64, `a round brush of radius 8 m: ${area.toFixed(0)} m²`);
+  assert.ok(!field.paint_park_at(100, 150), "painting it again changes nothing");
+  assert.ok(field.set_park_at(100, 150, false) && field.parks().length === 0);
+}
+
 // Generated land: a river valley. Streets that cross the river become
 // bridges, nodes carry heights, and nothing is built in the water.
 const valley = Sim.blank_land(7, 2);

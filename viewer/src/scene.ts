@@ -914,7 +914,7 @@ export class CityScene {
     this.parkRecords = records;
   }
 
-  /** The city's parks: 8 floats per park, its lot's corners (see `Sim.parks`). */
+  /** The city's parks: `PARK_STRIDE` floats per piece (see `Sim.parks`). */
   setParks(records: Float32Array) {
     this.invalidate();
     this.parkRecords = records;

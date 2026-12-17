@@ -1,5 +1,5 @@
-// Parks: lots the player keeps green, and squares of open ground a park
-// spreads over off the lots. Park pieces that touch are drawn as one
+// Parks: lots the player keeps green, and open ground a park spreads
+// over off the lots (triangles of the park's exact shape). Park pieces that touch are drawn as one
 // park: a continuous lawn, a path network that links every lot and
 // enters from the street at the ends of each run of lots, a clearing with
 // benches near the middle (a pond ringed by a path in a big park), and
@@ -10,7 +10,10 @@ import { MeshBuilder, hash01, type V3 } from "./mesh";
 import { treeMesh } from "./roads";
 import { PATH_HALF_M, heartSpot, outsideCircle } from "./parkHeart";
 
-/** Floats per park record in `Sim.parks`: four corners, then 0 for a lot or 1 for open ground. */
+/**
+ * Floats per park record in `Sim.parks`: four corners, then 0 for a lot
+ * or 1 for a triangle of open ground (its last corner given twice).
+ */
 export const PARK_STRIDE = 9;
 
 const GRASS = new THREE.Color(0x4f8f3a);
@@ -20,8 +23,6 @@ const BENCH = new THREE.Color(0x7a5a3c);
 const WATER = new THREE.Color(0x4a7fa8);
 /** Grass, paths and water sit this far above the ground, metres. */
 const LAWN_Y = 0.16;
-/** Open ground's lawn sits just below a lot's, where they overlap. */
-const OPEN_LAWN_Y = 0.14;
 const PATH_Y = 0.2;
 const WATER_Y = 0.22;
 /** Grass and paths are draped over the ground in pieces about this long, metres. */
@@ -40,16 +41,15 @@ const PARK_TREE_SIZE = 1.35;
 const SAME_M = 1;
 /** Open ground this close to another piece of park is part of it, metres. */
 const OPEN_TOUCH_M = 1.5;
-/** Open ground's lawn reaches this far under a park lot beside it, metres. */
-const OPEN_REACH_M = 3;
 /** A run of lots along a street longer than this gets an entrance in its middle too. */
 const LONG_RUN = 6;
 
 type P = [number, number];
 
 interface Lot {
+  /** Corners; a triangle of open ground repeats its last. */
   c: [P, P, P, P];
-  /** Open ground off the lots: no street, so no entrance and no heart. */
+  /** Open ground off the lots: no street, so no entrance. */
   open: boolean;
   centre: P;
   frontMid: P;
@@ -78,6 +78,9 @@ function inQuad(p: P, c: P[]): boolean {
   }
   return true;
 }
+
+/** Area of the triangle a-b-c. */
+const triArea = (a: P, b: P, c: P) => Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
 
 /** Adds a flat polygon facing up, whichever way its corners wind. */
 function upward(b: MeshBuilder, corners: V3[], color: THREE.Color) {
@@ -218,14 +221,24 @@ export function buildParks(
       [r[i + 4], r[i + 5]],
       [r[i + 6], r[i + 7]],
     ];
+    const open = r[i + 8] === 1;
+    const frontMid: P = [(c[0][0] + c[1][0]) / 2, (c[0][1] + c[1][1]) / 2];
+    if (open) {
+      // A triangle of the park's exact shape: slivers are still lawn.
+      const area = triArea(c[0], c[1], c[2]);
+      if (area < 0.01) continue;
+      const centre: P = [(c[0][0] + c[1][0] + c[2][0]) / 3, (c[0][1] + c[1][1] + c[2][1]) / 3];
+      lots.push({ c, open, centre, frontMid, area });
+      continue;
+    }
     const width = dist(c[0], c[1]);
     const depth = dist(c[0], c[3]);
     if (width < 1 || depth < 1) continue;
     lots.push({
       c,
-      open: r[i + 8] === 1,
+      open,
       centre: [(c[0][0] + c[1][0] + c[2][0] + c[3][0]) / 4, (c[0][1] + c[1][1] + c[2][1] + c[3][1]) / 4],
-      frontMid: [(c[0][0] + c[1][0]) / 2, (c[0][1] + c[1][1]) / 2],
+      frontMid,
       area: width * depth,
     });
   }
@@ -278,43 +291,51 @@ export function buildParks(
     b.wall(q[0], q[2], a[0], a[2], h, h + 0.45, BENCH);
   };
 
+  /** Plain lawn over the triangle a-b-c, cut into pieces about {@link CELL_M} long to drape on the ground. */
+  const lawnTriangle = (a: P, q: P, c: P) => {
+    const n = Math.max(1, Math.ceil(Math.max(dist(a, q), dist(q, c), dist(c, a)) / CELL_M));
+    // Barycentric grid: point (i, j) is a + (q - a) i/n + (c - a) j/n.
+    const pt = (i: number, j: number): V3 => at([a[0] + ((q[0] - a[0]) * i + (c[0] - a[0]) * j) / n, a[1] + ((q[1] - a[1]) * i + (c[1] - a[1]) * j) / n], LAWN_Y);
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; i + j < n; j++) {
+        upward(b, [pt(i, j), pt(i + 1, j), pt(i, j + 1)], GRASS);
+        if (i + j + 2 <= n) upward(b, [pt(i + 1, j), pt(i + 1, j + 1), pt(i, j + 1)], GRASS);
+      }
+    }
+  };
+
   const pieces = new Grid(
     lots.map((l) => l.c),
     0,
   );
+  /** Tree spots on open ground already given to a triangle. */
+  const claimed = new Set<string>();
   for (const { members, links } of parkGroups(lots)) {
     const mine = members.map((i) => lots[i]);
     const area = mine.reduce((s, l) => s + l.area, 0);
-    // Lawn over every lot, striped along each lot's own street. Open
-    // ground reaches under the lots beside it, so no strip of plain grass
-    // (nor a notch where a lot runs at a slant to the squares) shows
-    // between them.
+    // Lawn over every lot, striped along each lot's own street; open
+    // ground is plain lawn over its triangles, which meet the lots edge
+    // to edge (the city cut them from the same shapes).
     const mineSet = new Set(members);
-    const onALot = (q: P) => pieces.inside(q, (i) => mineSet.has(i) && !lots[i].open);
     for (const l of mine) {
+      if (l.open) {
+        lawnTriangle(l.c[0], l.c[1], l.c[2]);
+        continue;
+      }
       const [c0, c1, , c3] = l.c;
       const width = dist(c0, c1);
       const depth = dist(c0, c3);
       const u: P = [(c1[0] - c0[0]) / width, (c1[1] - c0[1]) / width];
       const v: P = [(c3[0] - c0[0]) / depth, (c3[1] - c0[1]) / depth];
       const pt = (a: number, d: number): P => [c0[0] + u[0] * a + v[0] * d, c0[1] + u[1] * a + v[1] * d];
-      let [lo, hi, near0, far1] = [0, width, 0, depth];
-      if (l.open) {
-        const along = [0.3, width / 2, width - 0.3];
-        const back = [0.3, depth / 2, depth - 0.3];
-        if (back.some((d) => onALot(pt(-OPEN_REACH_M, d)))) lo = -OPEN_REACH_M;
-        if (back.some((d) => onALot(pt(width + OPEN_REACH_M, d)))) hi = width + OPEN_REACH_M;
-        if (along.some((a) => onALot(pt(a, -OPEN_REACH_M)))) near0 = -OPEN_REACH_M;
-        if (along.some((a) => onALot(pt(a, depth + OPEN_REACH_M)))) far1 = depth + OPEN_REACH_M;
-      }
+      const [lo, hi, near0, far1] = [0, width, 0, depth];
       const nu = Math.max(1, Math.round((hi - lo) / CELL_M));
       const nv = Math.max(1, Math.round((far1 - near0) / CELL_M));
       for (let a = 0; a < nu; a++) {
         for (let d = 0; d < nv; d++) {
           const [a0, a1] = [lo + (a * (hi - lo)) / nu, lo + ((a + 1) * (hi - lo)) / nu];
           const [d0, d1] = [near0 + (d * (far1 - near0)) / nv, near0 + ((d + 1) * (far1 - near0)) / nv];
-          const y = l.open ? OPEN_LAWN_Y : LAWN_Y;
-          upward(b, [at(pt(a0, d0), y), at(pt(a1, d0), y), at(pt(a1, d1), y), at(pt(a0, d1), y)], d % 2 && !l.open ? GRASS_DARK : GRASS);
+          upward(b, [at(pt(a0, d0), LAWN_Y), at(pt(a1, d0), LAWN_Y), at(pt(a1, d1), LAWN_Y), at(pt(a0, d1), LAWN_Y)], d % 2 ? GRASS_DARK : GRASS);
         }
       }
     }
@@ -381,7 +402,34 @@ export function buildParks(
     }
     // Trees over the rest, clear of paths, the middle and the street.
     const keepClear = !spot ? 0 : pond ? shore + PATH_HALF_M + 2.5 : radius + 3;
+    const inside = (q: P) => pieces.inside(q, (i) => mineSet.has(i));
+    /** Plants a tree at `p` if it lands well inside the park, clear of paths and the middle. */
+    const plant = (p: P, t: number) => {
+      // Its crown stays over the park: the trunk at least this far in.
+      if (![[0, 0], [CROWN_IN_M, 0], [-CROWN_IN_M, 0], [0, CROWN_IN_M], [0, -CROWN_IN_M]].every(([dx, dy]) => inside([p[0] + dx, p[1] + dy]))) return;
+      if (dist(p, heart.centre) < keepClear) return;
+      if (drawn.some(([s, e]) => toSegment(p, s, e) < PATH_HALF_M + 2)) return;
+      const [x, y, z] = at(p, 0);
+      trees.push([x, z, t / TREE_SHARE, y, PARK_TREE_SIZE * (0.8 + 0.4 * hash01(p[0], p[1], 34))]);
+    };
     for (const l of mine) {
+      if (l.open) {
+        // Open ground: a jittered grid over the whole map, so trees run on
+        // evenly across the triangles; each spot belongs to the one it is in.
+        const [a, q, c] = [l.c[0], l.c[1], l.c[2]];
+        const g = (v: number) => Math.floor(v / TREE_STEP_M);
+        for (let gx = g(Math.min(a[0], q[0], c[0])); gx <= g(Math.max(a[0], q[0], c[0])); gx++) {
+          for (let gy = g(Math.min(a[1], q[1], c[1])); gy <= g(Math.max(a[1], q[1], c[1])); gy++) {
+            const base: P = [(gx + 0.5) * TREE_STEP_M, (gy + 0.5) * TREE_STEP_M];
+            if (!inQuad(base, l.c) || claimed.has(`${gx},${gy}`)) continue;
+            claimed.add(`${gx},${gy}`);
+            const t = hash01(base[0], base[1], 31);
+            if (t > TREE_SHARE) continue;
+            plant([base[0] + (hash01(base[0], base[1], 32) - 0.5) * 3, base[1] + (hash01(base[0], base[1], 33) - 0.5) * 3], t);
+          }
+        }
+        continue;
+      }
       const [c0, c1, , c3] = l.c;
       const width = dist(c0, c1);
       const depth = dist(c0, c3);
@@ -394,16 +442,9 @@ export function buildParks(
           if (t > TREE_SHARE) continue;
           const ta = a + (hash01(base[0], base[1], 32) - 0.5) * 3;
           const td = d + (hash01(base[0], base[1], 33) - 0.5) * 3;
-          if (td < 3 && !l.open) continue; // the street side
-          const p: P = [c0[0] + u[0] * ta + v[0] * td, c0[1] + u[1] * ta + v[1] * td];
-          // Within the park, though it may stray onto a neighbouring park lot,
-          // Its crown stays over the park: the trunk at least this far in.
-          const inside = (q: P) => pieces.inside(q, (i) => mineSet.has(i));
-          if (![[0, 0], [CROWN_IN_M, 0], [-CROWN_IN_M, 0], [0, CROWN_IN_M], [0, -CROWN_IN_M]].every(([dx, dy]) => inside([p[0] + dx, p[1] + dy]))) continue;
-          if (dist(p, heart.centre) < keepClear) continue;
-          if (drawn.some(([s, e]) => toSegment(p, s, e) < PATH_HALF_M + 2)) continue;
-          const [x, y, z] = at(p, 0);
-          trees.push([x, z, t / TREE_SHARE, y, PARK_TREE_SIZE * (0.8 + 0.4 * hash01(p[0], p[1], 34))]);
+          if (td < 3) continue; // the street side
+          // Within the park, though it may stray onto a neighbouring park lot.
+          plant([c0[0] + u[0] * ta + v[0] * td, c0[1] + u[1] * ta + v[1] * td], t);
         }
       }
     }

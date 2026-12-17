@@ -60,8 +60,10 @@ pub const STREET_REMOVED: u32 = 4;
 pub const STREET_ALLEY: u32 = 5;
 
 /// A running city, owned by the viewer.
-/// How many park cells each way of the pointer the park tool paints on open ground.
-const PARK_BRUSH_CELLS: i32 = 1;
+/// Radius of the park tool's round brush on open ground, in metres.
+const PARK_BRUSH_M: f32 = 8.0;
+/// Least park (m²) a brush stroke must add or clear to count as a change.
+const PARK_BRUSH_MIN_M2: f32 = 0.5;
 
 #[wasm_bindgen]
 pub struct Sim {
@@ -592,9 +594,9 @@ impl Sim {
 
     /// The city's parks, 9 floats each: four corners (as in
     /// [`Sim::lot_outline`]: front start, front end, back end, back start),
-    /// then 0 for a lot along a street or 1 for a square of park on open
-    /// ground (see [`City::set_park_cell`]). Parks are not in
-    /// [`Sim::buildings`].
+    /// then 0 for a lot along a street or 1 for a triangle of park on open
+    /// ground (corners a, b, c, c: see [`lc_land::OpenPark::triangles`]).
+    /// Parks are not in [`Sim::buildings`].
     pub fn parks(&self) -> Vec<f32> {
         let land = &self.city.land;
         let mut out: Vec<f32> = Vec::new();
@@ -602,10 +604,10 @@ impl Sim {
             out.extend(land.parcels[b.parcel as usize].corners().iter().flatten());
             out.push(0.0);
         }
-        let s = lc_land::PARK_CELL_M;
-        for c in &land.park_cells {
-            let (x, y) = (c.x as f32 * s, c.y as f32 * s);
-            out.extend([x, y, x + s, y, x + s, y + s, x, y + s, 1.0]);
+        for park in &land.open_parks {
+            for [a, b, c] in park.triangles() {
+                out.extend([a[0], a[1], b[0], b[1], c[0], c[1], c[0], c[1], 1.0]);
+            }
         }
         out
     }
@@ -658,13 +660,13 @@ impl Sim {
 
     /// Makes the lot under (x, y) a park (`on`), or gives a park back to
     /// developers as an empty lot. Off the lots, lays out (or clears) park
-    /// on the open ground around it (a brush [`PARK_BRUSH_CELLS`] cells
-    /// each way), where it touches a park. Returns false
+    /// on the open ground round it (a round brush of radius [`PARK_BRUSH_M`]
+    /// that never covers lots, streets, stations or water). Returns false
     /// if nothing changed.
     pub fn set_park_at(&mut self, x: f32, y: f32, on: bool) -> bool {
         match self.city.land.parcel_at(x, y) {
             Some(p) => self.city.set_park(p as usize, on),
-            None => self.city.paint_park_cells(x, y, PARK_BRUSH_CELLS, on) > 0,
+            None => self.city.paint_open_park(x, y, PARK_BRUSH_M, on) > PARK_BRUSH_MIN_M2,
         }
     }
 
@@ -675,7 +677,7 @@ impl Sim {
     pub fn paint_park_at(&mut self, x: f32, y: f32) -> bool {
         match self.city.land.parcel_at(x, y) {
             Some(p) => self.city.paint_park(p as usize),
-            None => self.city.paint_park_cells(x, y, PARK_BRUSH_CELLS, true) > 0,
+            None => self.city.paint_open_park(x, y, PARK_BRUSH_M, true) > PARK_BRUSH_MIN_M2,
         }
     }
 
@@ -688,7 +690,7 @@ impl Sim {
                 .public_use(p as usize)
                 .and_then(|k| PUBLICS.iter().position(|&q| q == k))
                 .map_or(0, |i| i as u32 + 1),
-            None => u32::from(land.park_cell(lc_land::ParkCell::index_of(x, y)).is_some()),
+            None => u32::from(land.open_park_at(x, y).is_some()),
         }
     }
 
@@ -715,7 +717,7 @@ impl Sim {
         let land = &self.city.land;
         match land.parcel_at(x, y) {
             Some(p) => land.public_use(p as usize) == Some(lc_land::Public::Park),
-            None => land.park_cell(lc_land::ParkCell::index_of(x, y)).is_some(),
+            None => land.open_park_at(x, y).is_some(),
         }
     }
 

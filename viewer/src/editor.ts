@@ -76,7 +76,7 @@ const MAX_RADIUS = 2000;
 /** Shortest road worth building, metres (both ends would snap together). */
 const MIN_ROAD = 2;
 /** Width of a park stroke's preview: about what the brush paints off the lots, metres. */
-const PARK_STROKE_M = 14;
+const PARK_STROKE_M = 16;
 /** A drag paints a freeform road with a point this often, metres. */
 const PAINT_STEP_M = 45;
 /** What the public-building tool builds, by the numbers `Sim.public_at` uses. */
@@ -704,7 +704,7 @@ export class Editor {
     return (this.tool === "road" && this.editable && this.shape !== "straight") || this.tool === "park" || this.tool === "unpark";
   }
 
-  /** The city's parks changed: 8 floats per park, as in `Sim.parks`. */
+  /** The city's parks changed: `PARK_STRIDE` floats per piece, as in `Sim.parks`. */
   setParks(parks: Float32Array<ArrayBufferLike>, ok = true) {
     this.parks = parks;
     if (!ok && this.parkClick) {

@@ -143,16 +143,18 @@ Out of scope for now: detailed graphics, disasters, multiplayer, modding.
   and entering at the ends of each run, a clearing (a pond in a park of
   2,500 m² or more) placed where it fits wholly inside the park, shore
   path and benches included (`viewer/src/parkHeart.ts`). Dragging on from a park spreads it over open ground
-  off the lots (`lc_land::ParkCell`, 5 m squares, a 3-square brush): across
-  gaps between lots, back from any street, or on its own in a block's
-  empty middle, as long as each square keeps clear of lots, streets and
-  water. Squares
-  count as park at the street corner nearest them. A new street takes the
-  squares under it; a new lot standing mostly on squares is park; a park
-  or public building whose lot a new street cuts moves onto the lots left
-  on its ground (scenarios `parks_spread_over_open_ground`,
-  `parks_survive_a_street_drawn_through_them`). Later: freely drawn
-  wooded parks of any shape with the same effects.
+  off the lots with a round brush 16 m across: across gaps between lots,
+  back from any street, or on its own in a block's empty middle. Park on
+  open ground is kept as exact shapes (`lc_land::OpenPark`, polygons
+  with holes, joined and cut with `geo`), not a raster: the brush takes
+  only ground no lot, street band, station or water holds, so its edge
+  runs exactly along theirs and the viewer draws one seamless lawn. Each
+  shape counts as park at the street corners nearest its parts (shares
+  by 5 m samples). A new street cuts its band out of the shapes; a new
+  lot standing mostly on them is park and the rest of the shape keeps
+  off it; a park or public building whose lot a new street cuts moves
+  onto the lots left on its ground (scenarios
+  `parks_spread_over_open_ground`, `parks_survive_a_street_drawn_through_them`).
 - **Public buildings.** Schools, libraries and clinics go on a lot with
   their own tools (click again to take one down; on a built lot, the
   first click asks for a second before anything comes down). They are civic floor

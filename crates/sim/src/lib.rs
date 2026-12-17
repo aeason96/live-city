@@ -829,64 +829,8 @@ impl City {
             && self.set_park(parcel, true)
     }
 
-    /// Lays out park on the open ground of cell `c` (see
-    /// [`lc_land::ParkCell`]), or clears it (`on` false): how a park
-    /// reaches past the lots along its street, or fills land no lot
-    /// covers (a block's empty middle). A new cell must stand off every
-    /// lot, street and water, and counts as park at the street corner
-    /// nearest it.
-    /// Returns whether anything changed.
-    pub fn set_park_cell(&mut self, c: (i32, i32), on: bool) -> bool {
-        if !on {
-            return self.land.remove_park_cell(c);
-        }
-        let ground = self.ground();
-        self.add_park_cell(&ground, c)
-    }
-
-    /// [`City::set_park_cell`] for a new cell, on a ground record built
-    /// once for a whole stroke.
-    fn add_park_cell(&mut self, ground: &lc_land::Ground, c: (i32, i32)) -> bool {
-        if self.land.park_cell(c).is_some() || !self.cell_is_open(ground, c) {
-            return false;
-        }
-        let Some(node) = self.nearest_node(lc_land::parcels::cell_centre(c)) else {
-            return false;
-        };
-        self.land.add_park_cell(lc_land::ParkCell {
-            x: c.0,
-            y: c.1,
-            node,
-        })
-    }
-
-    /// Paints park on the open ground within `radius` cells of (x, y) (a
-    /// square brush), or clears it (`on` false). Returns how many cells
-    /// changed.
-    pub fn paint_park_cells(&mut self, x: f32, y: f32, radius: i32, on: bool) -> usize {
-        let (cx, cy) = lc_land::ParkCell::index_of(x, y);
-        let mut changed = 0;
-        if !on {
-            for dy in -radius..=radius {
-                for dx in -radius..=radius {
-                    changed += self.land.remove_park_cell((cx + dx, cy + dy)) as usize;
-                }
-            }
-            return changed;
-        }
-        // One record of the ground for the whole brush: cells added in
-        // it are checked against the city's own list.
-        let ground = self.ground();
-        for dy in -radius..=radius {
-            for dx in -radius..=radius {
-                changed += self.add_park_cell(&ground, (cx + dx, cy + dy)) as usize;
-            }
-        }
-        changed
-    }
-
     /// The network node nearest a point, if the network has any.
-    fn nearest_node(&self, p: [f32; 2]) -> Option<u32> {
+    pub(crate) fn nearest_node(&self, p: [f32; 2]) -> Option<u32> {
         let pos = self.network.positions();
         (0..pos.len())
             .filter(|&n| !self.network.out_edges(n as u32).is_empty())
@@ -1946,19 +1890,9 @@ impl City {
                 .collect();
         }
         let demolished = self.land.relayout(&lots);
-        // Park on open ground under a new street goes; the rest counts at
-        // the corner now nearest it.
-        let cells = std::mem::take(&mut self.land.park_cells);
-        let ground = self.ground();
-        for mut c in cells {
-            if !self.cell_is_open(&ground, (c.x, c.y)) {
-                continue;
-            }
-            if let Some(node) = self.nearest_node(c.centre()) {
-                c.node = node;
-                self.land.park_cells.push(c);
-            }
-        }
+        // Park on open ground under a new street or station goes; the
+        // rest counts at the corner now nearest it.
+        self.fit_open_parks();
         for (p, g) in self.land.parcels.iter_mut().zip(grades) {
             p.grade = g;
         }
