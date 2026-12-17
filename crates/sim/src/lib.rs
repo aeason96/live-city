@@ -186,10 +186,38 @@ impl std::fmt::Debug for StaticRouters {
 /// many small towns.
 pub const REGIONAL_SHARE: f64 = 0.5;
 
-/// Growth of the export base in each development round (see
-/// [`DEVELOP_HOURS`]) at an appeal of 1, while firms find
-/// the workers they need (see [`City::grow_economy`]).
+/// Daily growth of the export base, spread over the development rounds
+/// (see [`DEVELOP_HOURS`]), in a town that draws firms (see
+/// [`FULL_DRAW`]), while they find the workers they need (see
+/// [`City::grow_economy`]).
 pub const BASE_GROWTH_PER_DAY: f32 = 0.01;
+/// Draw (see [`City::measure_draw`]) at which export firms expand at the
+/// full [`BASE_GROWTH_PER_DAY`]: schools and clinics within a walk of
+/// every home, or frequent transit by every home.
+pub const FULL_DRAW: f32 = 0.25;
+/// Draw of schools, libraries and clinics within a walk of every home.
+pub const SERVICE_DRAW: f32 = 0.25;
+/// Draw of a park within a walk of every home.
+pub const PARK_DRAW: f32 = 0.1;
+/// Draw of a frequent transit stop within a walk of every home.
+pub const TRANSIT_DRAW: f32 = 0.25;
+/// Civic floor space a home must reach on foot, after the decay with
+/// walking time (see [`access::services_on_foot`]), to count as served:
+/// a small school about ten minutes' walk away.
+pub const SERVED_FLOOR_M2: f32 = 150.0;
+/// Park a home must reach on foot, after the decay with walking time (see
+/// [`access::parks_on_foot`]), to have one nearby: a park of one lot
+/// about five minutes' walk away.
+pub const NEARBY_PARK_M2: f32 = 150.0;
+/// Farthest a home stands from a transit stop, straight line, and still
+/// counts as served by it: about a five-minute walk.
+pub const TRANSIT_WALK_M: f32 = 400.0;
+/// Longest wait between vehicles at which a line counts as frequent.
+pub const FREQUENT_HEADWAY_MIN: u32 = 15;
+/// Export jobs a new town on a blank map starts with: what the region
+/// sends any small town. A bare grid of streets grows to 3,000 to 5,000
+/// people on them, and anything more the player must draw.
+pub const SMALL_TOWN_BASE_JOBS: u32 = 700;
 /// Share of the jobs firms want that may stand open before they stop
 /// expanding.
 pub const MAX_JOB_VACANCY: f32 = 0.05;
@@ -1023,16 +1051,72 @@ impl City {
         (share / TYPICAL_JOB_REACH).clamp(MIN_APPEAL, MAX_APPEAL)
     }
 
-    /// Export firms expand where they can hire: when nearly every job in
-    /// town is filled, the base grows by [`BASE_GROWTH_PER_DAY`] times
-    /// the town's appeal. Where jobs stand open, firms wait for workers.
-    fn grow_economy(&mut self, openings: f32) {
+    /// What the town offers firms beyond what any town in the region
+    /// does: 0 for a bare grid of streets, more for every home the player
+    /// has given a reason to live there. Firms grow where they find
+    /// workers who want to live there. It adds up, over the town's homes,
+    /// the share with schools, libraries or clinics within a walk
+    /// ([`SERVICE_DRAW`] if all have, see [`SERVED_FLOOR_M2`]), with a
+    /// park within a walk ([`PARK_DRAW`], see [`NEARBY_PARK_M2`]), and
+    /// with a frequent transit stop within a walk ([`TRANSIT_DRAW`], see
+    /// [`TRANSIT_WALK_M`]).
+    pub fn measure_draw(&self, loc: &Location) -> f32 {
+        let n = self.network.node_count();
+        let homes = self.land.units_by_node(Use::Housing, n);
+        let units: f32 = homes.iter().sum();
+        if units <= 0.0 {
+            return 0.0;
+        }
+        let share = |has: &dyn Fn(usize) -> bool| -> f32 {
+            (0..n)
+                .filter(|&i| homes[i] > 0.0 && has(i))
+                .map(|i| homes[i])
+                .sum::<f32>()
+                / units
+        };
+        let served = |i: usize| {
+            loc.walk_services
+                .get(i)
+                .is_some_and(|&s| access::unscore(s, access::REF_SERVICE_M2) >= SERVED_FLOOR_M2)
+        };
+        let park = |i: usize| {
+            loc.walk_parks
+                .get(i)
+                .is_some_and(|&s| access::unscore(s, access::REF_PARK_M2) >= NEARBY_PARK_M2)
+        };
+        let pos = self.network.positions();
+        let stops: Vec<[f32; 2]> = self
+            .lines
+            .iter()
+            .filter(|l| l.headway_min <= FREQUENT_HEADWAY_MIN)
+            .flat_map(|l| l.stops.iter().map(|&s| pos[s as usize]))
+            .collect();
+        let transit = |i: usize| {
+            let [x, y] = pos[i];
+            stops
+                .iter()
+                .any(|s| (s[0] - x).hypot(s[1] - y) <= TRANSIT_WALK_M)
+        };
+        SERVICE_DRAW * share(&served) + PARK_DRAW * share(&park) + TRANSIT_DRAW * share(&transit)
+    }
+
+    /// Export firms expand where the town draws them (see
+    /// [`City::measure_draw`]) and they can hire: when nearly every job in
+    /// town is filled, the base grows by [`BASE_GROWTH_PER_DAY`] (a
+    /// share of it each round) at a draw of [`FULL_DRAW`] or more, and in
+    /// proportion below it. A town
+    /// that offers nothing more than any other keeps the base the region
+    /// gave it. Where jobs stand open, firms wait for workers.
+    fn grow_economy(&mut self, openings: f32, draw: f32) {
         let wanted: f32 = self.job_demand().iter().sum();
-        if self.base_jobs == 0 || openings > MAX_JOB_VACANCY * wanted {
+        if self.base_jobs == 0 || draw <= 0.0 || openings > MAX_JOB_VACANCY * wanted {
             return;
         }
-        let more = (self.base_jobs as f32 * BASE_GROWTH_PER_DAY * self.appeal).round();
-        self.base_jobs += (more as u32).max(1);
+        let pace = (draw / FULL_DRAW).min(1.0);
+        // Whole jobs: a draw too slight to add half a job a round adds
+        // none, so a town barely touched stays the size the region gave.
+        let more = self.base_jobs as f32 * BASE_GROWTH_PER_DAY / DEVELOP_HOURS.len() as f32 * pace;
+        self.base_jobs += more.round() as u32;
     }
 
     /// Floor space developers build for, per use. Housing anticipates the
@@ -1458,7 +1542,8 @@ impl City {
                     .filter(|w| w.is_some())
                     .count();
                 let openings = self.job_demand().iter().sum::<f32>() - workers as f32;
-                self.grow_economy(openings);
+                let draw = self.measure_draw(&l);
+                self.grow_economy(openings, draw);
                 self.break_ground(&l, develop_share, round as u64);
                 loc = Some(l);
             }

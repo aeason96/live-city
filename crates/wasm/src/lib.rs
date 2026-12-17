@@ -107,7 +107,7 @@ impl Sim {
     /// An empty map for the player to draw on, with 3,000 export jobs
     /// waiting for a city to grow around them.
     pub fn blank(seed: u32) -> Sim {
-        Sim::wrap(City::blank(seed as u64, 3_000))
+        Sim::wrap(City::blank(seed as u64, lc_sim::SMALL_TOWN_BASE_JOBS))
     }
 
     /// An empty map on generated land: `landform` 0 flat, 1 rolling hills,
@@ -121,7 +121,11 @@ impl Sim {
         let origin = -TERRAIN_MARGIN_M;
         let size = BLANK_WORLD_M + 2.0 * TERRAIN_MARGIN_M;
         let terrain = Terrain::generate(seed as u64, form, [origin, origin], size, TERRAIN_CELL_M);
-        Sim::wrap(City::blank_on(seed as u64, 3_000, terrain))
+        Sim::wrap(City::blank_on(
+            seed as u64,
+            lc_sim::SMALL_TOWN_BASE_JOBS,
+            terrain,
+        ))
     }
 
     /// A ready-made town laid out to fit generated land of `landform`
