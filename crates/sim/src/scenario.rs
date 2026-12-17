@@ -273,6 +273,7 @@ pub fn all() -> Vec<Scenario> {
         jams_slow_growth(),
         schools_draw_families(),
         oversized_grids_run_deficits(),
+        oversized_grids_leave_their_edges_empty(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -534,6 +535,55 @@ fn drawn_grid(seed: u64, km: f32) -> City {
         c.draw_street([at, -half], [at, half], crate::StreetKind::Local);
     }
     c
+}
+
+fn oversized_grids_leave_their_edges_empty() -> Scenario {
+    Scenario {
+        name: "oversized_grids_leave_their_edges_empty",
+        description: "The small town on the 4.4 km grid of local streets (see oversized_grids_run_deficits) at its peak on day 60: it starts where the most people pass and spreads only as far as demand reaches, so it stays a compact core. At least 80% of the lots more than 1.2 km from the middle of the grid are unbuilt, and at least three quarters of its buildings stand within 1.2 km of the middle.",
+        seed: 85,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = drawn_grid(city.seed, 4.4);
+            for _ in 0..60 {
+                c.grow_day(0.1);
+            }
+            let far = |p: usize| {
+                let f = c.land.parcels[p].front[0];
+                f[0].hypot(f[1]) > 1_200.0
+            };
+            let built: std::collections::BTreeSet<usize> =
+                c.land.buildings.iter().map(|b| b.parcel as usize).collect();
+            let outer = (0..c.land.parcels.len()).filter(|&p| far(p)).count();
+            let outer_built = built.iter().filter(|&&p| far(p)).count();
+            let mut m = Metrics::default();
+            m.set("people", c.population.person_count() as f64);
+            m.set("buildings", c.land.buildings.len() as f64);
+            m.set("outer_lots", outer as f64);
+            m.set(
+                "outer_lots_unbuilt_share",
+                1.0 - outer_built as f64 / outer.max(1) as f64,
+            );
+            m.set(
+                "buildings_within_1200m_share",
+                1.0 - outer_built as f64 / built.len().max(1) as f64,
+            );
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("outer_lots_unbuilt_share") < 0.8 || g("buildings_within_1200m_share") < 0.75 {
+                return Err(format!(
+                    "the town spreads over the grid: {:.0}% of outer lots unbuilt, {:.0}% of buildings within 1.2 km of the middle",
+                    g("outer_lots_unbuilt_share") * 100.0,
+                    g("buildings_within_1200m_share") * 100.0
+                ));
+            }
+            Ok(())
+        },
+    }
 }
 
 fn oversized_grids_run_deficits() -> Scenario {
