@@ -271,18 +271,20 @@ pub const JAM_DRAW: f32 = 0.75;
 /// car, the biggest single lift a town can get.
 pub const TRANSIT_DRAW: f32 = 2.1;
 /// Civic floor space a household needs to count as fully served (see
-/// [`served`]): school places for its children, a clinic and a library,
-/// about 2.5 m². A two-storey school on an ordinary lot serves some 500
-/// households, a quarter of a small town.
-pub const SERVED_M2_PER_HOUSEHOLD: f32 = 2.5;
+/// [`served`]), as the shares come out after the walk decay: about a
+/// quarter of the 2.5 m² of school places, clinic and library a
+/// household uses, since even neighbours a few minutes away count at
+/// half weight on each side. A two-storey school on an ordinary lot
+/// serves some 500 households, a quarter of a small town.
+pub const SERVED_M2_PER_HOUSEHOLD: f32 = 0.6;
 /// How much more a newcomer favours a home well served by schools,
 /// libraries and clinics (see [`served`]) over one without:
 /// families choose their street by its school.
 pub const SERVICE_PULL: f32 = 1.0;
 /// Spread in the order households leave a declining town (see
-/// [`City::move_out`]), on the 0 to 1 scale of [`served`]: a family half
-/// served may still leave before one with no school near.
-pub const LEAVE_JITTER: f32 = 0.5;
+/// [`City::move_out`]), on the 0 to 1 scale of [`served`]: a family a
+/// fifth better served may still leave before one with no school near.
+pub const LEAVE_JITTER: f32 = 0.2;
 /// Park a home must reach on foot, after the decay with walking time (see
 /// [`access::parks_on_foot`]), to have one nearby: a park of one lot
 /// about five minutes' walk away.
