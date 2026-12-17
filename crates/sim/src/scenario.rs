@@ -272,6 +272,7 @@ pub fn all() -> Vec<Scenario> {
         bare_grids_stay_small_towns(),
         jams_slow_growth(),
         schools_draw_families(),
+        oversized_grids_run_deficits(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -517,6 +518,73 @@ fn serve_the_middle(c: &mut City) {
         (Public::Park, 0.0, 150.0),
     ] {
         place_public_near(c, [centre + dx, centre + dy], kind);
+    }
+}
+
+/// A blank map with a square grid of local streets every 200 m, `km` on a
+/// side, centred on the origin, and the export jobs the region sends any
+/// small town.
+fn drawn_grid(seed: u64, km: f32) -> City {
+    let mut c = City::blank(seed, crate::SMALL_TOWN_BASE_JOBS);
+    let half = km * 500.0;
+    let lines = (km * 5.0).round() as i32;
+    for i in 0..=lines {
+        let at = -half + i as f32 * 200.0;
+        c.draw_street([-half, at], [half, at], crate::StreetKind::Local);
+        c.draw_street([at, -half], [at, half], crate::StreetKind::Local);
+    }
+    c
+}
+
+fn oversized_grids_run_deficits() -> Scenario {
+    Scenario {
+        name: "oversized_grids_run_deficits",
+        description: "The same small town (the export jobs the region sends any town) grown for 90 days on a blank map twice: once on a 1.6 km square of local streets every 200 m, once on a 4.4 km square (about 20 km²). Every street the city lays costs upkeep whether anyone builds on it or not, and residents' sales and income taxes pay for their services, so the streets are what property taxes must cover. The compact grid ends in credit with no cutbacks; the oversized one, with three quarters of its streets carrying nothing, runs into debt and starts cutting back: streets go unmended and slower, services lose staff. The trouble is mild: the oversized town still has at least four fifths of the compact one's people.",
+        seed: 84,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut m = Metrics::default();
+            for (label, km) in [("compact", 1.6f32), ("oversized", 4.4)] {
+                let mut c = drawn_grid(city.seed, km);
+                for _ in 0..90 {
+                    c.grow_day(0.1);
+                }
+                let b = c.budget();
+                m.set(&format!("{label}_people"), c.population.person_count() as f64);
+                m.set(&format!("{label}_treasury"), c.treasury);
+                m.set(&format!("{label}_austerity"), c.austerity as f64);
+                m.set(&format!("{label}_balance_per_day"), b.balance());
+                m.set(&format!("{label}_road_upkeep_per_day"), b.roads);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("compact_treasury") <= 0.0 || g("compact_austerity") > 0.0 {
+                return Err(format!(
+                    "the compact grid is in trouble: {:.0} in hand, cutbacks {:.2}",
+                    g("compact_treasury"),
+                    g("compact_austerity")
+                ));
+            }
+            if g("oversized_treasury") >= 0.0 || g("oversized_austerity") <= 0.0 {
+                return Err(format!(
+                    "the oversized grid pays its way: {:.0} in hand, cutbacks {:.2}",
+                    g("oversized_treasury"),
+                    g("oversized_austerity")
+                ));
+            }
+            if g("oversized_people") < 0.8 * g("compact_people") {
+                return Err(format!(
+                    "debt ruins the oversized town: {:.0} people against {:.0}",
+                    g("oversized_people"),
+                    g("compact_people")
+                ));
+            }
+            Ok(())
+        },
     }
 }
 

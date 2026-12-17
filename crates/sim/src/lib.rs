@@ -68,6 +68,15 @@ pub struct City {
     /// keeps at least half of them (see [`City::grow_economy`]).
     #[serde(default)]
     pub peak_base_jobs: u32,
+    /// Money the city has in hand; below 0, its debt (see
+    /// [`City::keep_books`]).
+    #[serde(default)]
+    pub treasury: f64,
+    /// How far the city has cut back to pay its debts, 0 to 1: streets
+    /// go unmended and services lose staff (see [`MAX_WEAR`] and
+    /// [`MAX_SERVICE_CUT`]). Rises while in debt, falls once out of it.
+    #[serde(default)]
+    pub austerity: f32,
     /// How well the town connects people to jobs, as newcomers and firms
     /// see it: 1 where its homes reach a typical share of its jobs (see
     /// [`City::measure_appeal`]), clamped to 0.2..2. Measured each
@@ -214,6 +223,18 @@ pub fn served(loc: &Location, node: usize) -> f32 {
         (access::unscore(s, access::REF_SERVICE_M2) / SERVED_FLOOR_M2).min(1.0)
     })
 }
+
+/// How much slower worn streets are to drive at full austerity (see
+/// [`City::austerity`]): potholes and patched surfaces.
+pub const MAX_WEAR: f32 = 0.25;
+/// Share of street upkeep left undone at full austerity.
+pub const MAX_ROAD_SAVING: f32 = 0.5;
+/// Share of the staff and opening hours of schools, libraries and
+/// clinics cut at full austerity, and of their running costs saved.
+pub const MAX_SERVICE_CUT: f32 = 0.3;
+/// Days of debt that bring full austerity; it takes half as long to
+/// undo once the books balance.
+pub const AUSTERITY_DAYS: f32 = 60.0;
 
 /// Draw of a park within a walk of every home.
 pub const PARK_DRAW: f32 = 0.1;
@@ -458,6 +479,8 @@ impl City {
             costs: Costs::default(),
             base_jobs: 0,
             peak_base_jobs: 0,
+            treasury: 0.0,
+            austerity: 0.0,
             appeal: 1.0,
             regional_share: REGIONAL_SHARE,
             incommuters: Vec::new(),
@@ -525,27 +548,37 @@ impl City {
         self.market.building_tax_rate = p.building_tax_rate;
     }
 
+    /// The streets as cars drive them: signals at junctions, and worn
+    /// surfaces slower in a city cutting back (see [`MAX_WEAR`]).
+    pub fn links(&self) -> Links {
+        let mut links = Links::from_graph(&self.network).with_signals(self.signals());
+        let wear = 1.0 + MAX_WEAR * self.austerity;
+        if wear > 1.0 {
+            for t in &mut links.free_ms {
+                *t = (*t as f32 * wear).round() as u32;
+            }
+        }
+        links
+    }
+
+    /// Books today's balance (see [`City::budget`]) and adjusts the
+    /// city's cutbacks: in debt they deepen by 1/[`AUSTERITY_DAYS`] a
+    /// day, out of it they ease twice as fast. Mild and recoverable: the
+    /// cuts save money, so a town that is not hopelessly overbuilt works
+    /// its way back.
+    pub fn keep_books(&mut self) {
+        self.treasury += self.budget().balance();
+        let step = 1.0 / AUSTERITY_DAYS;
+        self.austerity = if self.treasury < 0.0 {
+            (self.austerity + step).min(1.0)
+        } else {
+            (self.austerity - 2.0 * step).max(0.0)
+        };
+    }
+
     /// Today's budget from the current buildings, land, trips and service.
     pub fn budget(&self) -> DailyBudget {
         let n = self.network.node_count();
-        // Streets with a building facing them; parcels without a street
-        // layout count every street at their node.
-        let mut built_node = vec![false; n];
-        let mut built_street = std::collections::BTreeSet::new();
-        for b in &self.land.buildings {
-            let p = &self.land.parcels[b.parcel as usize];
-            let [a, c] = p.street;
-            if a == c {
-                built_node[p.node as usize] = true;
-            } else {
-                built_street.insert((a.min(c), a.max(c)));
-            }
-        }
-        let serves = |u: u32, v: u32| {
-            built_node[u as usize]
-                || built_node[v as usize]
-                || built_street.contains(&(u.min(v), u.max(v)))
-        };
         let building_value: f64 = self
             .land
             .buildings
@@ -568,8 +601,8 @@ impl City {
         } else {
             0.0
         };
-        // Roads the city must maintain: those buildings face, and every
-        // bridge, which nothing faces but the city still keeps up.
+        // Roads the city must maintain: every street it has laid, built
+        // on or not, and every bridge.
         let mut lane_km = 0.0;
         let mut bridge_lane_km = 0.0;
         for u in 0..n as u32 {
@@ -578,9 +611,6 @@ impl City {
                     continue;
                 }
                 let bridge = self.is_bridge(u, e.to);
-                if !bridge && !serves(u, e.to) {
-                    continue;
-                }
                 let kmh = e.length_m as f64 / (e.car_ms.max(1) as f64 / 1000.0) * 3.6;
                 let lanes = if kmh < 40.0 {
                     1.0
@@ -630,7 +660,13 @@ impl City {
                 .map(|b| b.floor_m2[Use::Civic.index()] as f64)
                 .sum(),
         };
-        lc_economy::daily_budget(&self.policies, &self.costs, &inputs)
+        let mut b = lc_economy::daily_budget(&self.policies, &self.costs, &inputs);
+        // Cutbacks save what they leave undone.
+        let a = self.austerity as f64;
+        b.roads *= 1.0 - MAX_ROAD_SAVING as f64 * a;
+        b.services *= 1.0 - MAX_SERVICE_CUT as f64 * a;
+        b.civic *= 1.0 - MAX_SERVICE_CUT as f64 * a;
+        b
     }
 
     /// Jobs, people and shop floor space per node: what accessibility
@@ -864,6 +900,11 @@ impl City {
         }
         if floor.iter().all(|&a| a <= 0.0) {
             return Vec::new();
+        }
+        // Staff cuts serve fewer people from the same floor space.
+        let open = 1.0 - MAX_SERVICE_CUT * self.austerity;
+        for f in &mut floor {
+            *f *= open;
         }
         access::services_on_foot(&self.network, &self.trip_costs(), &floor)
             .into_iter()
@@ -1717,6 +1758,7 @@ impl City {
                 if round == 0 {
                     self.grow_economy(openings, draw);
                     self.take_down_empty();
+                    self.keep_books();
                 }
                 self.move_out(&l, round as u64);
                 self.break_ground(&l, develop_share, round as u64);
@@ -2558,7 +2600,7 @@ impl City {
         self.choice = choice;
         self.build_rules = rules;
         if self.record_drives {
-            let links = Links::from_graph(&self.network).with_signals(self.signals());
+            let links = self.links();
             let list: Vec<CarJourney> = journeys.into_iter().map(|j| j.1).collect();
             let mut result = lc_movement::simulate_day_traced(&links, &list, true);
             self.last_drive = result.trace.take().map(|trace| RecordedDrive {
@@ -2607,7 +2649,7 @@ impl City {
     /// Drives the given car journeys through the queue model, learns from
     /// the result and advances to the next day.
     pub fn drive_and_learn(&mut self, journeys: &[(usize, CarJourney)]) -> &DayStats {
-        let links = Links::from_graph(&self.network).with_signals(self.signals());
+        let links = self.links();
         let list: Vec<CarJourney> = journeys.iter().map(|j| j.1.clone()).collect();
         let mut result = lc_movement::simulate_day_traced(&links, &list, self.record_drives);
 
