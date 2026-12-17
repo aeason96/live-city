@@ -96,6 +96,21 @@ impl Links {
         Some((self.signals.at(node)?, self.signals.link_phase[link]))
     }
 
+    /// Time to drive `link` on empty streets, including the mean wait at
+    /// its signal for a car arriving at a random moment of the cycle
+    /// (red^2 / (2 * cycle), the uniform delay of a fixed-time signal).
+    /// A car on the `last` link of its trip parks before the signal.
+    pub fn quiet_ms(&self, link: usize, last: bool) -> u32 {
+        let wait = match self.signal(link) {
+            Some((plan, p)) if !last => {
+                let red = (signals::CYCLE_MS - plan.green_ms[p as usize]) as u64;
+                (red * red / (2 * signals::CYCLE_MS as u64)) as u32
+            }
+            _ => 0,
+        };
+        self.free_ms[link] + wait
+    }
+
     /// Cars per hour that can leave `link` while it may go: its flow
     /// capacity, or on a signalised approach the saturation flow of its
     /// lanes during green.
@@ -565,6 +580,18 @@ mod tests {
             "mean delay {mean:.1} s, expected {expected:.1} s"
         );
         assert!(worst as f64 / 1000.0 <= red + 2.0, "worst {worst}");
+        // The quiet time of the trip is the free time plus that mean wait.
+        let j = through(&g, 3, 4, 8 * 3_600_000);
+        let n = j.links.len();
+        let quiet: u32 = (0..n)
+            .map(|i| links.quiet_ms(j.links[i] as usize, i + 1 == n))
+            .sum();
+        let free = simulate_day(&plain, &[j]).travel_ms[0] as f64;
+        let quiet_wait = (quiet as f64 - free) / 1000.0;
+        assert!(
+            (quiet_wait - mean).abs() < 3.0,
+            "quiet wait {quiet_wait:.1} s, mean delay {mean:.1} s"
+        );
         // Cars that end their trip on the approach never wait.
         let e = g.find_edge(3, 0, Profile::Car, None).unwrap() as LinkId;
         for k in 0..60 {
