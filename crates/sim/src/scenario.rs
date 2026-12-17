@@ -276,6 +276,7 @@ pub fn all() -> Vec<Scenario> {
         oversized_grids_leave_their_edges_empty(),
         tram_brings_walk_ups(),
         amenity_brings_wealth_access_brings_density(),
+        new_towns_start_as_villages(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -537,6 +538,67 @@ fn drawn_grid(seed: u64, km: f32) -> City {
         c.draw_street([at, -half], [at, half], crate::StreetKind::Local);
     }
     c
+}
+
+fn new_towns_start_as_villages() -> Scenario {
+    Scenario {
+        name: "new_towns_start_as_villages",
+        description: "A 4 km grid of local streets every 200 m drawn on a blank map and left alone for 40 days. A new town competes with the region for its first tenants, so its first buildings are let near the region's rents: nothing over 4 floors goes up in the first week (six-storey blocks did on day 1). It starts as a village, with under a fifth of its peak population by day 7, and fills over three or four weeks: it peaks between day 20 and day 30, at 3,000 to 5,000 people, giving the player time to act before the peak.",
+        seed: 88,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = drawn_grid(city.seed, 4.0);
+            let (mut peak, mut peak_day, mut floors_week_1, mut people_day_7) = (0usize, 0u32, 0u8, 0usize);
+            for day in 1..=40u32 {
+                c.grow_day(0.1);
+                let people = c.population.person_count();
+                if people > peak {
+                    (peak, peak_day) = (people, day);
+                }
+                if day <= 7 {
+                    let most = c.land.buildings.iter().map(|b| b.floors).max().unwrap_or(0);
+                    floors_week_1 = floors_week_1.max(most);
+                }
+                if day == 7 {
+                    people_day_7 = people;
+                }
+            }
+            let mut m = Metrics::default();
+            m.set("most_floors_week_1", floors_week_1 as f64);
+            m.set("people_day_7", people_day_7 as f64);
+            m.set("peak_people", peak as f64);
+            m.set("peak_day", peak_day as f64);
+            m.set(
+                "tall_share_day_40",
+                c.land.buildings.iter().filter(|b| b.floors >= 4).count() as f64
+                    / c.land.buildings.len().max(1) as f64,
+            );
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("most_floors_week_1") > 4.0 {
+                return Err(format!("a {:.0}-storey building goes up in the first week", g("most_floors_week_1")));
+            }
+            if g("people_day_7") > 0.2 * g("peak_people") {
+                return Err(format!(
+                    "the town fills at once: {:.0} people on day 7 of a {:.0} peak",
+                    g("people_day_7"),
+                    g("peak_people")
+                ));
+            }
+            if !(20.0..=30.0).contains(&g("peak_day")) || !(3_000.0..=5_000.0).contains(&g("peak_people")) {
+                return Err(format!(
+                    "the town peaks at {:.0} people on day {:.0}",
+                    g("peak_people"),
+                    g("peak_day")
+                ));
+            }
+            Ok(())
+        },
+    }
 }
 
 fn amenity_brings_wealth_access_brings_density() -> Scenario {

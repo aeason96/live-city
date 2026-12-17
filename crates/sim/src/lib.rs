@@ -317,6 +317,12 @@ const GATEWAY_SECTORS: usize = 8;
 /// minute of play as it did then.
 pub const DEVELOP_HOURS: [u64; 4] = [0, 6, 12, 18];
 
+/// Households a town with nobody in it yet can take in per day at the
+/// pace it was first tuned at (see [`City::arrivals_per_day`]): a new
+/// town is a village for its first week or two, and word spreads as it
+/// grows, so a town left to itself fills over three or four weeks.
+pub const FIRST_ARRIVALS_PER_DAY: f32 = 10.0;
+
 /// How much a city grows in a day, relative to the pace it was first
 /// tuned at: one tuned day per development round.
 pub const GROWTH_PACE: f32 = DEVELOP_HOURS.len() as f32;
@@ -1054,10 +1060,12 @@ impl City {
     }
 
     /// Households the city can take in per day (see [`City::grow_day`]):
-    /// 2% of its households and 40 more at the pace it was tuned at,
-    /// times [`GROWTH_PACE`].
+    /// 2% of its households and [`FIRST_ARRIVALS_PER_DAY`] more at the
+    /// pace it was tuned at, times [`GROWTH_PACE`].
     pub fn arrivals_per_day(&self) -> f32 {
-        GROWTH_PACE * (0.02 * self.population.household_count() as f32 + 40.0) * self.appeal
+        GROWTH_PACE
+            * (0.02 * self.population.household_count() as f32 + FIRST_ARRIVALS_PER_DAY)
+            * self.appeal
     }
 
     /// Workers per household among the town's residents (those who work
