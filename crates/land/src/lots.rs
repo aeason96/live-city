@@ -187,6 +187,30 @@ pub fn frontage_lots(
     streets: &[StreetSide],
     params: LotParams,
 ) -> Vec<Lot> {
+    frontage_lots_where(positions, streets, params, &|_| true, &mut [], &|_| false)
+}
+
+/// [`frontage_lots`] along only the streets `lay` picks (by index in
+/// `streets`), fitted round `fixed`: lots that stay where they are,
+/// which the new lots keep clear of. A street edit lays out afresh only
+/// the streets near it, so the rest of the city keeps its lots and the
+/// work grows with the edit, not with the city. A curve is laid out
+/// whole if `lay` picks any street of it. Returns only the new lots.
+///
+/// How deep a lot reaches depends on how far away the next street
+/// behind it is, which an edit far beyond the re-laid streets can
+/// change (a new street closing a block). Fixed lots that `may_deepen`
+/// picks (by index in `fixed`, e.g. empty ones) reach as deep as a fresh
+/// lot would, as when the whole city is laid out; they never get
+/// shallower.
+pub fn frontage_lots_where(
+    positions: &[[f32; 2]],
+    streets: &[StreetSide],
+    params: LotParams,
+    lay: &dyn Fn(usize) -> bool,
+    fixed: &mut [Lot],
+    may_deepen: &dyn Fn(usize) -> bool,
+) -> Vec<Lot> {
     let n = positions.len();
     // Half-edges: 2i is a -> b, 2i + 1 is b -> a.
     let he_count = streets.len() * 2;
@@ -246,6 +270,21 @@ pub fn frontage_lots(
 
     let grid = Grid::new(positions, streets);
     let mut placed = Placed::default();
+    let side_of: std::collections::BTreeMap<[NodeId; 2], usize> = (0..streets.len())
+        .filter(|&i| usable(i))
+        .map(|i| {
+            let s = &streets[i];
+            ([s.a.min(s.b), s.a.max(s.b)], i)
+        })
+        .collect();
+    for lot in fixed.iter() {
+        let [a, b] = lot.street;
+        let own = side_of
+            .get(&[a.min(b), a.max(b)])
+            .copied()
+            .unwrap_or(usize::MAX);
+        placed.fix(*lot, own);
+    }
 
     // A curve: `h` arrives at a node where only one other street goes on,
     // turning gently either way (or running straight on). A curve is a
@@ -380,6 +419,9 @@ pub fn frontage_lots(
                 chain.push(k);
                 k = next(k);
             }
+            if !chain.iter().any(|&c| lay(c / 2)) {
+                continue;
+            }
             if let Some(line) = curve_line(&chain, false) {
                 lay_along(
                     &line,
@@ -395,6 +437,9 @@ pub fn frontage_lots(
                     },
                 );
             }
+            continue;
+        }
+        if !lay(i) {
             continue;
         }
         let Some((s0, s1, depth)) = side(h) else {
@@ -450,7 +495,7 @@ pub fn frontage_lots(
             chain.push(k);
             k = next(k);
         }
-        if k != h || chain.iter().any(|&c| c < h) {
+        if k != h || chain.iter().any(|&c| c < h) || !chain.iter().any(|&c| lay(c / 2)) {
             continue;
         }
         if let Some(line) = curve_line(&chain, true) {
@@ -479,7 +524,7 @@ pub fn frontage_lots(
         };
         let h = out ^ 1;
         let i = h / 2;
-        if !streets[i].frontage {
+        if !streets[i].frontage || !lay(i) {
             continue;
         }
         fan_round_end(
@@ -498,7 +543,7 @@ pub fn frontage_lots(
     // street or a neighbour) gets the biggest lot that fits there.
     for h in 0..he_count {
         let i = h / 2;
-        if !usable(i) || !streets[i].frontage {
+        if !usable(i) || !streets[i].frontage || !lay(i) {
             continue;
         }
         let (o, d) = offset_line(h);
@@ -537,8 +582,11 @@ pub fn frontage_lots(
     // as a field nobody owns: back to back they still leave a yard. Lots
     // with open country behind them keep their depth.
     for k in 0..placed.lots.len() {
-        let lot = placed.lots[k];
         let own = placed.own[k];
+        if k < placed.fixed && (own == usize::MAX || !may_deepen(k)) {
+            continue;
+        }
+        let lot = placed.lots[k];
         let [p, q] = lot.front;
         let d = unit(sub(q, p));
         let mid = mul(add(p, q), 0.5);
@@ -563,7 +611,8 @@ pub fn frontage_lots(
             depth -= FIT_STEP_M;
         }
     }
-    placed.lots
+    fixed.copy_from_slice(&placed.lots[..placed.fixed]);
+    placed.lots.split_off(placed.fixed)
 }
 
 /// The biggest lot whose front starts `t` along the offset line `(o, d)`
@@ -615,7 +664,7 @@ fn fit_lot(
 
 /// How far behind a lot the next street may be for the lot to stand in a
 /// block rather than with open country behind it, metres.
-const OPEN_COUNTRY_M: f32 = 400.0;
+pub const OPEN_COUNTRY_M: f32 = 400.0;
 
 /// How much narrower or shallower each try to fit a lot into a gap is,
 /// metres.
@@ -790,12 +839,27 @@ const MIN_BEND_DEG: f32 = 150.0;
 #[derive(Default)]
 struct Placed {
     lots: Vec<Lot>,
-    /// The street each lot faces, by index.
+    /// The street each lot faces, by index (`usize::MAX` if none is known).
     own: Vec<usize>,
     cells: std::collections::BTreeMap<(i32, i32), Vec<usize>>,
+    /// How many lots at the front of `lots` stay as they are: new lots
+    /// keep clear of them, and they are not returned.
+    fixed: usize,
 }
 
 impl Placed {
+    /// Adds a lot that stays where it is, unchecked. Only before any
+    /// new lot is placed.
+    fn fix(&mut self, lot: Lot, own: usize) {
+        debug_assert_eq!(self.fixed, self.lots.len());
+        for c in cells_of(&lot.corners()) {
+            self.cells.entry(c).or_default().push(self.lots.len());
+        }
+        self.lots.push(lot);
+        self.own.push(own);
+        self.fixed += 1;
+    }
+
     fn clear(&self, rect: &[P; 4]) -> bool {
         self.clear_but(rect, usize::MAX)
     }

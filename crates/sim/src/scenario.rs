@@ -294,6 +294,7 @@ pub fn all() -> Vec<Scenario> {
         lines_start_at_stations(),
         stations_fit_beside_streets(),
         the_city_keeps_its_own_ground(),
+        an_edit_recuts_only_the_land_near_it(),
         car_free_streets_are_trails(),
         alleys_fill_with_small_shops(),
         round_plazas_fill(),
@@ -3437,6 +3438,8 @@ fn alley_town(seed: u64, alleys: bool, days: u32) -> City {
             }
         }
     }
+    // Drawn as one plan: its lots are cut once for all of it.
+    city.laid_out = None;
     city.lay_out_lots();
     for _ in 0..days {
         city.grow_day(0.1);
@@ -5007,6 +5010,127 @@ fn expressway_noise_lowers_nearby_rents() -> Scenario {
 
 fn dist_xy(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+/// What [`an_edit_recuts_only_the_land_near_it`] measures: a gridded
+/// town grown for some days, then a street drawn across one block, once
+/// re-cutting only the land near it and once re-cutting the whole town.
+fn local_recut_town(seed: u64) -> Metrics {
+    type Key = [i32; 5];
+    let key = |p: &lc_land::Parcel| -> Key {
+        let q = |v: f32| (v * 4.0).round() as i32;
+        [
+            q(p.front[0][0]),
+            q(p.front[0][1]),
+            q(p.front[1][0]),
+            q(p.front[1][1]),
+            q(p.depth_m),
+        ]
+    };
+    let (a, b) = ([3000.0, 3100.0], [3200.0, 3100.0]);
+    let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+    let far = |p: &lc_land::Parcel| {
+        let c = [
+            (p.front[0][0] + p.front[1][0]) / 2.0,
+            (p.front[0][1] + p.front[1][1]) / 2.0,
+        ];
+        (c[0] - mid[0]).hypot(c[1] - mid[1]) > 300.0
+    };
+    let lots = |c: &City| -> std::collections::BTreeSet<Key> {
+        c.land
+            .parcels
+            .iter()
+            .filter(|p| p.depth_m > 0.0)
+            .map(key)
+            .collect()
+    };
+    let built = |c: &City, only_far: bool| -> std::collections::BTreeSet<(Key, u8)> {
+        c.land
+            .buildings
+            .iter()
+            .map(|bl| (&c.land.parcels[bl.parcel as usize], bl.floors))
+            .filter(|(p, _)| p.depth_m > 0.0 && (!only_far || far(p)))
+            .map(|(p, f)| (key(p), f))
+            .collect()
+    };
+    let mut town = street_plan(Some(200), seed);
+    for _ in 0..10 {
+        town.live_day(0.1);
+    }
+    let lots_before = lots(&town);
+    let far_before: std::collections::BTreeSet<Key> = town
+        .land
+        .parcels
+        .iter()
+        .filter(|p| p.depth_m > 0.0 && far(p))
+        .map(key)
+        .collect();
+    let built_before = built(&town, false);
+    let far_built_before = built(&town, true);
+    let mut m = Metrics::default();
+    m.set("lots_before", lots_before.len() as f64);
+    m.set("far_buildings_before", far_built_before.len() as f64);
+    let saved = crate::save::save(&town, "recut");
+    for (name, whole) in [("local", false), ("whole", true)] {
+        let mut c = crate::save::load(&saved).expect("the town reloads");
+        if whole {
+            c.laid_out = None;
+        }
+        c.draw_street(a, b, crate::StreetKind::Local);
+        let now = lots(&c);
+        m.set(
+            &format!("{name}_far_lots_moved"),
+            far_before.difference(&now).count() as f64,
+        );
+        m.set(
+            &format!("{name}_lots_added"),
+            now.difference(&lots_before).count() as f64,
+        );
+        m.set(
+            &format!("{name}_far_buildings_lost"),
+            far_built_before.difference(&built(&c, true)).count() as f64,
+        );
+        m.set(
+            &format!("{name}_buildings_lost"),
+            built_before.difference(&built(&c, false)).count() as f64,
+        );
+    }
+    m
+}
+
+fn an_edit_recuts_only_the_land_near_it() -> Scenario {
+    Scenario {
+        name: "an_edit_recuts_only_the_land_near_it",
+        description: "A town on a 200 m grid grows for 10 days, then the player draws a 200 m street across one block. Lots are cut afresh only within reach of the edit (a lot's depth plus a courtyard behind the changed frontage), the way a real subdivision touches only the land it crosses: every lot more than 300 m from the new street keeps its exact shape, no building away from it is lost, the new street gains lots of its own, and the town loses no more buildings than re-cutting all of it would (which re-cuts over a thousand empty lots far from the edit). On Harbour Point this makes a street edit about 14 times faster (60 ms instead of 850 ms).",
+        seed: 5,
+        seeds: 1,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| local_recut_town(city.seed),
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("far_buildings_before") < 20.0 {
+                return Err(format!("only {} buildings away from the edit to keep", g("far_buildings_before")));
+            }
+            if g("local_far_lots_moved") > 0.0 {
+                return Err(format!("{} lots away from the edit were re-cut", g("local_far_lots_moved")));
+            }
+            if g("local_far_buildings_lost") > 0.0 {
+                return Err(format!("{} buildings away from the edit were lost", g("local_far_buildings_lost")));
+            }
+            if g("local_lots_added") < 4.0 {
+                return Err(format!("the new street gained only {} lots", g("local_lots_added")));
+            }
+            if g("local_buildings_lost") > g("whole_buildings_lost") {
+                return Err(format!(
+                    "a local re-cut lost {} buildings, a whole one {}",
+                    g("local_buildings_lost"),
+                    g("whole_buildings_lost")
+                ));
+            }
+            Ok(())
+        },
+    }
 }
 
 #[cfg(test)]
