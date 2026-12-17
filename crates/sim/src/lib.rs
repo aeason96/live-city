@@ -69,8 +69,8 @@ pub struct City {
     #[serde(default)]
     pub peak_base_jobs: u32,
     /// Money the city has in hand; below 0, its debt (see
-    /// [`City::keep_books`]).
-    #[serde(default)]
+    /// [`City::keep_books`]). A new town starts with [`STARTING_FUNDS`].
+    #[serde(default = "starting_funds")]
     pub treasury: f64,
     /// How far the city has cut back to pay its debts, 0 to 1: streets
     /// go unmended and services lose staff (see [`MAX_WEAR`] and
@@ -222,6 +222,15 @@ pub fn served(loc: &Location, node: usize) -> f32 {
     loc.walk_services.get(node).map_or(0.0, |&s| {
         (access::unscore(s, access::REF_SERVICE_M2) / SERVED_FLOOR_M2).min(1.0)
     })
+}
+
+/// Money a new town starts with: the region's grant to found it, enough
+/// to run a metro line or a wide grid of streets for a month or two
+/// before its taxes come in.
+pub const STARTING_FUNDS: f64 = 1_000_000.0;
+
+fn starting_funds() -> f64 {
+    STARTING_FUNDS
 }
 
 /// How much slower worn streets are to drive at full austerity (see
@@ -479,7 +488,7 @@ impl City {
             costs: Costs::default(),
             base_jobs: 0,
             peak_base_jobs: 0,
-            treasury: 0.0,
+            treasury: STARTING_FUNDS,
             austerity: 0.0,
             appeal: 1.0,
             regional_share: REGIONAL_SHARE,
