@@ -695,7 +695,11 @@ pub fn price(
 /// rent premium (see [`Market::large_home_rent`]): households who pay
 /// for space pay most for green space nearby, so large houses gather
 /// around parks while flats gather where the jobs and shops are.
-pub const RICH_PARK_PREMIUM: f32 = 0.1;
+pub const RICH_PARK_PREMIUM: f32 = 0.3;
+/// What a [`Location::walk_services`] score of 1 adds to the large-home
+/// rent premium: a good school within a walk matters most to families
+/// who can choose where to live.
+pub const RICH_SERVICE_PREMIUM: f32 = 0.2;
 
 /// The market as the developer of parcel `p` sees it: the large-home
 /// rent raised by the parks within a walk of the lot.
@@ -705,8 +709,14 @@ fn lot_market(market: &Market, loc: &Location, land: &Land, p: usize) -> Market 
         .get(land.parcels[p].node as usize)
         .copied()
         .unwrap_or(0.0);
+    let services = loc
+        .walk_services
+        .get(land.parcels[p].node as usize)
+        .copied()
+        .unwrap_or(0.0);
     Market {
-        large_home_rent: market.large_home_rent * (1.0 + RICH_PARK_PREMIUM * parks),
+        large_home_rent: market.large_home_rent
+            * (1.0 + RICH_PARK_PREMIUM * parks + RICH_SERVICE_PREMIUM * services),
         ..market.clone()
     }
 }
