@@ -89,6 +89,32 @@
       146.64999999999998
     ]
   },
+  "amenity_brings_wealth_access_brings_density": {
+    "leafy_homes_per_hectare": [
+      16.096495097654085,
+      24.149479758804866
+    ],
+    "leafy_large_home_share": [
+      0.5670175806899265,
+      1.075414050090517
+    ],
+    "leafy_new_homes": [
+      191.02759591738385,
+      419.45426694552106
+    ],
+    "stop_homes_per_hectare": [
+      -17.74024337197157,
+      69.14222847671118
+    ],
+    "stop_large_home_share": [
+      -0.08130081017150223,
+      0.16260162034300446
+    ],
+    "stop_new_homes": [
+      -24.466667652130127,
+      57.13333559036255
+    ]
+  },
   "bare_grids_stay_small_towns": {
     "bare_base_job_growth": [
       0.6098095238095238,
@@ -1333,7 +1359,7 @@
       1.3333333333333333
     ],
     "tram_new_walk_ups_near_stops_day_40": [
-      1.3333333333333335,
+      1.3333333333333337,
       3.3333333333333335
     ],
     "tram_new_walk_ups_near_stops_day_90": [
