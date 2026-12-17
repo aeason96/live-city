@@ -181,7 +181,7 @@ function handle(m: FromWorker) {
       view.setParkRecords(m.parks);
       if (landLatest) landLatest.parks = m.parks;
       editor.setParks(m.parks);
-      view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
+      view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations, m.ground);
       editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals, m.stations);
       editor.setLots(m.lots, m.publicForms);
       setBusy(false);
@@ -202,7 +202,7 @@ function handle(m: FromWorker) {
     view.setParkRecords(m.parks);
     if (landLatest) landLatest.parks = m.parks;
     editor.setParks(m.parks);
-    view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations);
+    view.setNetwork(m.positions, m.streets, m.lines, m.heights, m.bridges, m.signals, m.stations, m.ground);
     editor.setNetwork(m.positions, m.streets, m.drawn, m.canUndo, m.editable, m.edit, m.ok, m.signals, m.stations);
     editor.setLots(m.lots, m.publicForms);
     setBusy(false);

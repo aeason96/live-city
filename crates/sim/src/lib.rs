@@ -15,6 +15,7 @@ pub mod station_site;
 
 pub use editor::{LineSpec, Station};
 pub use lc_network::curve::Shape;
+pub use lc_network::graded::GradedGround;
 pub use lc_network::streetmap::{StreetKind, StreetMap};
 pub use lc_network::terrain::{Landform, Terrain};
 
@@ -141,6 +142,10 @@ pub struct City {
     /// what changed since. `None` lays out the whole city.
     #[serde(default)]
     pub laid_out: Option<LaidOut>,
+    /// The ground graded to the streets (see [`City::graded_ground`]),
+    /// with a fingerprint of the terrain it was made from.
+    #[serde(skip)]
+    graded: Option<(u64, GradedGround)>,
     /// Households that moved in during today, hour by hour (see
     /// [`City::grow_day`]), so a viewer can show them arriving as its clock
     /// passes. Empty before the first day of growth.
@@ -385,6 +390,7 @@ impl City {
             node_heights: Vec::new(),
             signal_overrides: Default::default(),
             laid_out: None,
+            graded: None,
             arrivals_today: Vec::new(),
         }
     }
@@ -1828,9 +1834,13 @@ impl City {
                 .iter()
                 .any(|f| station_site::quads_overlap(&lot.corners(), f))
         });
-        // Nothing is built in the water or on slopes too steep to build.
+        // Nothing is built in the water (as far as the water reaches on
+        // the terrain grid, a few metres past the shore as drawn) or on
+        // slopes too steep to build, as the ground is graded to the
+        // streets.
         let mut grades = Vec::new();
-        if let Some(t) = &self.terrain {
+        self.graded_ground();
+        if let (Some((_, g)), Some(t)) = (&self.graded, &self.terrain) {
             lots.retain(|lot| {
                 let c = lot.corners();
                 let mid = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
@@ -1843,11 +1853,11 @@ impl City {
                     mid(c[0], c[1]),
                     mid(c[2], c[3]),
                 ];
-                !probes.iter().any(|&p| t.is_water(p)) && t.grade_across(&c) <= MAX_BUILD_GRADE
+                !probes.iter().any(|&p| t.is_water(p)) && g.grade_across(&c) <= MAX_BUILD_GRADE
             });
             grades = lots
                 .iter()
-                .map(|lot| t.grade_across(&lot.corners()))
+                .map(|lot| g.grade_across(&lot.corners()))
                 .collect();
         }
         let demolished = self.land.relayout(&lots);
@@ -1878,6 +1888,41 @@ impl City {
                 .any(|e| e.to == b && StreetKind::of_edge(e) == StreetKind::Alley);
         }
         demolished
+    }
+
+    /// The ground the city stands on, graded to its streets (cuttings,
+    /// embankments, level junctions; see [`lc_network::graded`]): what
+    /// lots are checked against and what a viewer draws. Made from the
+    /// terrain once, then graded again only near streets that changed.
+    /// `None` on flat land.
+    pub fn graded_ground(&mut self) -> Option<&GradedGround> {
+        let t = self.terrain.as_ref()?;
+        let key = terrain_key(t);
+        if self.graded.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.graded = Some((key, GradedGround::new(t)));
+        }
+        let g = &self.network;
+        let mut streets = Vec::new();
+        for a in 0..g.node_count() as u32 {
+            for e in g.out_edges(a) {
+                if a < e.to {
+                    streets.push(lc_network::graded::GradedStreet {
+                        a,
+                        b: e.to,
+                        half_m: lc_network::graded::street_half_m(StreetKind::of_edge(e)),
+                    });
+                }
+            }
+        }
+        let (_, ground) = self.graded.as_mut()?;
+        ground.grade(&streets, g.positions(), &self.node_heights);
+        Some(ground)
+    }
+
+    /// [`City::graded_ground`] as the lots were last laid out on it (after
+    /// every edit), without grading again.
+    pub fn graded(&self) -> Option<&GradedGround> {
+        self.graded.as_ref().map(|(_, g)| g)
     }
 
     /// Puts the city on `terrain` (or flat land): node heights, the slope
@@ -2464,6 +2509,24 @@ impl LaidOut {
         }
         zone
     }
+}
+
+/// A fingerprint of a terrain: its grid, heights and water.
+fn terrain_key(t: &Terrain) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |x: u32| {
+        h ^= x as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for v in [t.origin[0], t.origin[1], t.cell_m] {
+        eat(v.to_bits());
+    }
+    eat(t.nx as u32);
+    eat(t.ny as u32);
+    for v in t.ground.iter().chain(&t.water) {
+        eat(v.to_bits());
+    }
+    h
 }
 
 /// Every street once (from the lower node id), with its setback and

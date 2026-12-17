@@ -14,15 +14,12 @@ function post(msg: FromWorker, transfer: Transferable[] = []) {
   (self as unknown as Worker).postMessage(msg, transfer);
 }
 
-/** The land to draw: the finer grid where the land has one. */
+/** The land to draw: the simulation's graded ground. */
 function terrainData(sim: Sim): TerrainData | undefined {
-  const detail = sim.terrain_detail();
-  if (detail.length) {
-    const n = detail[3] * detail[4];
-    return { info: detail.slice(0, 5), ground: detail.slice(5, 5 + n), water: detail.slice(5 + n), detail: true };
-  }
-  const info = sim.terrain_info();
-  return info.length ? { info, ground: sim.terrain_ground(), water: sim.terrain_water() } : undefined;
+  const g = sim.graded_ground();
+  if (!g.length) return undefined;
+  const n = g[3] * g[4];
+  return { info: g.slice(0, 5), height: g.slice(5, 5 + n), depth: g.slice(5 + n) };
 }
 
 function sendNetwork(edit: boolean, ok = true) {
@@ -35,8 +32,11 @@ function sendNetwork(edit: boolean, ok = true) {
   const parks = sim.parks();
   const lots = sim.lots();
   const terrain = edit ? undefined : terrainData(sim);
+  const graded = edit ? sim.graded_heights() : undefined;
+  const ground = graded?.length ? graded : undefined;
   const transfer: Transferable[] = [positions.buffer, streets.buffer, heights.buffer, bridges.buffer, signals.buffer, parks.buffer, lots.buffer];
-  if (terrain) transfer.push(terrain.ground.buffer, terrain.water.buffer);
+  if (terrain) transfer.push(terrain.height.buffer, terrain.depth.buffer);
+  if (ground) transfer.push(ground.buffer);
   post(
     {
       type: "network",
@@ -47,6 +47,7 @@ function sendNetwork(edit: boolean, ok = true) {
       signals,
       parks,
       terrain,
+      ground,
       lines: JSON.parse(sim.lines_json()),
       drawn: JSON.parse(sim.drawn_lines_json()),
       stations: JSON.parse(sim.stations_json()),

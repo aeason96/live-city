@@ -294,6 +294,7 @@ pub fn all() -> Vec<Scenario> {
         lines_start_at_stations(),
         stations_fit_beside_streets(),
         the_city_keeps_its_own_ground(),
+        the_city_grades_its_own_ground(),
         an_edit_recuts_only_the_land_near_it(),
         car_free_streets_are_trails(),
         alleys_fill_with_small_shops(),
@@ -5126,6 +5127,110 @@ fn an_edit_recuts_only_the_land_near_it() -> Scenario {
                     "a local re-cut lost {} buildings, a whole one {}",
                     g("local_buildings_lost"),
                     g("whole_buildings_lost")
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn the_city_grades_its_own_ground() -> Scenario {
+    Scenario {
+        name: "the_city_grades_its_own_ground",
+        description: "The hand-written hill town with its tram. The city grades the ground to its streets (cuttings, embankments, level junctions) and judges lots on that ground, the same ground the viewer draws: no lot it keeps is steeper than a building can stand on, as graded, and at every street corner on dry land the ground is at the street's level, so nothing is drawn floating or buried. The same holds for the test grid graded into steep highlands, where some lots the natural slope would call too steep stand on frontage the street's grading has levelled.",
+        seed: 3,
+        seeds: 1,
+        days: 0,
+        build: |_| crate::layout::build_json(HAND_WRITTEN_LAYOUT).expect("the hand-written layout builds"),
+        measure: |city| {
+            let mut m = Metrics::default();
+            let natural = city.terrain.clone().expect("hills");
+            let lots: Vec<[[f32; 2]; 4]> = city
+                .land
+                .parcels
+                .iter()
+                .filter(|p| p.depth_m > 0.0)
+                .map(|p| p.corners())
+                .collect();
+            let heights = city.node_heights.clone();
+            let positions = city.network.positions().to_vec();
+            let g = city.graded().expect("graded ground");
+            m.set("lots", lots.len() as f64);
+            m.set(
+                "lots_too_steep_as_graded",
+                lots.iter()
+                    .filter(|c| g.grade_across(&c[..]) > crate::MAX_BUILD_GRADE)
+                    .count() as f64,
+            );
+            m.set(
+                "lots_too_steep_on_natural_ground",
+                lots.iter()
+                    .filter(|c| natural.grade_across(&c[..]) > crate::MAX_BUILD_GRADE)
+                    .count() as f64,
+            );
+            let gaps: Vec<f32> = positions
+                .iter()
+                .zip(&heights)
+                .filter(|(p, _)| !g.is_water(**p) && !natural.is_water(**p))
+                .map(|(p, h)| (g.height_at(*p) - h).abs())
+                .collect();
+            m.set("corners", gaps.len() as f64);
+            // Steep highlands: the grid of test streets graded into them.
+            let high = terrain_town(
+                city.seed,
+                Some(crate::Terrain::generate(
+                    city.seed,
+                    crate::Landform::Highlands,
+                    [-500.0, -500.0],
+                    3_000.0,
+                    25.0,
+                )),
+                0,
+            );
+            let hg = high.graded().expect("graded ground");
+            let hn = high.terrain.as_ref().expect("highlands");
+            let hl: Vec<[[f32; 2]; 4]> = high
+                .land
+                .parcels
+                .iter()
+                .filter(|p| p.depth_m > 0.0)
+                .map(|p| p.corners())
+                .collect();
+            m.set("highland_lots", hl.len() as f64);
+            m.set(
+                "highland_lots_too_steep_as_graded",
+                hl.iter().filter(|c| hg.grade_across(&c[..]) > crate::MAX_BUILD_GRADE).count() as f64,
+            );
+            m.set(
+                "highland_lots_too_steep_on_natural_ground",
+                hl.iter().filter(|c| hn.grade_across(&c[..]) > crate::MAX_BUILD_GRADE).count() as f64,
+            );
+            m.set("corner_gap_m_mean", (gaps.iter().sum::<f32>() / gaps.len().max(1) as f32) as f64);
+            m.set("corner_gap_m_max", gaps.iter().copied().fold(0.0, f32::max) as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("lots") < 100.0 || g("corners") < 20.0 {
+                return Err(format!("only {} lots and {} corners", g("lots"), g("corners")));
+            }
+            if g("highland_lots") < 100.0 {
+                return Err(format!("only {} lots in the highlands", g("highland_lots")));
+            }
+            if g("highland_lots_too_steep_as_graded") > 0.0 {
+                return Err(format!(
+                    "{} highland lots too steep to build on, as graded",
+                    g("highland_lots_too_steep_as_graded")
+                ));
+            }
+            if g("lots_too_steep_as_graded") > 0.0 {
+                return Err(format!("{} lots too steep to build on, as graded", g("lots_too_steep_as_graded")));
+            }
+            if g("corner_gap_m_mean") > 0.1 || g("corner_gap_m_max") > 1.0 {
+                return Err(format!(
+                    "the ground misses the street corners by {:.2} m on average, {:.2} m at most",
+                    g("corner_gap_m_mean"),
+                    g("corner_gap_m_max")
                 ));
             }
             Ok(())

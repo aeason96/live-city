@@ -103,6 +103,10 @@ for (let i = 0; i <= 20; i++) {
 }
 assert.equal(valley.node_heights().length, valley.node_positions().length / 2);
 assert.equal(valley.street_bridges().length, valley.streets().length / 4);
+// The ground as graded to those streets, for the viewer to draw as it is.
+const graded = valley.graded_ground();
+assert.equal(graded.length, 5 + 2 * graded[3] * graded[4]);
+assert.equal(valley.graded_heights().length, graded[3] * graded[4]);
 assert.ok(valley.street_bridges().some((b) => b === 1), "streets across the river are bridges");
 for (let d = 0; d < 5; d++) valley.grow_day();
 assert.ok(valley.households() > 0, "people move into the valley");

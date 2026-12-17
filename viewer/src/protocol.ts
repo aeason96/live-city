@@ -167,6 +167,8 @@ export type FromWorker =
       parks: Float32Array<ArrayBufferLike>;
       /** The land, sent with a new city (not after edits); absent when flat. */
       terrain?: TerrainData;
+      /** After an edit, the ground's heights as graded to the new streets; absent when flat. */
+      ground?: Float32Array;
       lines: Line[];
       drawn: DrawnLine[];
       stations: Station[];
