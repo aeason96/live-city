@@ -166,10 +166,24 @@ pub fn accessibility(graph: &Graph, opportunities: &[f32], p: AccessParams) -> V
 /// parallel; deterministic. Each place counts once, at the cheapest node
 /// that stands for it.
 pub fn reach(graph: &AccessGraph, opportunities: &[f32], tau_ms: u64, cutoff_ms: u64) -> Vec<f32> {
+    let sources: Vec<u32> = (0..graph.places as u32).collect();
+    reach_from(graph, &sources, opportunities, tau_ms, cutoff_ms)
+}
+
+/// [`reach`] from the given source nodes only, in their order: cheaper
+/// when only a few places need it.
+pub fn reach_from(
+    graph: &AccessGraph,
+    sources: &[u32],
+    opportunities: &[f32],
+    tau_ms: u64,
+    cutoff_ms: u64,
+) -> Vec<f32> {
     assert_eq!(opportunities.len(), graph.places);
     let n = graph.node_count();
-    (0..graph.places as u32)
-        .into_par_iter()
+    sources
+        .par_iter()
+        .copied()
         .map_init(
             || {
                 (
@@ -226,6 +240,20 @@ pub fn reach(graph: &AccessGraph, opportunities: &[f32], tau_ms: u64, cutoff_ms:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reach_from_matches_reach_at_its_sources() {
+        let g = grid_city(12, 12, 1);
+        let access = AccessGraph::streets(&g, Profile::Walk);
+        let mut rng = Rng::new(5);
+        let opp: Vec<f32> = (0..g.node_count()).map(|_| rng.below(10) as f32).collect();
+        let all = reach(&access, &opp, 600_000, 1_800_000);
+        let sources = [7u32, 0, 99, 42];
+        let some = reach_from(&access, &sources, &opp, 600_000, 1_800_000);
+        for (k, &s) in sources.iter().enumerate() {
+            assert_eq!(some[k], all[s as usize]);
+        }
+    }
     use lc_network::dijkstra;
     use lc_network::rng::Rng;
     use lc_network::synthetic::{grid_city, random_graph};

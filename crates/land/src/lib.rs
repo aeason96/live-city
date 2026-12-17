@@ -12,7 +12,7 @@ pub mod lots;
 pub mod open_park;
 pub mod parcels;
 
-pub use accessibility::{accessibility, reach, AccessGraph, AccessParams, NO_PLACE};
+pub use accessibility::{accessibility, reach, reach_from, AccessGraph, AccessParams, NO_PLACE};
 pub use develop::{develop, BuildRules, Location, Market, RoundReport};
 pub use ground::{Claim, Ground, Holder, Verdict};
 pub use lots::{frontage_cover, frontage_lots, Lot, LotParams, StreetSide};

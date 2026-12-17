@@ -11,7 +11,7 @@
 //! falls quickly with distance from stations and the centre).
 
 use lc_agents::ChoiceParams;
-use lc_land::{reach, AccessGraph, NO_PLACE};
+use lc_land::{reach, reach_from, AccessGraph, NO_PLACE};
 use lc_network::{Graph, Profile};
 use lc_transit::{Time, Timetable};
 
@@ -230,6 +230,41 @@ pub fn services_on_foot(network: &Graph, costs: &TripCosts, floor_m2: &[f32]) ->
         SERVICE_TAU_MS,
         SERVICE_CUTOFF_MS,
     )
+}
+
+/// Civic floor area each household at a node can count on, m²: a
+/// two-step floating catchment. Each building's floor is first shared
+/// among the households within a walk of it (nearer ones weighing more,
+/// see [`SERVICE_TAU_MS`]), then each node adds up its shares of the
+/// buildings it can walk to, with the same weights. A school crowded by
+/// the households around it serves each of them less.
+pub fn services_per_household(
+    network: &Graph,
+    costs: &TripCosts,
+    floor_m2: &[f32],
+    households: &[f32],
+) -> Vec<f32> {
+    let n = network.node_count();
+    let edges = weighted(
+        AccessGraph::street_edges(network, Profile::Walk),
+        costs.walk_weight,
+    );
+    let graph = AccessGraph::new(n, n, edges);
+    let sites: Vec<u32> = (0..n as u32)
+        .filter(|&i| floor_m2[i as usize] > 0.0)
+        .collect();
+    let demand = reach_from(
+        &graph,
+        &sites,
+        households,
+        SERVICE_TAU_MS,
+        SERVICE_CUTOFF_MS,
+    );
+    let mut share = vec![0f32; n];
+    for (&site, &d) in sites.iter().zip(&demand) {
+        share[site as usize] = floor_m2[site as usize] / d.max(1.0);
+    }
+    reach(&graph, &share, SERVICE_TAU_MS, SERVICE_CUTOFF_MS)
 }
 
 /// Maps a raw accessibility onto the scale rents use. Logarithmic, since

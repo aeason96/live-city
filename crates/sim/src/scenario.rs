@@ -278,6 +278,7 @@ pub fn all() -> Vec<Scenario> {
         amenity_brings_wealth_access_brings_density(),
         new_towns_start_low(),
         growth_levels_off_at_its_limits(),
+        schools_fill_up(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -616,6 +617,70 @@ fn growth_levels_off_at_its_limits() -> Scenario {
             }
             if g("bare_people_day_150") > bare {
                 return Err("the bare town keeps growing".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+fn schools_fill_up() -> Scenario {
+    Scenario {
+        name: "schools_fill_up",
+        description: "The small town on a 2.4 km grid of local streets, grown for 20 days, then once left as it is, once given one school in the middle and once given two schools 1.2 km apart, and grown to day 150. A school has room for only so many pupils: one ordinary school serves some 500 households, a share of the town, so it lifts the town only a little, to at most 15% over its bare peak. A second school far from the first serves the households the first cannot, so the town with two ends at least 5% bigger than with one.",
+        seed: 90,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_land::Public;
+            let mut m = Metrics::default();
+            for label in ["bare", "one", "two"] {
+                let mut c = drawn_grid(city.seed, 2.4);
+                let mut peak = 0usize;
+                for _ in 0..20 {
+                    c.grow_day(0.1);
+                    peak = peak.max(c.population.person_count());
+                }
+                if label == "bare" {
+                    m.set("bare_peak_by_day_20", peak as f64);
+                }
+                let at: &[[f32; 2]] = match label {
+                    "one" => &[[0.0, 0.0]],
+                    "two" => &[[-600.0, 0.0], [600.0, 0.0]],
+                    _ => &[],
+                };
+                for &p in at {
+                    place_public_near(&mut c, p, Public::School);
+                }
+                for _ in 21..=150 {
+                    c.grow_day(0.1);
+                }
+                m.set(&format!("{label}_people"), c.population.person_count() as f64);
+                let loc = c.location();
+                let n = c.network.node_count();
+                let mut households = vec![0f32; n];
+                for &h in &c.population.hh_home {
+                    households[h as usize] += 1.0;
+                }
+                let served: f32 = (0..n).map(|i| households[i] * crate::served(&loc, i)).sum();
+                m.set(
+                    &format!("{label}_served_share"),
+                    (served / c.population.household_count().max(1) as f32) as f64,
+                );
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let (bare, one, two) = (g("bare_peak_by_day_20"), g("one_people"), g("two_people"));
+            if one > 1.15 * bare {
+                return Err(format!("one school lifts the town to {one:.0} people from a bare peak of {bare:.0}"));
+            }
+            if one <= g("bare_people") {
+                return Err(format!("one school leaves the town at {one:.0} people, no more than bare ({:.0})", g("bare_people")));
+            }
+            if two < 1.05 * one {
+                return Err(format!("a second school far away leaves the town at {two:.0} people against {one:.0} with one"));
             }
             Ok(())
         },

@@ -226,6 +226,12 @@ pub struct Location {
     /// other measures (see `lc_sim::access`); empty where the city has
     /// none.
     pub walk_services: Vec<f32>,
+    /// Floor space of schools, libraries and clinics each household at a
+    /// node can count on, m²: each building's floor shared among all the
+    /// households within a walk of it, nearer ones weighing more (see
+    /// `lc_sim::access::services_per_household`). Empty where the city
+    /// has none.
+    pub service_m2_per_household: Vec<f32>,
     /// Road traffic noise at each node, dB (see `lc_sim::noise`); empty
     /// where it has not been measured.
     pub noise_db: Vec<f32>,
@@ -1216,6 +1222,7 @@ mod tests {
             passers: Vec::new(),
             walk_parks: Vec::new(),
             walk_services: Vec::new(),
+            service_m2_per_household: Vec::new(),
             noise_db: Vec::new(),
         }
     }
