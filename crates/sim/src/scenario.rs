@@ -275,6 +275,7 @@ pub fn all() -> Vec<Scenario> {
         oversized_grids_run_deficits(),
         oversized_grids_leave_their_edges_empty(),
         tram_brings_walk_ups(),
+        amenity_brings_wealth_access_brings_density(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -536,6 +537,91 @@ fn drawn_grid(seed: u64, km: f32) -> City {
         c.draw_street([at, -half], [at, half], crate::StreetKind::Local);
     }
     c
+}
+
+fn amenity_brings_wealth_access_brings_density() -> Scenario {
+    Scenario {
+        name: "amenity_brings_wealth_access_brings_density",
+        description: "The small town on a 2.4 km grid of local streets, grown for 20 days. Then a park, a school and a clinic go up 800 m east of the middle with no transit near, and a tram every 10 minutes runs from the middle 800 m west with stops every 400 m. By day 90, of the homes built since day 20 within 300 m of each place, more are large houses near the park than near the tram's far stop, and the buildings with homes near the tram stand taller: rich households pay most for quiet and green, everyone pays for access.",
+        seed: 87,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_land::Public;
+            let leafy = [800.0f32, 0.0];
+            let stop = [-800.0f32, 0.0];
+            let mut c = drawn_grid(city.seed, 2.4);
+            for _ in 0..20 {
+                c.grow_day(0.1);
+            }
+            let from_day = c.day() as u32;
+            place_public_near(&mut c, [leafy[0], leafy[1] - 100.0], Public::Park);
+            place_public_near(&mut c, [leafy[0], leafy[1] + 100.0], Public::Park);
+            place_public_near(&mut c, [leafy[0] + 100.0, leafy[1]], Public::School);
+            place_public_near(&mut c, [leafy[0] - 100.0, leafy[1]], Public::Clinic);
+            let map = c.street_map.as_ref().unwrap();
+            let stops: Vec<u32> = [[0.0, 0.0], [-400.0, 0.0], stop]
+                .iter()
+                .map(|&p| map.nearest_node(p, 1.0).unwrap())
+                .collect();
+            assert!(c.place_station(stops[0], Vehicle::Tram).is_some());
+            assert!(c.add_line(crate::LineSpec {
+                name: "Tram".into(),
+                vehicle: Vehicle::Tram,
+                stops,
+                headway_min: 10,
+            }));
+            for _ in 21..=90 {
+                c.grow_day(0.1);
+            }
+            let mut m = Metrics::default();
+            for (label, at) in [("leafy", leafy), ("stop", stop)] {
+                let near: Vec<&lc_land::Building> = c
+                    .land
+                    .buildings
+                    .iter()
+                    .filter(|b| {
+                        let f = c.land.parcels[b.parcel as usize].front[0];
+                        b.built_day >= from_day
+                            && b.public.is_none()
+                            && b.floor_m2[Use::Housing.index()] > 0.0
+                            && (f[0] - at[0]).hypot(f[1] - at[1]) <= 300.0
+                    })
+                    .collect();
+                let homes = |b: &&lc_land::Building| {
+                    (b.floor_m2[Use::Housing.index()] / b.home_m2.max(1.0)) as f64
+                };
+                let all: f64 = near.iter().map(homes).sum();
+                let large: f64 = near.iter().filter(|b| b.has_large_homes()).map(homes).sum();
+                m.set(&format!("{label}_new_homes"), all);
+                m.set(&format!("{label}_large_home_share"), large / all.max(1.0));
+                m.set(
+                    &format!("{label}_mean_floors"),
+                    near.iter().map(|b| b.floors as f64).sum::<f64>() / near.len().max(1) as f64,
+                );
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("leafy_large_home_share") <= g("stop_large_home_share") {
+                return Err(format!(
+                    "large houses do not seek the park: {:.0}% of new homes near it are large, {:.0}% near the tram stop",
+                    g("leafy_large_home_share") * 100.0,
+                    g("stop_large_home_share") * 100.0
+                ));
+            }
+            if g("stop_mean_floors") <= g("leafy_mean_floors") {
+                return Err(format!(
+                    "the tram stop does not build taller: {:.1} floors near it, {:.1} near the park",
+                    g("stop_mean_floors"),
+                    g("leafy_mean_floors")
+                ));
+            }
+            Ok(())
+        },
+    }
 }
 
 fn tram_brings_walk_ups() -> Scenario {
