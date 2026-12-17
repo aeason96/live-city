@@ -124,6 +124,53 @@ impl Population {
         }
     }
 
+    /// Removes the households marked in `leaving` (by household) and
+    /// everyone in them, keeping the rest in order. Returns each old
+    /// person's new id, `None` for those who left.
+    pub fn remove_households(&mut self, leaving: &[bool]) -> Vec<Option<PersonId>> {
+        let mut new_hh = vec![None; self.hh_home.len()];
+        let mut next = 0 as HouseholdId;
+        for (h, slot) in new_hh.iter_mut().enumerate() {
+            if !leaving.get(h).copied().unwrap_or(false) {
+                *slot = Some(next);
+                next += 1;
+            }
+        }
+        let kept: Vec<Option<PersonId>> = new_hh.clone();
+        fn keep<T>(v: &mut Vec<T>, map: &[Option<u32>]) {
+            let mut i = 0;
+            v.retain(|_| {
+                let keep = map[i].is_some();
+                i += 1;
+                keep
+            });
+        }
+        keep(&mut self.hh_home, &kept);
+        keep(&mut self.hh_income, &kept);
+        keep(&mut self.hh_cars, &kept);
+        let mut map = Vec::with_capacity(self.p_household.len());
+        let mut next_p = 0 as PersonId;
+        for &h in &self.p_household {
+            if new_hh[h as usize].is_some() {
+                map.push(Some(next_p));
+                next_p += 1;
+            } else {
+                map.push(None);
+            }
+        }
+        keep(&mut self.p_household, &map);
+        for h in &mut self.p_household {
+            *h = new_hh[*h as usize].expect("kept person in a kept household");
+        }
+        keep(&mut self.p_age, &map);
+        keep(&mut self.p_role, &map);
+        keep(&mut self.p_work, &map);
+        keep(&mut self.p_school, &map);
+        keep(&mut self.p_plan, &map);
+        keep(&mut self.p_away, &map);
+        map
+    }
+
     pub fn extend(&mut self, other: Population) {
         let offset = self.household_count() as HouseholdId;
         self.hh_home.extend(other.hh_home);
@@ -355,6 +402,37 @@ mod tests {
         assert_eq!(a.household_count(), ha + 5);
         let p = a.person(pa as PersonId);
         assert_eq!(a.household(p.household).home, first_b_home);
+    }
+
+    #[test]
+    fn removing_households_keeps_everyone_else_intact() {
+        let mut pop = generate(&spec(40), 3);
+        let before = pop.clone();
+        let leaving: Vec<bool> = (0..40).map(|h| h % 3 == 0).collect();
+        let map = pop.remove_households(&leaving);
+        assert_eq!(pop.household_count(), 40 - 14);
+        assert_eq!(map.len(), before.person_count());
+        // Every person who stayed has the same age, work and home as before.
+        for (old, new) in map.iter().enumerate() {
+            let old_hh = before.p_household[old] as usize;
+            match new {
+                None => assert!(leaving[old_hh]),
+                Some(p) => {
+                    assert!(!leaving[old_hh]);
+                    let (a, b) = (before.person(old as PersonId), pop.person(*p));
+                    assert_eq!((a.age, a.work, a.school), (b.age, b.work, b.school));
+                    assert_eq!(before.hh_home[old_hh], pop.hh_home[b.household as usize]);
+                    assert_eq!(
+                        before.hh_income[old_hh],
+                        pop.hh_income[b.household as usize]
+                    );
+                }
+            }
+        }
+        let kept = map.iter().filter(|p| p.is_some()).count();
+        assert_eq!(pop.person_count(), kept);
+        assert_eq!(pop.p_plan.len(), kept);
+        assert_eq!(pop.p_away.len(), kept);
     }
 
     #[test]

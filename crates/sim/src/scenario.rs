@@ -506,7 +506,7 @@ fn place_public_near(c: &mut City, at: [f32; 2], kind: lc_land::Public) -> Optio
 fn bare_grids_stay_small_towns() -> Scenario {
     Scenario {
         name: "bare_grids_stay_small_towns",
-        description: "The sandbox grid of plain streets, starting with the export jobs the region sends any small town, grown for 120 days twice. Left bare, it grows to a small town of 3,000 to 5,000 people within 60 days and then stops: its firms find nothing to expand for, so the export base never grows and the town has at most 5% more people on day 120 than on day 60. With a school, a clinic and a park built near the middle on day 20, families who want them draw firms, so the export base grows and the town ends at least a fifth bigger.",
+        description: "The sandbox grid of plain streets, starting with the export jobs the region sends any small town, grown for 120 days twice. Left bare, it grows to a small town of 3,000 to 5,000 people within 60 days and then declines: its firms find nothing to stay for and slowly drift away, the households whose work goes with them move out, and by day 120 the town has at least 5% fewer people than on day 60 and at least 5% of its homes stand empty. With a school, a clinic and a park built near the middle on day 20, families who want them draw firms, so the export base grows and the town ends at least a fifth bigger than on day 60.",
         seed: 81,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -544,6 +544,12 @@ fn bare_grids_stay_small_towns() -> Scenario {
                     c.base_jobs as f64 / crate::SMALL_TOWN_BASE_JOBS as f64,
                 );
                 m.set(&format!("{label}_draw"), c.measure_draw(&loc) as f64);
+                let homes: f32 = c.vacant_homes().iter().sum::<f32>()
+                    + c.population.household_count() as f32;
+                m.set(
+                    &format!("{label}_vacancy"),
+                    c.vacant_homes().iter().sum::<f32>() as f64 / homes.max(1.0) as f64,
+                );
             }
             m
         },
@@ -553,16 +559,25 @@ fn bare_grids_stay_small_towns() -> Scenario {
             if !(3_000.0..=5_000.0).contains(&peak) {
                 return Err(format!("the bare grid has {peak:.0} people on day 60"));
             }
-            if end > peak * 1.05 || g("bare_base_job_growth") > 1.0 {
+            if end > peak * 0.95 || g("bare_base_job_growth") >= 1.0 {
                 return Err(format!(
-                    "the bare grid keeps growing: {peak:.0} people on day 60, {end:.0} on day 120, export base x{:.2}",
+                    "the bare grid does not decline: {peak:.0} people on day 60, {end:.0} on day 120, export base x{:.2}",
                     g("bare_base_job_growth")
                 ));
             }
-            if g("served_base_job_growth") <= 1.0 || g("served_people") < 1.2 * end {
+            if g("bare_vacancy") < 0.05 {
                 return Err(format!(
-                    "a school, clinic and park leave the town at {:.0} people against {end:.0} bare, export base x{:.2}",
+                    "only {:.1}% of the bare grid's homes stand empty",
+                    g("bare_vacancy") * 100.0
+                ));
+            }
+            if g("served_base_job_growth") <= 1.0
+                || g("served_people") < 1.2 * g("served_people_day_60")
+            {
+                return Err(format!(
+                    "a school, clinic and park leave the town at {:.0} people on day 120 against {:.0} on day 60, export base x{:.2}",
                     g("served_people"),
+                    g("served_people_day_60"),
                     g("served_base_job_growth")
                 ));
             }
