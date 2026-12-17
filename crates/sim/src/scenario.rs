@@ -276,6 +276,8 @@ pub fn all() -> Vec<Scenario> {
         oversized_grids_leave_their_edges_empty(),
         tram_brings_walk_ups(),
         amenity_brings_wealth_access_brings_density(),
+        new_towns_start_low(),
+        growth_levels_off_at_its_limits(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -537,6 +539,132 @@ fn drawn_grid(seed: u64, km: f32) -> City {
         c.draw_street([at, -half], [at, half], crate::StreetKind::Local);
     }
     c
+}
+
+fn growth_levels_off_at_its_limits() -> Scenario {
+    Scenario {
+        name: "growth_levels_off_at_its_limits",
+        description: "The small town on a 2.4 km grid of local streets, grown for 20 days, then once left as it is, once given a full set of town services (a school, a clinic and a park in each quarter of town), and once given a tram system (three lines 800 m apart, a tram every 10 minutes, stops every 400 m). Towns grow toward the most their limits let them hold, not at a fixed rate: the bare town peaks early and drifts down; the services lift it by about half again over the bare peak; the trams, which put the region's jobs and workers within reach without a car, lift it at least twice as far. Each levels off: between day 120 and day 150 none changes by more than 5%.",
+        seed: 89,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_land::Public;
+            let mut m = Metrics::default();
+            for label in ["bare", "services", "trams"] {
+                let mut c = drawn_grid(city.seed, 2.4);
+                let mut peak = 0usize;
+                for _ in 0..20 {
+                    c.grow_day(0.1);
+                    peak = peak.max(c.population.person_count());
+                }
+                if label == "bare" {
+                    m.set("bare_peak_by_day_20", peak as f64);
+                }
+                let at = [-800.0f32, 0.0, 800.0];
+                if label == "services" {
+                    for x in [-600.0f32, 600.0] {
+                        for y in [-600.0f32, 600.0] {
+                            place_public_near(&mut c, [x - 100.0, y], Public::School);
+                            place_public_near(&mut c, [x + 100.0, y], Public::Clinic);
+                            place_public_near(&mut c, [x, y - 100.0], Public::Park);
+                        }
+                    }
+                }
+                if label == "trams" {
+                    for (i, &y) in at.iter().enumerate() {
+                        let map = c.street_map.as_ref().unwrap();
+                        let stops: Vec<u32> = (0..=6)
+                            .map(|k| map.nearest_node([-1_200.0 + k as f32 * 400.0, y], 1.0).unwrap())
+                            .collect();
+                        assert!(c.place_station(stops[0], Vehicle::Tram).is_some());
+                        assert!(c.add_line(crate::LineSpec {
+                            name: format!("Tram {i}"),
+                            vehicle: Vehicle::Tram,
+                            stops,
+                            headway_min: 10,
+                        }));
+                    }
+                }
+                for day in 21..=150 {
+                    c.grow_day(0.1);
+                    if [60, 90, 120, 150].contains(&day) {
+                        m.set(&format!("{label}_people_day_{day}"), c.population.person_count() as f64);
+                    }
+                }
+                m.set(&format!("{label}_base_jobs"), c.base_jobs as f64);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let bare = g("bare_peak_by_day_20");
+            for label in ["bare", "services", "trams"] {
+                let (late, last) = (g(&format!("{label}_people_day_120")), g(&format!("{label}_people_day_150")));
+                if (last - late).abs() > 0.05 * last {
+                    return Err(format!("the {label} town still moves: {late:.0} people on day 120, {last:.0} on day 150"));
+                }
+            }
+            let services = g("services_people_day_150") / bare;
+            if !(1.25..=1.8).contains(&services) {
+                return Err(format!("town services take the town to {services:.2} times its bare peak"));
+            }
+            let trams = g("trams_people_day_150") / bare;
+            if !(2.0..=3.0).contains(&trams) {
+                return Err(format!("trams take the town to {trams:.2} times its bare peak"));
+            }
+            if g("bare_people_day_150") > bare {
+                return Err("the bare town keeps growing".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+fn new_towns_start_low() -> Scenario {
+    Scenario {
+        name: "new_towns_start_low",
+        description: "A 4 km grid of local streets every 200 m drawn on a blank map and left alone for 40 days. A new town competes with the region for its first tenants, so its first buildings are let near the region's rents rather than at the scarcity rents of an empty market: nothing over 4 floors goes up in the first week (six-storey blocks did on day 1). Taller buildings still come as the town fills and rents rise: by day 40 at least a tenth of its buildings have 4 floors or more.",
+        seed: 88,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut c = drawn_grid(city.seed, 4.0);
+            let (mut peak, mut floors_week_1) = (0usize, 0u8);
+            for day in 1..=40u32 {
+                c.grow_day(0.1);
+                peak = peak.max(c.population.person_count());
+                if day <= 7 {
+                    let most = c.land.buildings.iter().map(|b| b.floors).max().unwrap_or(0);
+                    floors_week_1 = floors_week_1.max(most);
+                }
+            }
+            let mut m = Metrics::default();
+            m.set("most_floors_week_1", floors_week_1 as f64);
+            m.set("peak_people", peak as f64);
+            m.set(
+                "tall_share_day_40",
+                c.land.buildings.iter().filter(|b| b.floors >= 4).count() as f64
+                    / c.land.buildings.len().max(1) as f64,
+            );
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("most_floors_week_1") > 4.0 {
+                return Err(format!("a {:.0}-storey building goes up in the first week", g("most_floors_week_1")));
+            }
+            if g("tall_share_day_40") < 0.1 {
+                return Err(format!(
+                    "the town never builds up: {:.0}% of its buildings have 4 floors or more on day 40",
+                    100.0 * g("tall_share_day_40")
+                ));
+            }
+            Ok(())
+        },
+    }
 }
 
 fn amenity_brings_wealth_access_brings_density() -> Scenario {
@@ -869,6 +997,7 @@ fn schools_draw_families() -> Scenario {
                     if day == 61 {
                         // The town's biggest exporter closes half its jobs.
                         c.base_jobs /= 2;
+                        c.founding_base_jobs /= 2;
                     }
                     c.grow_day(0.1);
                     if day == 60 {
@@ -927,7 +1056,7 @@ fn schools_draw_families() -> Scenario {
 fn jams_slow_growth() -> Scenario {
     Scenario {
         name: "jams_slow_growth",
-        description: "The sandbox town (export jobs for a town of about 20,000) with a school, a clinic and two parks in the middle, lived in day by day for 70 days twice: once as it is, once cut by a railway just off the middle that cars cross on one one-lane street only (people on foot or bike cross at every street). A town spread over a grid queues little, but as this one passes 20,000 people the traffic between its halves outgrows the crossing, so drives take longer than on empty streets (red lights included) over days 61 to 70 and firms, whose staff and goods sit in the jams, expand more slowly: the export base grows less and the town has at least 5% fewer people on day 70.",
+        description: "The sandbox town (export jobs for a town of about 25,000) with a school, a clinic and two parks in the middle, lived in day by day for 70 days twice: once as it is, once cut by a railway just off the middle that cars cross on one one-lane street only (people on foot or bike cross at every street). A town spread over a grid queues little, but as this one passes 20,000 people the traffic between its halves outgrows the crossing, so drives take longer than on empty streets (red lights included) over days 61 to 70 and firms, whose staff and goods sit in the jams, expand more slowly: the export base grows less and the town has at least 5% fewer people on day 70.",
         seed: 82,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -937,6 +1066,8 @@ fn jams_slow_growth() -> Scenario {
             for railway in [false, true] {
                 let label = if railway { "railway" } else { "open" };
                 let mut c = sandbox_town(city.seed);
+                // Export jobs for a town that outgrows one crossing.
+                c.base_jobs = 4_000;
                 let base = c.base_jobs as f64;
                 if railway {
                     // A railway between rows 21 and 22 that cars cross on
@@ -995,7 +1126,7 @@ fn jams_slow_growth() -> Scenario {
 fn bare_grids_stay_small_towns() -> Scenario {
     Scenario {
         name: "bare_grids_stay_small_towns",
-        description: "The sandbox grid of plain streets, starting with the export jobs the region sends any small town, grown for 120 days twice. Left bare, it grows to a small town of 3,000 to 5,000 people within 60 days and then declines: its firms find nothing to stay for and slowly drift away, the households whose work goes with them move out, and by day 120 the town has at least 5% fewer people than on day 60 and at least 5% of its homes stand empty. Houses left empty for a month come down, so it also has at least 3% fewer buildings than on day 60. With a school, a clinic and a park built near the middle on day 20, families who want them draw firms, so the export base grows and the town ends at least a fifth bigger than on day 60.",
+        description: "The sandbox grid of plain streets, starting with the export jobs the region sends any small town, grown for 120 days twice. Left bare, it grows to a small town of 3,000 to 5,000 people within 60 days and then declines: its firms find nothing to stay for and slowly drift away, the households whose work goes with them move out, and by day 120 the town has at least 5% fewer people than on day 60 and at least 5% of its homes stand empty. Houses left empty for a month come down, so it also has at least 3% fewer buildings than on day 60. With a school, a clinic and a park built near the middle on day 20, families who want them draw firms, so the export base grows and on day 120 the town is at least a fifth bigger than the one left bare. It levels off there rather than growing on: a few buildings lift what the town can hold, not how fast it grows forever.",
         seed: 81,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -1063,12 +1194,12 @@ fn bare_grids_stay_small_towns() -> Scenario {
                 ));
             }
             if g("served_base_job_growth") <= 1.0
-                || g("served_people") < 1.2 * g("served_people_day_60")
+                || g("served_people") < 1.2 * g("bare_people")
             {
                 return Err(format!(
-                    "a school, clinic and park leave the town at {:.0} people on day 120 against {:.0} on day 60, export base x{:.2}",
+                    "a school, clinic and park leave the town at {:.0} people on day 120 against {:.0} left bare, export base x{:.2}",
                     g("served_people"),
-                    g("served_people_day_60"),
+                    g("bare_people"),
                     g("served_base_job_growth")
                 ));
             }

@@ -68,6 +68,12 @@ pub struct City {
     /// keeps at least half of them (see [`City::grow_economy`]).
     #[serde(default)]
     pub peak_base_jobs: u32,
+    /// Export jobs the region sent the town when it was founded: what any
+    /// town gets. What the town offers firms lifts the most it can hold
+    /// above this (see [`City::base_ceiling`]). 0 until the first day's
+    /// growth, which takes the base as it stands then (as in older saves).
+    #[serde(default)]
+    pub founding_base_jobs: u32,
     /// Money the city has in hand; below 0, its debt (see
     /// [`City::keep_books`]). A new town starts with [`STARTING_FUNDS`].
     #[serde(default = "starting_funds")]
@@ -204,17 +210,23 @@ impl std::fmt::Debug for StaticRouters {
 /// many small towns.
 pub const REGIONAL_SHARE: f64 = 0.5;
 
-/// Daily growth of the export base, spread over the development rounds
-/// (see [`DEVELOP_HOURS`]), in a town that draws firms (see
-/// [`FULL_DRAW`]), while they find the workers they need (see
+/// Fastest the export base grows in a day, as a share of itself, while
+/// it is well below the most the town can hold (see
 /// [`City::grow_economy`]).
-pub const BASE_GROWTH_PER_DAY: f32 = 0.01;
-/// Draw (see [`City::measure_draw`]) at which export firms expand at the
-/// full [`BASE_GROWTH_PER_DAY`]: schools and clinics within a walk of
-/// every home, or frequent transit by every home.
-pub const FULL_DRAW: f32 = 0.25;
-/// Draw of schools, libraries and clinics within a walk of every home.
-pub const SERVICE_DRAW: f32 = 0.25;
+pub const BASE_GROWTH_PER_DAY: f32 = 0.02;
+/// Share of the gap between the export base and the most the town can
+/// hold (see [`City::base_ceiling`]) that closes each day: firms come
+/// quickly to a town with room for them and slowly as it fills.
+pub const BASE_CLOSE_PER_DAY: f32 = 0.04;
+/// Export jobs a town that offers firms nothing beyond any town in the
+/// region can hold, as a share of those it was founded with: a bare grid
+/// of streets loses about two in five of them.
+pub const BARE_CEILING: f32 = 0.6;
+/// Draw of schools, libraries and clinics within a walk of every home:
+/// with parks too, a full set of town services holds a quarter more
+/// export jobs than the town was founded with, and its own staff and
+/// the families it draws add more people still.
+pub const SERVICE_DRAW: f32 = 0.5;
 /// How well schools, libraries and clinics within a walk serve the homes
 /// at `node`: their floor space after the decay with walking time, as a
 /// share of [`SERVED_FLOOR_M2`], at most 1.
@@ -246,14 +258,16 @@ pub const MAX_SERVICE_CUT: f32 = 0.3;
 pub const AUSTERITY_DAYS: f32 = 60.0;
 
 /// Draw of a park within a walk of every home.
-pub const PARK_DRAW: f32 = 0.1;
-/// Draw a town loses for each unit of delay on its roads (see
-/// [`DayStats::congestion_index`]): where yesterday's drives took half
-/// as long again as on empty streets, it loses 0.25, as much as a school
-/// by every home gains. Firms expand where staff and goods get through.
-pub const JAM_DRAW: f32 = 0.5;
-/// Draw of a frequent transit stop within a walk of every home.
-pub const TRANSIT_DRAW: f32 = 0.25;
+pub const PARK_DRAW: f32 = 0.15;
+/// Share of the export jobs a town can hold that it loses for each unit
+/// of delay on its roads (see [`DayStats::jam_delay`]): where
+/// yesterday's drives took 40% longer than on quiet streets, it holds
+/// 30% fewer. Firms settle where staff and goods get through.
+pub const JAM_DRAW: f32 = 0.75;
+/// Draw of a frequent transit stop within a walk of every home: frequent
+/// transit puts the region's jobs and workers within reach without a
+/// car, the biggest single lift a town can get.
+pub const TRANSIT_DRAW: f32 = 2.1;
 /// Civic floor space a home must reach on foot, after the decay with
 /// walking time (see [`access::services_on_foot`]), to count as served:
 /// a small school about ten minutes' walk away.
@@ -279,9 +293,9 @@ pub const FREQUENT_HEADWAY_MIN: u32 = 15;
 /// sends any small town. A bare grid of streets grows to 3,000 to 5,000
 /// people on them, and anything more the player must draw.
 pub const SMALL_TOWN_BASE_JOBS: u32 = 700;
-/// Daily loss of export jobs in a town that draws nothing (see
-/// [`City::grow_economy`]): about 30% over 90 days, as firms that
-/// cannot find what they need elsewhere in the region drift away.
+/// Fastest the export base shrinks in a day, as a share of itself, in a
+/// town holding more than it can (see [`City::grow_economy`]): firms
+/// drift away slowly.
 pub const BASE_DECLINE_PER_DAY: f32 = 0.004;
 /// Days a building of homes stands with nobody living in it before its
 /// owner gives up and it comes down, leaving the lot free.
@@ -488,6 +502,7 @@ impl City {
             costs: Costs::default(),
             base_jobs: 0,
             peak_base_jobs: 0,
+            founding_base_jobs: 0,
             treasury: STARTING_FUNDS,
             austerity: 0.0,
             appeal: 1.0,
@@ -1116,8 +1131,8 @@ impl City {
     /// ([`SERVICE_DRAW`] if all have, see [`SERVED_FLOOR_M2`]), with a
     /// park within a walk ([`PARK_DRAW`], see [`NEARBY_PARK_M2`]), and
     /// with a frequent transit stop within a walk ([`TRANSIT_DRAW`], see
-    /// [`TRANSIT_WALK_M`]), less what yesterday's jams cost
-    /// ([`JAM_DRAW`]); never below 0.
+    /// [`TRANSIT_WALK_M`]). Jams are counted apart, in
+    /// [`City::base_ceiling`].
     pub fn measure_draw(&self, loc: &Location) -> f32 {
         let n = self.network.node_count();
         let homes = self.land.units_by_node(Use::Housing, n);
@@ -1151,10 +1166,17 @@ impl City {
                 .iter()
                 .any(|s| (s[0] - x).hypot(s[1] - y) <= TRANSIT_WALK_M)
         };
-        let offer = SERVICE_DRAW * share(&served)
-            + PARK_DRAW * share(&park)
-            + TRANSIT_DRAW * share(&transit);
-        (offer - JAM_DRAW * self.jam_delay()).max(0.0)
+        SERVICE_DRAW * share(&served) + PARK_DRAW * share(&park) + TRANSIT_DRAW * share(&transit)
+    }
+
+    /// The most export jobs the town can hold with the given draw (see
+    /// [`City::measure_draw`]): those it was founded with times
+    /// [`BARE_CEILING`] plus the draw, less [`JAM_DRAW`] of that for each
+    /// unit of yesterday's delay on its roads (at most three quarters).
+    /// Lifting one limit lets the town grow until the next one binds.
+    pub fn base_ceiling(&self, draw: f32) -> f32 {
+        let jams = (1.0 - JAM_DRAW * self.jam_delay()).max(0.25);
+        self.founding_base_jobs as f32 * (BARE_CEILING + draw) * jams
     }
 
     /// Yesterday's [`DayStats::jam_delay`] (0 before any day of traffic
@@ -1163,34 +1185,37 @@ impl City {
         self.last_day.as_ref().map_or(0.0, |d| d.jam_delay() as f32)
     }
 
-    /// Export firms expand where the town draws them (see
-    /// [`City::measure_draw`]) and they can hire, and drift away from a
-    /// town that offers them little. Each day the base changes by
-    /// [`BASE_GROWTH_PER_DAY`] times the draw's share of [`FULL_DRAW`]
-    /// (at most all of it), less [`BASE_DECLINE_PER_DAY`] times the rest,
-    /// in the day's first round: a bare grid of streets slowly loses
-    /// firms, and one that draws a sixth of the full amount holds steady.
-    /// Firms grow or drift away only once nearly every job in town is
-    /// filled, and never shrink below half the most the town has had.
+    /// Export firms come to a town until it holds as many as it can (see
+    /// [`City::base_ceiling`]), and drift away from one holding more. Each
+    /// day, in the day's first round, the base closes
+    /// [`BASE_CLOSE_PER_DAY`] of the gap, growing by at most
+    /// [`BASE_GROWTH_PER_DAY`] and shrinking by at most
+    /// [`BASE_DECLINE_PER_DAY`] of itself. Firms grow or drift away only
+    /// once nearly every job in town is filled, and never shrink below
+    /// half the most the town has had.
     fn grow_economy(&mut self, openings: f32, draw: f32) {
         if self.base_jobs == 0 {
             return;
         }
+        if self.founding_base_jobs == 0 {
+            self.founding_base_jobs = self.base_jobs;
+        }
+        self.peak_base_jobs = self.peak_base_jobs.max(self.base_jobs);
         let wanted: f32 = self.job_demand().iter().sum();
-        let pace = (draw / FULL_DRAW).clamp(0.0, 1.0);
-        let mut rate = BASE_GROWTH_PER_DAY * pace - BASE_DECLINE_PER_DAY * (1.0 - pace);
         if openings > MAX_JOB_VACANCY * wanted {
             // A town still filling its jobs is still growing: firms wait
             // for workers before expanding, and none give up on it yet.
-            rate = 0.0;
+            return;
         }
-        self.peak_base_jobs = self.peak_base_jobs.max(self.base_jobs);
+        let base = self.base_jobs as f32;
+        let gap = self.base_ceiling(draw) - base;
         // Whole jobs: a change too slight to make half a job a day makes
         // none.
-        let change = (self.base_jobs as f32 * rate).round();
+        let change = (BASE_CLOSE_PER_DAY * gap)
+            .clamp(-BASE_DECLINE_PER_DAY * base, BASE_GROWTH_PER_DAY * base)
+            .round();
         let floor = self.peak_base_jobs / 2;
-        self.base_jobs =
-            ((self.base_jobs as f32 + change).max(0.0) as u32).max(floor.min(self.base_jobs));
+        self.base_jobs = ((base + change).max(0.0) as u32).max(floor.min(self.base_jobs));
         self.peak_base_jobs = self.peak_base_jobs.max(self.base_jobs);
     }
 
@@ -2330,6 +2355,7 @@ impl City {
             &self.build_rules,
             &market,
             parcel,
+            self.day() as u32,
         ))
     }
 
