@@ -229,6 +229,10 @@ pub struct Location {
     /// Road traffic noise at each node, dB (see `lc_sim::noise`); empty
     /// where it has not been measured.
     pub noise_db: Vec<f32>,
+    /// How close each node is to a frequent transit stop, 0..1: 1 at the
+    /// stop, falling to 0 a short walk away (see `lc_sim::City::walk_stops`);
+    /// empty where the city runs no frequent line.
+    pub walk_stops: Vec<f32>,
 }
 
 impl Location {
@@ -272,6 +276,13 @@ pub const MAX_COMMERCIAL_PARKING: f32 = 3.5;
 /// line with the 8 to 20% that homes facing a park fetch.
 pub const PARK_RENT: f32 = 40.0;
 
+/// What a frequent transit stop at the door (1 in
+/// [`Location::walk_stops`]) adds to the yearly rent of a m² of home: on
+/// top of the jobs it brings within reach, a stop by the door takes you
+/// anywhere along the line without a car. Hedonic studies find homes
+/// near rail and tram stops fetch 5 to 20% more.
+pub const STOP_RENT: f32 = 25.0;
+
 /// What schools, libraries and clinics scoring 1 in
 /// [`Location::walk_services`] add to the yearly rent of a m² of home
 /// nearby: families pay for a good school within a walk.
@@ -309,8 +320,13 @@ pub fn location_premium(loc: &Location, node: usize) -> [f32; 5] {
     let parks = loc.walk_parks.get(node).copied().unwrap_or(0.0);
     // So is a school, library and doctor within a walk.
     let services = loc.walk_services.get(node).copied().unwrap_or(0.0);
-    let housing =
-        80.0 * loc.household_jobs(node) + 60.0 * wr + PARK_RENT * parks + SERVICE_RENT * services;
+    // And a frequent stop close by.
+    let stop = loc.walk_stops.get(node).copied().unwrap_or(0.0);
+    let housing = 80.0 * loc.household_jobs(node)
+        + 60.0 * wr
+        + PARK_RENT * parks
+        + SERVICE_RENT * services
+        + STOP_RENT * stop;
     // Shops live on foot traffic.
     let retail = 300.0 * wp;
     // Offices want access to a large labour pool and to each other.
@@ -1173,6 +1189,7 @@ mod tests {
             walk_parks: Vec::new(),
             walk_services: Vec::new(),
             noise_db: Vec::new(),
+            walk_stops: Vec::new(),
         }
     }
 
