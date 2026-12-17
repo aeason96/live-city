@@ -541,7 +541,7 @@ fn drawn_grid(seed: u64, km: f32) -> City {
 fn tram_brings_walk_ups() -> Scenario {
     Scenario {
         name: "tram_brings_walk_ups",
-        description: "The small town on a 2.4 km grid of local streets, grown for 30 days, then once left as it is and once given a tram every 10 minutes along its middle street, stops every 400 m. Rents near the stops rise at once (homes by a frequent stop earn up to STOP_RENT more). The stalled town first refills its own spare jobs, so building restarts a few days in and the first walk-ups (blocks of flats of three floors or more) go up within 10 days: at least two more within 300 m of a stop by day 40 than in the town without the tram, and at least ten more by day 90. Frequent transit by many homes also draws firms, so on day 90 the tram town has at least a tenth more people.",
+        description: "The small town on a 2.4 km grid of local streets, grown for 30 days, then once left as it is and once given a tram every 10 minutes along its middle street, stops every 400 m. The tram brings jobs within reach without a car and draws firms. The stalled town first refills its own spare jobs, so building restarts a few days in and the first walk-ups (blocks of flats of three floors or more) go up within 10 days: at least two more within 300 m of a stop by day 40 than in the town without the tram, and at least ten more by day 90. Frequent transit by many homes also draws firms, so on day 90 the tram town has at least a tenth more people.",
         seed: 86,
         seeds: GROWTH_SEEDS,
         days: 0,

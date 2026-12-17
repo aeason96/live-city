@@ -865,34 +865,8 @@ impl City {
             walk_parks: self.walk_parks(),
             walk_services: self.walk_services(),
             noise_db: self.noise_db(),
-            walk_stops: self.walk_stops(),
         }
         .with_margin(self.land.parcels.iter().map(|p| p.node as usize))
-    }
-
-    /// How close every node is to a stop of a frequent line (one every
-    /// [`FREQUENT_HEADWAY_MIN`] or better): 1 at the stop, falling in a
-    /// straight line to 0 at [`TRANSIT_WALK_M`]. Empty when the city runs
-    /// no frequent line.
-    pub fn walk_stops(&self) -> Vec<f32> {
-        let pos = self.network.positions();
-        let stops: Vec<[f32; 2]> = self
-            .lines
-            .iter()
-            .filter(|l| l.headway_min <= FREQUENT_HEADWAY_MIN)
-            .flat_map(|l| l.stops.iter().map(|&s| pos[s as usize]))
-            .collect();
-        if stops.is_empty() {
-            return Vec::new();
-        }
-        pos.iter()
-            .map(|&[x, y]| {
-                stops
-                    .iter()
-                    .map(|s| 1.0 - (s[0] - x).hypot(s[1] - y) / TRANSIT_WALK_M)
-                    .fold(0.0f32, f32::max)
-            })
-            .collect()
     }
 
     /// Parks within a short walk of every node, scored (see
