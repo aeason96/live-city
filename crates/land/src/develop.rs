@@ -761,6 +761,17 @@ fn site_rent(
     rent
 }
 
+/// Days after it was started that a building is too new to tear down:
+/// its owner has just paid for it and its tenants have just moved in,
+/// however much rents have risen since.
+pub const MIN_REBUILD_AGE_DAYS: u32 = 10;
+
+/// Whether the building is too new to give way on `day` (see
+/// [`MIN_REBUILD_AGE_DAYS`]).
+fn too_new(old: &Building, day: u32) -> bool {
+    day < old.built_day + MIN_REBUILD_AGE_DAYS
+}
+
 /// Demolition and clearing cost per m² of the floor area torn down.
 pub const DEMOLITION_COST_M2: f32 = 150.0;
 
@@ -975,6 +986,7 @@ pub fn appraise(
     rules: &BuildRules,
     market: &Market,
     p: usize,
+    day: u32,
 ) -> Appraisal {
     let (scarce, priced) = Stock::of(land).pricing(market);
     let priced = lot_market(&priced, loc, land, p);
@@ -1006,7 +1018,10 @@ pub fn appraise(
     let verdict = match (standing, proposal) {
         (Some(old), _) if old.public.is_some() => Verdict::Public,
         (Some(old), Some(prop))
-            if pays && !held && replacing_pays(&prop, &old, &rent, market, need) =>
+            if pays
+                && !held
+                && !too_new(&old, day)
+                && replacing_pays(&prop, &old, &rent, market, need) =>
         {
             Verdict::WouldReplace
         }
@@ -1166,7 +1181,9 @@ pub fn develop(
         // Redevelop only if the new building is worth far more than the old.
         if let Some(old) = land.occupant[p] {
             let old = land.buildings[old as usize];
-            if !replacing_pays(&prop, &old, &rent, market, required_margin_at(market, p)) {
+            if too_new(&old, day)
+                || !replacing_pays(&prop, &old, &rent, market, required_margin_at(market, p))
+            {
                 continue;
             }
             stock.add(&old, -1.0);
@@ -1350,7 +1367,7 @@ mod tests {
                         public: None,
                     });
                     let loc = flat_location(2, access);
-                    let a = appraise(&land, &loc, &rules, &market, 0);
+                    let a = appraise(&land, &loc, &rules, &market, 0, 100);
                     seen.insert(a.verdict.name());
                     develop(&mut land, &loc, &rules, &market, 1.0, 0, round);
                     let built = land.occupant[0].map(|b| land.buildings[b as usize]);
@@ -1367,7 +1384,7 @@ mod tests {
                         v => panic!("an empty lot appraised as {v:?}"),
                     }
                     if let Some(b) = built {
-                        let again = appraise(&land, &loc, &rules, &market, 0);
+                        let again = appraise(&land, &loc, &rules, &market, 0, 100);
                         assert_eq!(again.standing.map(|s| s.floors), Some(b.floors));
                         assert!(matches!(
                             again.verdict,
@@ -1400,7 +1417,7 @@ mod tests {
         assert_eq!(report.built, 0);
         assert!(land.buildings.iter().all(|b| b.is_park()));
         assert_eq!(
-            appraise(&land, &loc, &BuildRules::default(), &market, 0).verdict,
+            appraise(&land, &loc, &BuildRules::default(), &market, 0, 100).verdict,
             Verdict::Public
         );
         // Parks nearby lift home rents and nothing else.

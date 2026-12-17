@@ -2355,6 +2355,7 @@ impl City {
             &self.build_rules,
             &market,
             parcel,
+            self.day() as u32,
         ))
     }
 
