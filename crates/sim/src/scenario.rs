@@ -542,7 +542,7 @@ fn drawn_grid(seed: u64, km: f32) -> City {
 fn amenity_brings_wealth_access_brings_density() -> Scenario {
     Scenario {
         name: "amenity_brings_wealth_access_brings_density",
-        description: "The small town on a 2.4 km grid of local streets, grown for 20 days. Then a park, a school and a clinic go up 800 m east of the middle with no transit near, and a tram every 10 minutes runs from the middle 800 m west with stops every 400 m. By day 90, of the homes built since day 20 within 300 m of each place, more are large houses near the park than near the tram's far stop, and the buildings with homes near the tram stand taller: rich households pay most for quiet and green, everyone pays for access.",
+        description: "The small town on a 2.4 km grid of local streets, grown for 20 days. Then a park, a school and a clinic go up 800 m east of the middle with no transit near, and a tram every 10 minutes runs from the middle 800 m west with stops every 400 m. By day 90, of the homes built since day 20 within 300 m of each place, a larger share are large houses near the park than near the tram's far stop, and near the stop more homes stand on each hectare of lot: rich households pay most for green space and a good school (large homes there let for up to half as much again), everyone pays for access.",
         seed: 87,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -590,15 +590,24 @@ fn amenity_brings_wealth_access_brings_density() -> Scenario {
                     })
                     .collect();
                 let homes = |b: &&lc_land::Building| {
-                    (b.floor_m2[Use::Housing.index()] / b.home_m2.max(1.0)) as f64
+                    let per_home = if b.has_large_homes() {
+                        b.home_m2
+                    } else {
+                        Use::Housing.m2_per_unit()
+                    };
+                    (b.floor_m2[Use::Housing.index()] / per_home) as f64
                 };
                 let all: f64 = near.iter().map(homes).sum();
                 let large: f64 = near.iter().filter(|b| b.has_large_homes()).map(homes).sum();
                 m.set(&format!("{label}_new_homes"), all);
                 m.set(&format!("{label}_large_home_share"), large / all.max(1.0));
+                let lot_m2: f64 = near
+                    .iter()
+                    .map(|b| c.land.parcels[b.parcel as usize].area_m2 as f64)
+                    .sum();
                 m.set(
-                    &format!("{label}_mean_floors"),
-                    near.iter().map(|b| b.floors as f64).sum::<f64>() / near.len().max(1) as f64,
+                    &format!("{label}_homes_per_hectare"),
+                    all / (lot_m2 / 10_000.0).max(1e-6),
                 );
             }
             m
@@ -612,11 +621,11 @@ fn amenity_brings_wealth_access_brings_density() -> Scenario {
                     g("stop_large_home_share") * 100.0
                 ));
             }
-            if g("stop_mean_floors") <= g("leafy_mean_floors") {
+            if g("stop_homes_per_hectare") <= g("leafy_homes_per_hectare") {
                 return Err(format!(
-                    "the tram stop does not build taller: {:.1} floors near it, {:.1} near the park",
-                    g("stop_mean_floors"),
-                    g("leafy_mean_floors")
+                    "the tram stop does not build denser: {:.0} homes a hectare near it, {:.0} near the park",
+                    g("stop_homes_per_hectare"),
+                    g("leafy_homes_per_hectare")
                 ));
             }
             Ok(())
