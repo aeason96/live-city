@@ -270,6 +270,7 @@ pub fn all() -> Vec<Scenario> {
         people_move_into_finished_buildings(),
         houses_fill_the_edge(),
         bare_grids_stay_small_towns(),
+        jams_slow_growth(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -503,6 +504,89 @@ fn place_public_near(c: &mut City, at: [f32; 2], kind: lc_land::Public) -> Optio
     c.set_public(lot, Some(kind)).then_some(lot)
 }
 
+/// Builds a school, a clinic and two parks near the middle of the
+/// sandbox grid.
+fn serve_the_middle(c: &mut City) {
+    use lc_land::Public;
+    let centre = 20.0 * 100.0;
+    for (kind, dx, dy) in [
+        (Public::School, -150.0, 0.0),
+        (Public::Clinic, 150.0, 0.0),
+        (Public::Park, 0.0, -150.0),
+        (Public::Park, 0.0, 150.0),
+    ] {
+        place_public_near(c, [centre + dx, centre + dy], kind);
+    }
+}
+
+fn jams_slow_growth() -> Scenario {
+    Scenario {
+        name: "jams_slow_growth",
+        description: "The sandbox town (export jobs for a town of about 20,000) with a school, a clinic and two parks in the middle, lived in day by day for 70 days twice: once as it is, once cut by a railway just off the middle that cars cross on one one-lane street only (people on foot or bike cross at every street). A town spread over a grid queues little, but as this one passes 20,000 people the traffic between its halves outgrows the crossing, so drives take longer than on empty streets (red lights included) over days 61 to 70 and firms, whose staff and goods sit in the jams, expand more slowly: the export base grows less and the town has at least 5% fewer people on day 70.",
+        seed: 82,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut m = Metrics::default();
+            for railway in [false, true] {
+                let label = if railway { "railway" } else { "open" };
+                let mut c = sandbox_town(city.seed);
+                let base = c.base_jobs as f64;
+                if railway {
+                    // A railway between rows 21 and 22 that cars cross on
+                    // one street only; people on foot or bike cross at
+                    // every street.
+                    let car_free = crate::StreetKind::CarFree;
+                    c.rebuild_streets(|u, v, e| {
+                        let (ux, uy, vy) = (u % GRID, u / GRID, v / GRID);
+                        let crosses = uy.min(vy) == 21 && uy.max(vy) == 22;
+                        (crosses && ux != 22 && e.modes.contains(Modes::CAR))
+                            .then(|| (car_free.speed_mps(), car_free.modes()))
+                    });
+                }
+                serve_the_middle(&mut c);
+                let mut jam = 0.0;
+                for day in 1..=70 {
+                    let stats = c.live_day(0.1);
+                    if day > 60 {
+                        jam += stats.jam_delay() / 10.0;
+                    }
+                }
+                m.set(&format!("{label}_jam_delay"), jam);
+                m.set(&format!("{label}_people"), c.population.person_count() as f64);
+                m.set(
+                    &format!("{label}_base_job_growth"),
+                    c.base_jobs as f64 / base,
+                );
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("railway_jam_delay") <= g("open_jam_delay") {
+                return Err(format!(
+                    "one crossing does not jam: drives {:.0}% over their empty-street time against {:.0}%",
+                    g("railway_jam_delay") * 100.0,
+                    g("open_jam_delay") * 100.0
+                ));
+            }
+            if g("railway_base_job_growth") >= g("open_base_job_growth")
+                || g("railway_people") > 0.95 * g("open_people")
+            {
+                return Err(format!(
+                    "jams do not slow growth: {:.0} people and export base x{:.2} with one crossing, {:.0} and x{:.2} without the railway",
+                    g("railway_people"),
+                    g("railway_base_job_growth"),
+                    g("open_people"),
+                    g("open_base_job_growth")
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
 fn bare_grids_stay_small_towns() -> Scenario {
     Scenario {
         name: "bare_grids_stay_small_towns",
@@ -521,16 +605,7 @@ fn bare_grids_stay_small_towns() -> Scenario {
                 let mut buildings_day_60 = 0;
                 for day in 1..=120 {
                     if served && day == 20 {
-                        use lc_land::Public;
-                        let centre = 20.0 * 100.0;
-                        for (kind, dx, dy) in [
-                            (Public::School, -150.0, 0.0),
-                            (Public::Clinic, 150.0, 0.0),
-                            (Public::Park, 0.0, -150.0),
-                            (Public::Park, 0.0, 150.0),
-                        ] {
-                            place_public_near(&mut c, [centre + dx, centre + dy], kind);
-                        }
+                        serve_the_middle(&mut c);
                     }
                     c.grow_day(0.1);
                     if day == 60 {

@@ -208,6 +208,11 @@ pub const FULL_DRAW: f32 = 0.25;
 pub const SERVICE_DRAW: f32 = 0.25;
 /// Draw of a park within a walk of every home.
 pub const PARK_DRAW: f32 = 0.1;
+/// Draw a town loses for each unit of delay on its roads (see
+/// [`DayStats::congestion_index`]): where yesterday's drives took half
+/// as long again as on empty streets, it loses 0.25, as much as a school
+/// by every home gains. Firms expand where staff and goods get through.
+pub const JAM_DRAW: f32 = 0.5;
 /// Draw of a frequent transit stop within a walk of every home.
 pub const TRANSIT_DRAW: f32 = 0.25;
 /// Civic floor space a home must reach on foot, after the decay with
@@ -381,6 +386,11 @@ pub struct DayStats {
     pub mean_car_minutes: f64,
     /// Mean free-flow driving time for the same routes, minutes.
     pub mean_free_flow_minutes: f64,
+    /// Mean driving time for the same routes on empty streets, minutes:
+    /// free flow plus the mean wait at each red light (see
+    /// [`lc_movement::Links::quiet_ms`]). 0 in days saved before it was kept.
+    #[serde(default)]
+    pub mean_quiet_minutes: f64,
     /// Per-edge mean experienced driving time.
     pub link_mean_ms: Vec<u32>,
     /// Per-edge peak hourly volume.
@@ -390,6 +400,22 @@ pub struct DayStats {
 }
 
 impl DayStats {
+    /// How much longer drives took than on empty streets, red lights
+    /// included, as a share of that time: 0 with no queues. Waiting out
+    /// a red light is not a jam; queueing behind other cars is.
+    pub fn jam_delay(&self) -> f64 {
+        let quiet = if self.mean_quiet_minutes > 0.0 {
+            self.mean_quiet_minutes
+        } else {
+            self.mean_free_flow_minutes
+        };
+        if quiet > 0.0 {
+            (self.mean_car_minutes / quiet - 1.0).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
     /// Congestion index: actual over free-flow driving time (1.0 = no delay).
     pub fn congestion_index(&self) -> f64 {
         if self.mean_free_flow_minutes > 0.0 {
@@ -1023,7 +1049,8 @@ impl City {
     /// ([`SERVICE_DRAW`] if all have, see [`SERVED_FLOOR_M2`]), with a
     /// park within a walk ([`PARK_DRAW`], see [`NEARBY_PARK_M2`]), and
     /// with a frequent transit stop within a walk ([`TRANSIT_DRAW`], see
-    /// [`TRANSIT_WALK_M`]).
+    /// [`TRANSIT_WALK_M`]), less what yesterday's jams cost
+    /// ([`JAM_DRAW`]); never below 0.
     pub fn measure_draw(&self, loc: &Location) -> f32 {
         let n = self.network.node_count();
         let homes = self.land.units_by_node(Use::Housing, n);
@@ -1061,7 +1088,16 @@ impl City {
                 .iter()
                 .any(|s| (s[0] - x).hypot(s[1] - y) <= TRANSIT_WALK_M)
         };
-        SERVICE_DRAW * share(&served) + PARK_DRAW * share(&park) + TRANSIT_DRAW * share(&transit)
+        let offer = SERVICE_DRAW * share(&served)
+            + PARK_DRAW * share(&park)
+            + TRANSIT_DRAW * share(&transit);
+        (offer - JAM_DRAW * self.jam_delay()).max(0.0)
+    }
+
+    /// Yesterday's [`DayStats::jam_delay`] (0 before any day of traffic
+    /// has run).
+    pub fn jam_delay(&self) -> f32 {
+        self.last_day.as_ref().map_or(0.0, |d| d.jam_delay() as f32)
     }
 
     /// Export firms expand where the town draws them (see
@@ -2558,6 +2594,19 @@ impl City {
             .sum::<f64>()
             / n
             / 60_000.0;
+        let quiet: f64 = list
+            .iter()
+            .map(|j| {
+                let last = j.links.len().saturating_sub(1);
+                j.links
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &l)| links.quiet_ms(l as usize, i == last) as f64)
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+            / n
+            / 60_000.0;
 
         // Learn: blend experienced link times into expectations.
         self.days_learned += 1;
@@ -2577,6 +2626,7 @@ impl City {
             car_trips: list.len(),
             mean_car_minutes: actual,
             mean_free_flow_minutes: free,
+            mean_quiet_minutes: quiet,
             link_mean_ms: result.link_mean_ms,
             link_peak_hour_volume: result.link_peak_hour_volume,
             link_volume: result.link_volume,
