@@ -30,6 +30,12 @@ pub struct Policies {
     pub building_tax_rate: f32,
     /// Yearly tax on the value of land, as a share of value.
     pub land_tax_rate: f32,
+    /// What the city raises a year per resident besides property taxes:
+    /// its share of sales and income taxes and the region's grants. By
+    /// default it pays for the services residents use (see
+    /// [`Costs::services_per_resident_year`]), so streets, transit and
+    /// public buildings are what the property taxes must cover.
+    pub local_tax_per_resident_year: f64,
 }
 
 impl Default for Policies {
@@ -53,6 +59,7 @@ impl Default for Policies {
             parking_per_100m2_commercial: 0.0,
             building_tax_rate: 0.01,
             land_tax_rate: 0.0,
+            local_tax_per_resident_year: 1_500.0,
         }
     }
 }
@@ -107,6 +114,9 @@ impl Default for Costs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DailyBudget {
     pub building_tax: f64,
+    /// Sales and income taxes and grants, per resident (see
+    /// [`Policies::local_tax_per_resident_year`]).
+    pub local_tax: f64,
     pub land_tax: f64,
     pub fares: f64,
     pub parking: f64,
@@ -121,7 +131,12 @@ pub struct DailyBudget {
 
 impl DailyBudget {
     pub fn income(&self) -> f64 {
-        self.building_tax + self.land_tax + self.fares + self.parking + self.fuel_tax
+        self.building_tax
+            + self.local_tax
+            + self.land_tax
+            + self.fares
+            + self.parking
+            + self.fuel_tax
     }
 
     pub fn spending(&self) -> f64 {
@@ -157,6 +172,7 @@ pub fn daily_budget(p: &Policies, c: &Costs, i: &BudgetInputs) -> DailyBudget {
     let per_day = 1.0 / 365.0;
     DailyBudget {
         building_tax: i.building_value * p.building_tax_rate as f64 * per_day,
+        local_tax: i.residents as f64 * p.local_tax_per_resident_year * per_day,
         land_tax: i.land_value * p.land_tax_rate as f64 * per_day,
         fares: i.transit_trips as f64 * p.transit_fare,
         parking: i.car_trips as f64 * p.parking_price * c.public_parking_share,
@@ -204,6 +220,7 @@ mod tests {
         close(b.services, 15_000.0);
         close(b.parks, 30.0);
         close(b.civic, 150.0);
-        close(b.balance(), 33_000.0 - 52_180.0);
+        close(b.local_tax, 15_000.0);
+        close(b.balance(), 48_000.0 - 52_180.0);
     }
 }

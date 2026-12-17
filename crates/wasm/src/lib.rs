@@ -1112,10 +1112,12 @@ impl Sim {
     pub fn budget_json(&self) -> String {
         let b = self.city.budget();
         format!(
-            "{{\"income\":{:.2},\"spending\":{:.2},\"balance\":{:.2}}}",
+            "{{\"income\":{:.2},\"spending\":{:.2},\"balance\":{:.2},\"treasury\":{:.2},\"austerity\":{:.3}}}",
             b.income(),
             b.spending(),
-            b.balance()
+            b.balance(),
+            self.city.treasury,
+            self.city.austerity
         )
     }
 
