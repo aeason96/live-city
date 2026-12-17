@@ -897,15 +897,15 @@
       487.3333333333333
     ],
     "buildings_within_1200m_share": [
-      0.9123259159552071,
-      1.0083602228978605
+      0.9123259159552072,
+      1.0083602228978603
     ],
     "outer_lots": [
       17074.35,
       18871.65
     ],
     "outer_lots_unbuilt_share": [
-      0.9492600011127803,
+      0.9492600011127804,
       1.0491821064930729
     ],
     "people": [
@@ -1301,6 +1301,48 @@
     "sprawl_road_cost_per_resident_year": [
       36.70234832456807,
       40.5657534113647
+    ]
+  },
+  "tram_brings_walk_ups": {
+    "none_new_walk_ups_near_stops_day_35": [
+      0.0,
+      0.0
+    ],
+    "none_new_walk_ups_near_stops_day_37": [
+      0.0,
+      0.0
+    ],
+    "none_new_walk_ups_near_stops_day_40": [
+      0.0,
+      0.0
+    ],
+    "none_new_walk_ups_near_stops_day_90": [
+      0.0,
+      0.0
+    ],
+    "none_people_day_90": [
+      3293.65,
+      3640.35
+    ],
+    "tram_new_walk_ups_near_stops_day_35": [
+      0.0,
+      0.0
+    ],
+    "tram_new_walk_ups_near_stops_day_37": [
+      -0.6666666666666667,
+      1.3333333333333333
+    ],
+    "tram_new_walk_ups_near_stops_day_40": [
+      1.3333333333333335,
+      3.3333333333333335
+    ],
+    "tram_new_walk_ups_near_stops_day_90": [
+      1.333333333333334,
+      21.333333333333336
+    ],
+    "tram_people_day_90": [
+      5119.666666666667,
+      6741.666666666667
     ]
   },
   "tram_raises_rents_near_its_stops": {

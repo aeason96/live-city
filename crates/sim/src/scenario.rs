@@ -274,6 +274,7 @@ pub fn all() -> Vec<Scenario> {
         schools_draw_families(),
         oversized_grids_run_deficits(),
         oversized_grids_leave_their_edges_empty(),
+        tram_brings_walk_ups(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -535,6 +536,98 @@ fn drawn_grid(seed: u64, km: f32) -> City {
         c.draw_street([at, -half], [at, half], crate::StreetKind::Local);
     }
     c
+}
+
+fn tram_brings_walk_ups() -> Scenario {
+    Scenario {
+        name: "tram_brings_walk_ups",
+        description: "The small town on a 2.4 km grid of local streets, grown for 30 days, then once left as it is and once given a tram every 10 minutes along its middle street, stops every 400 m. The tram brings jobs within reach without a car and draws firms. The stalled town first refills its own spare jobs, so building restarts a few days in and the first walk-ups (blocks of flats of three floors or more) go up within 10 days: at least two more within 300 m of a stop by day 40 than in the town without the tram, and at least ten more by day 90. Frequent transit by many homes also draws firms, so on day 90 the tram town has at least a tenth more people.",
+        seed: 86,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut m = Metrics::default();
+            let stops_at: Vec<[f32; 2]> = (0..=6).map(|i| [-1_200.0 + i as f32 * 400.0, 0.0]).collect();
+            for tram in [false, true] {
+                let label = if tram { "tram" } else { "none" };
+                let mut c = drawn_grid(city.seed, 2.4);
+                for _ in 0..30 {
+                    c.grow_day(0.1);
+                }
+                // Buildings started from here on, new lots and rebuilt ones.
+                let from_day = c.day() as u32;
+                if tram {
+                    let map = c.street_map.as_ref().unwrap();
+                    let stops: Vec<u32> = stops_at
+                        .iter()
+                        .map(|&p| map.nearest_node(p, 1.0).unwrap())
+                        .collect();
+                    assert!(c.place_station(stops[0], Vehicle::Tram).is_some());
+                    assert!(c.add_line(crate::LineSpec {
+                        name: "Tram".into(),
+                        vehicle: Vehicle::Tram,
+                        stops,
+                        headway_min: 10,
+                    }));
+                }
+                let near_stop = |c: &City, p: usize| {
+                    let f = c.land.parcels[p].front[0];
+                    stops_at.iter().any(|s| (s[0] - f[0]).hypot(s[1] - f[1]) <= 300.0)
+                };
+                let walk_ups = |c: &City| {
+                    c.land
+                        .buildings
+                        .iter()
+                        .filter(|b| {
+                            b.floors >= 3
+                                && b.floor_m2[Use::Housing.index()] > 0.0
+                                && !is_house(b)
+                                && b.built_day >= from_day
+                                && near_stop(c, b.parcel as usize)
+                        })
+                        .count() as f64
+                };
+                for day in 31..=90 {
+                    c.grow_day(0.1);
+                    if [35, 37, 40].contains(&day) {
+                        m.set(
+                            &format!("{label}_new_walk_ups_near_stops_day_{day}"),
+                            walk_ups(&c),
+                        );
+                    }
+                }
+                m.set(&format!("{label}_new_walk_ups_near_stops_day_90"), walk_ups(&c));
+                m.set(&format!("{label}_people_day_90"), c.population.person_count() as f64);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("tram_new_walk_ups_near_stops_day_40") < g("none_new_walk_ups_near_stops_day_40") + 2.0 {
+                return Err(format!(
+                    "the tram brings few walk-ups in 10 days: {:.1} new near its stops against {:.1} without it",
+                    g("tram_new_walk_ups_near_stops_day_40"),
+                    g("none_new_walk_ups_near_stops_day_40")
+                ));
+            }
+            if g("tram_new_walk_ups_near_stops_day_90") < g("none_new_walk_ups_near_stops_day_90") + 10.0 {
+                return Err(format!(
+                    "walk-ups barely follow the tram: {:.1} new near its stops by day 90 against {:.1} without it",
+                    g("tram_new_walk_ups_near_stops_day_90"),
+                    g("none_new_walk_ups_near_stops_day_90")
+                ));
+            }
+            if g("tram_people_day_90") < 1.1 * g("none_people_day_90") {
+                return Err(format!(
+                    "the tram barely lifts the town: {:.0} people on day 90 against {:.0}",
+                    g("tram_people_day_90"),
+                    g("none_people_day_90")
+                ));
+            }
+            Ok(())
+        },
+    }
 }
 
 fn oversized_grids_leave_their_edges_empty() -> Scenario {
