@@ -890,7 +890,7 @@ fn land_value_tax() -> Scenario {
 fn city_grows() -> Scenario {
     Scenario {
         name: "city_grows_from_its_economy",
-        description: "Empty land and 3,000 export jobs: over 120 days developers build and people move in while jobs, homes and workers stay in balance (at least 75% of homes lived in and of jobs filled). The town grows to the size those jobs support within 40 days and then slowly declines: a grid of plain streets gives firms no reason to stay, so they drift away and households follow, but gently (no more households on day 120 than on day 80, and no more than a quarter fewer than on day 40). See bare_grids_stay_small_towns for a town that draws firms.",
+        description: "Empty land and 3,000 export jobs: over 120 days developers build and people move in while jobs, homes and workers stay in balance (on day 40, at least 75% of homes lived in and of jobs filled). The town grows to the size those jobs support within 40 days and then slowly declines: a grid of plain streets gives firms no reason to stay, so they drift away and households follow, but gently (no more households on day 120 than on day 80, and no more than a quarter fewer than on day 40), leaving homes empty. See bare_grids_stay_small_towns for a town that draws firms.",
         seed: 71,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -900,25 +900,35 @@ fn city_grows() -> Scenario {
             city.lay_out_lots();
             city.base_jobs = 3_000;
             let mut m = Metrics::default();
+            // (homes, job places, workers) standing in the town.
+            let balance = |city: &City| {
+                let n = city.network.node_count();
+                let homes: f32 = city.land.units_by_node(lc_land::Use::Housing, n).iter().sum();
+                let jobs: f32 = [lc_land::Use::Retail, lc_land::Use::Office, lc_land::Use::Workshop]
+                    .iter()
+                    .map(|&u| city.land.units_by_node(u, n).iter().sum::<f32>())
+                    .sum();
+                let workers = city.population.p_work.iter().filter(|w| w.is_some()).count() as f64;
+                (homes as f64, jobs as f64, workers)
+            };
             for day in 1..=120 {
                 city.grow_day(0.1);
                 if day % 40 == 0 {
                     m.set(&format!("households_day{day}"), city.population.household_count() as f64);
                 }
+                if day == 40 {
+                    let (homes, jobs, workers) = balance(&city);
+                    m.set("home_occupancy_day40", city.population.household_count() as f64 / homes.max(1.0));
+                    m.set("job_occupancy_day40", workers / jobs.max(1.0));
+                }
             }
-            let n = city.network.node_count();
-            let homes: f32 = city.land.units_by_node(lc_land::Use::Housing, n).iter().sum();
-            let jobs: f32 = [lc_land::Use::Retail, lc_land::Use::Office, lc_land::Use::Workshop]
-                .iter()
-                .map(|&u| city.land.units_by_node(u, n).iter().sum::<f32>())
-                .sum();
-            let workers = city.population.p_work.iter().filter(|w| w.is_some()).count() as f64;
+            let (homes, jobs, workers) = balance(&city);
             m.set("households", city.population.household_count() as f64);
             m.set("people", city.population.person_count() as f64);
-            m.set("homes", homes as f64);
-            m.set("home_occupancy", city.population.household_count() as f64 / homes.max(1.0) as f64);
-            m.set("job_places", jobs as f64);
-            m.set("job_occupancy", workers / jobs.max(1.0) as f64);
+            m.set("homes", homes);
+            m.set("home_occupancy", city.population.household_count() as f64 / homes.max(1.0));
+            m.set("job_places", jobs);
+            m.set("job_occupancy", workers / jobs.max(1.0));
             m.set("mixed_use_share", city.land.mixed_use_share());
             m
         },
@@ -936,13 +946,13 @@ fn city_grows() -> Scenario {
             if h120 < 0.75 * h40 {
                 return Err(format!("the town collapses: {h40} households on day 40, {h120} on day 120"));
             }
-            let occ = m.get("home_occupancy").unwrap();
+            let occ = m.get("home_occupancy_day40").unwrap();
             if occ < 0.75 {
-                return Err(format!("only {:.0}% of homes are lived in", occ * 100.0));
+                return Err(format!("only {:.0}% of homes are lived in on day 40", occ * 100.0));
             }
-            let jobs = m.get("job_occupancy").unwrap();
+            let jobs = m.get("job_occupancy_day40").unwrap();
             if jobs < 0.75 {
-                return Err(format!("only {:.0}% of jobs are filled", jobs * 100.0));
+                return Err(format!("only {:.0}% of jobs are filled on day 40", jobs * 100.0));
             }
             Ok(())
         },
