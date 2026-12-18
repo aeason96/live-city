@@ -184,6 +184,10 @@ pub struct Arrival {
     pub at_ms: u32,
     pub households: u32,
     pub people: u32,
+    /// Index of the first of these households in the population when
+    /// they came (households that leave later shift it down).
+    #[serde(default)]
+    pub first_household: u32,
 }
 
 /// Steepest approach ramp to a bridge, rise over run.
@@ -1272,6 +1276,116 @@ impl City {
         self.peak_base_jobs = self.peak_base_jobs.max(self.base_jobs);
     }
 
+    /// A day of growing older (see [`lc_agents::life::age_one_day`]):
+    /// birthdays, school starts and leavers, retirements, births and
+    /// deaths. School leavers take a job in town wherever a finished
+    /// building has room for one more worker, before newcomers (who come
+    /// only for jobs left open; where the town now has more workers than
+    /// its firms want, some households move away). Leavers who find no
+    /// room move away to look for work elsewhere, as young people leave
+    /// small towns. Children who start school go to the nearest school for
+    /// their age.
+    fn age_people(&mut self) {
+        let day = self.day();
+        let mut rng = lc_network::rng::Rng::new(
+            self.seed ^ 0x4147_4549_4E47 ^ day.wrapping_mul(0x2545_F491_4F6C_DD1D),
+        );
+        let away = |c: &City| c.population.p_away.iter().filter(|&&a| a).count();
+        let away_before = away(self);
+        let residents_before = self.population.person_count() as u32;
+        let mut aged = lc_agents::life::age_one_day(&mut self.population, &mut rng);
+        self.follow_trips(&aged.map, residents_before);
+        // School leavers look for work in town; those who find none move
+        // away to look elsewhere.
+        let mut hired = vec![false; aged.leavers.len()];
+        if !aged.leavers.is_empty() {
+            let mut vacant = self.vacant_jobs_at(self.now);
+            for &p in &aged.leavers {
+                let total: f32 = vacant.iter().map(|v| v.max(0.0).floor()).sum();
+                if total < 1.0 {
+                    break;
+                }
+                let mut x = (rng.unit_f64() * total as f64) as f32;
+                let mut job = 0;
+                for (i, v) in vacant.iter().enumerate() {
+                    let v = v.max(0.0).floor();
+                    if x < v {
+                        job = i;
+                        break;
+                    }
+                    x -= v;
+                }
+                vacant[job] -= 1.0;
+                let pop = &mut self.population;
+                pop.p_role[p as usize] = lc_agents::Role::Worker;
+                pop.p_work[p as usize] = Some(job as NodeId);
+            }
+            for (k, &p) in aged.leavers.iter().enumerate() {
+                hired[k] = self.population.p_role[p as usize] == lc_agents::Role::Worker;
+            }
+            let mut gone = vec![false; self.population.person_count()];
+            for (k, &p) in aged.leavers.iter().enumerate() {
+                gone[p as usize] = !hired[k];
+            }
+            if gone.iter().any(|&g| g) {
+                let before = self.population.person_count() as u32;
+                let map = self.population.remove_people(&gone);
+                self.follow_trips(&map, before);
+                aged.changed = aged
+                    .changed
+                    .iter()
+                    .filter_map(|&p| map[p as usize])
+                    .collect();
+            }
+        }
+        // New pupils need a school.
+        if aged.new_pupils > 0 {
+            let fallback = self.schools().first().map(|s| s.0);
+            let pop = &mut self.population;
+            for p in 0..pop.person_count() {
+                if pop.p_role[p] == lc_agents::Role::Student && pop.p_school[p].is_none() {
+                    pop.p_school[p] = fallback;
+                }
+            }
+            self.assign_schools();
+        }
+        // Everyone whose day changed plans it afresh.
+        for &p in &aged.changed {
+            self.population.plan_person(p, &mut rng);
+        }
+        // Commuters are traded one for one: for each resident who no
+        // longer drives out (retired, died or moved away), one who drove
+        // in from the region stops coming, and the job is the town's again.
+        let stopped = away_before.saturating_sub(away(self));
+        if stopped > 0 {
+            let keep = self.incommuters.len().saturating_sub(stopped);
+            self.incommuters.truncate(keep);
+            let last = (self.population.person_count() + keep) as u32;
+            self.trips.retain(|t| t.person < last);
+        }
+    }
+
+    /// Moves yesterday's trips to their travellers' new ids after people
+    /// came or went (`map`: each of the `residents_before` residents' new
+    /// id, `None` for those who left), dropping the trips of those who
+    /// left. In-commuters' trips are numbered after the residents.
+    fn follow_trips(&mut self, map: &[Option<u32>], residents_before: u32) {
+        let residents_after = self.population.person_count() as u32;
+        self.trips.retain_mut(|t| {
+            if t.person >= residents_before {
+                t.person = t.person - residents_before + residents_after;
+                return true;
+            }
+            match map[t.person as usize] {
+                Some(p) => {
+                    t.person = p;
+                    true
+                }
+                None => false,
+            }
+        });
+    }
+
     /// Takes down buildings of homes that have stood empty for
     /// [`ABANDON_DAYS`]. Households count at the street corner they live
     /// on, so at each corner they fill its finished homes newest first,
@@ -1851,6 +1965,7 @@ impl City {
                 let openings = self.job_demand().iter().sum::<f32>() - workers as f32;
                 let draw = self.measure_draw(&l);
                 if round == 0 {
+                    self.age_people();
                     self.grow_economy(openings, draw);
                     self.take_down_empty();
                     self.keep_books();
@@ -1929,10 +2044,12 @@ impl City {
     fn move_in(&mut self, loc: &Location, t_ms: SimTime, max: u32, hour: u64) -> Arrival {
         // Midnight at the end of the day stays in this day: 24:00.
         let at_ms = (t_ms - self.day() * MS_PER_DAY) as u32;
+        let first_household = self.population.household_count() as u32;
         let none = Arrival {
             at_ms,
             households: 0,
             people: 0,
+            first_household,
         };
         if max == 0 {
             return none;
@@ -2021,6 +2138,7 @@ impl City {
             at_ms,
             households: total as u32,
             people: (self.population.person_count() - first) as u32,
+            first_household,
         }
     }
 

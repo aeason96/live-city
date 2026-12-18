@@ -10,6 +10,7 @@
 //! destination and mode choice, which reads these plans.
 
 pub mod choice;
+pub mod life;
 pub mod plan;
 pub mod population;
 

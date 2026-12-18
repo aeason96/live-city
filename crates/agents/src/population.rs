@@ -171,6 +171,65 @@ impl Population {
         map
     }
 
+    /// Adds a person to an existing household (a newborn), with an empty
+    /// plan until the next day is planned. Returns their id.
+    pub fn push_newcomer(&mut self, p: Person) -> PersonId {
+        self.push_person(p)
+    }
+
+    /// Removes the people marked in `gone` (by person), and any household
+    /// left with nobody in it, keeping the rest in order. Returns each old
+    /// person's new id, `None` for those removed.
+    pub fn remove_people(&mut self, gone: &[bool]) -> Vec<Option<PersonId>> {
+        let households = self.household_count();
+        let mut left = vec![false; households];
+        for (p, &h) in self.p_household.iter().enumerate() {
+            if !gone.get(p).copied().unwrap_or(false) {
+                left[h as usize] = true;
+            }
+        }
+        let mut new_hh = vec![None; households];
+        let mut next = 0 as HouseholdId;
+        for (h, slot) in new_hh.iter_mut().enumerate() {
+            if left[h] {
+                *slot = Some(next);
+                next += 1;
+            }
+        }
+        fn keep<T>(v: &mut Vec<T>, map: &[Option<u32>]) {
+            let mut i = 0;
+            v.retain(|_| {
+                let keep = map[i].is_some();
+                i += 1;
+                keep
+            });
+        }
+        keep(&mut self.hh_home, &new_hh);
+        keep(&mut self.hh_income, &new_hh);
+        keep(&mut self.hh_cars, &new_hh);
+        let mut map = Vec::with_capacity(self.p_household.len());
+        let mut next_p = 0 as PersonId;
+        for p in 0..self.p_household.len() {
+            if gone.get(p).copied().unwrap_or(false) {
+                map.push(None);
+            } else {
+                map.push(Some(next_p));
+                next_p += 1;
+            }
+        }
+        keep(&mut self.p_household, &map);
+        for h in &mut self.p_household {
+            *h = new_hh[*h as usize].expect("a kept person's household is kept");
+        }
+        keep(&mut self.p_age, &map);
+        keep(&mut self.p_role, &map);
+        keep(&mut self.p_work, &map);
+        keep(&mut self.p_school, &map);
+        keep(&mut self.p_plan, &map);
+        keep(&mut self.p_away, &map);
+        map
+    }
+
     pub fn extend(&mut self, other: Population) {
         let offset = self.household_count() as HouseholdId;
         self.hh_home.extend(other.hh_home);
@@ -214,14 +273,21 @@ impl Population {
     /// Regenerates every person's plan for a new day.
     pub fn plan_day(&mut self, rng: &mut Rng) {
         for i in 0..self.person_count() {
-            let inputs = PlanInputs {
-                home: self.hh_home[self.p_household[i] as usize],
-                work: self.p_work[i],
-                school: self.p_school[i],
-                is_retired: self.p_role[i] == Role::Retired,
-            };
-            self.p_plan[i] = generate_day(rng, &inputs);
+            self.plan_person(i as PersonId, rng);
         }
+    }
+
+    /// Regenerates person `p`'s plan for the day, from where they live,
+    /// work and study now.
+    pub fn plan_person(&mut self, p: PersonId, rng: &mut Rng) {
+        let i = p as usize;
+        let inputs = PlanInputs {
+            home: self.hh_home[self.p_household[i] as usize],
+            work: self.p_work[i],
+            school: self.p_school[i],
+            is_retired: self.p_role[i] == Role::Retired,
+        };
+        self.p_plan[i] = generate_day(rng, &inputs);
     }
 }
 

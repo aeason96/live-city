@@ -280,6 +280,7 @@ pub fn all() -> Vec<Scenario> {
         growth_levels_off_at_its_limits(),
         schools_fill_up(),
         pupils_go_to_the_school_for_their_age(),
+        people_grow_up_and_grow_old(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -424,7 +425,6 @@ fn people_move_into_finished_buildings() -> Scenario {
             let mut first_ready = u64::MAX;
             let mut first_arrival = u64::MAX;
             for _ in 0..4 {
-                let before = c.population.household_count();
                 c.grow_day(0.1);
                 let midnight = c.now;
                 first_ready = c
@@ -437,17 +437,16 @@ fn people_move_into_finished_buildings() -> Scenario {
                     .min(first_ready);
                 // Households join in order of arrival: each group must have
                 // found its homes finished when it came.
-                let mut h = before;
                 for a in &c.arrivals_today {
                     let t = midnight + a.at_ms as u64;
                     first_arrival = first_arrival.min(t);
                     most = most.max(a.households);
                     hours_with_arrivals += 1;
                     let ready = c.land.units_by_node_ready(Use::Housing, n, t);
+                    let h = a.first_household as usize;
                     for k in h..h + a.households as usize {
                         into_sites += usize::from(ready[c.population.hh_home[k] as usize] < 1.0);
                     }
-                    h += a.households as usize;
                 }
             }
             m.set("buildings", c.land.buildings.len() as f64);
@@ -549,7 +548,7 @@ fn drawn_grid(seed: u64, km: f32) -> City {
 fn growth_levels_off_at_its_limits() -> Scenario {
     Scenario {
         name: "growth_levels_off_at_its_limits",
-        description: "The small town on a 2.4 km grid of local streets, grown for 20 days, then once left as it is, once given a full set of town services (a school, a clinic and a park in each quarter of town), and once given a tram system (three lines 800 m apart, a tram every 10 minutes, stops every 400 m). Towns grow toward the most their limits let them hold, not at a fixed rate: the bare town peaks early and drifts down; the services lift it by about half again over the bare peak; the trams, which put the region's jobs and workers within reach without a car, lift it at least twice as far. Each levels off: between day 120 and day 150 none changes by more than 5%.",
+        description: "The small town on a 2.4 km grid of local streets, grown for 20 days, then once left as it is, once given a full set of town services (a school, a clinic and a park in each quarter of town), and once given a tram system (three lines 800 m apart, a tram every 10 minutes, stops every 400 m). Towns grow toward the most their limits let them hold, not at a fixed rate: the bare town peaks early and drifts down; the services lift it by about half again over the bare peak; the trams, which put the region's jobs and workers within reach without a car, lift it at least twice as far. The served and tram towns level off: between day 120 and day 150 neither changes by more than 5%. The bare town keeps shrinking slowly: it offers its young no work, so school leavers move away, and its retired die or move on with no one coming to replace them.",
         seed: 89,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -605,7 +604,7 @@ fn growth_levels_off_at_its_limits() -> Scenario {
         check: |m| {
             let g = |k: &str| m.get(k).unwrap();
             let bare = g("bare_peak_by_day_20");
-            for label in ["bare", "services", "trams"] {
+            for label in ["services", "trams"] {
                 let (late, last) = (g(&format!("{label}_people_day_120")), g(&format!("{label}_people_day_150")));
                 if (last - late).abs() > 0.05 * last {
                     return Err(format!("the {label} town still moves: {late:.0} people on day 120, {last:.0} on day 150"));
@@ -766,6 +765,77 @@ fn pupils_go_to_the_school_for_their_age() -> Scenario {
     }
 }
 
+fn people_grow_up_and_grow_old() -> Scenario {
+    Scenario {
+        name: "people_grow_up_and_grow_old",
+        description: "The small town on a 2.4 km grid of local streets with a primary school, a high school and a college from day 20, grown to day 150: about 6 years of life at 20 days a year. People age: children start school, pupils finish it and take jobs in town where firms want workers, workers retire and the old die, and couples have children. The town keeps a mix of ages instead of ageing out: on day 150 at least 4% of residents are under 6 (born in town), its mean age is within 5 years of day 20's, the oldest is under 105, and at least a tenth of its workers are under 25.",
+        seed: 92,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_land::Public;
+            let mut m = Metrics::default();
+            let mut c = drawn_grid(city.seed, 2.4);
+            for _ in 0..20 {
+                c.grow_day(0.1);
+            }
+            place_public_near(&mut c, [-600.0, 0.0], Public::School);
+            place_public_near(&mut c, [600.0, 0.0], Public::HighSchool);
+            place_public_near(&mut c, [0.0, 600.0], Public::College);
+            let mean_age = |c: &City| {
+                let a = &c.population.p_age;
+                a.iter().map(|&x| x as f64).sum::<f64>() / a.len().max(1) as f64
+            };
+            m.set("mean_age_day_20", mean_age(&c));
+            for _ in 21..=150 {
+                c.grow_day(0.1);
+            }
+            let pop = &c.population;
+            let n = pop.person_count().max(1) as f64;
+            m.set("people", pop.person_count() as f64);
+            m.set("mean_age_day_150", mean_age(&c));
+            m.set("under_6_share", pop.p_age.iter().filter(|&&a| a < 6).count() as f64 / n);
+            m.set("oldest", pop.p_age.iter().copied().max().unwrap_or(0) as f64);
+            m.set(
+                "retired_share",
+                pop.p_role.iter().filter(|&&r| r == lc_agents::Role::Retired).count() as f64 / n,
+            );
+            let workers: Vec<usize> = (0..pop.person_count())
+                .filter(|&p| pop.p_role[p] == lc_agents::Role::Worker && pop.p_work[p].is_some())
+                .collect();
+            m.set(
+                "young_worker_share",
+                workers.iter().filter(|&&p| pop.p_age[p] < 25).count() as f64 / workers.len().max(1) as f64,
+            );
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("under_6_share") < 0.04 {
+                return Err(format!("only {:.1}% of residents are under 6: nobody is born", g("under_6_share") * 100.0));
+            }
+            if (g("mean_age_day_150") - g("mean_age_day_20")).abs() > 5.0 {
+                return Err(format!(
+                    "the town ages out: mean age {:.1} on day 20, {:.1} on day 150",
+                    g("mean_age_day_20"),
+                    g("mean_age_day_150")
+                ));
+            }
+            if g("oldest") >= 105.0 {
+                return Err(format!("someone is {:.0}: nobody dies", g("oldest")));
+            }
+            if g("young_worker_share") < 0.1 {
+                return Err(format!(
+                    "only {:.0}% of workers are under 25: school leavers find no work",
+                    g("young_worker_share") * 100.0
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
 fn new_towns_start_low() -> Scenario {
     Scenario {
         name: "new_towns_start_low",
@@ -877,15 +947,18 @@ fn amenity_brings_wealth_access_brings_density() -> Scenario {
                     .iter()
                     .map(|b| c.land.parcels[b.parcel as usize].area_m2 as f64)
                     .sum();
-                m.set(
-                    &format!("{label}_homes_per_hectare"),
-                    all / (lot_m2 / 10_000.0).max(1e-6),
-                );
+                // Density is read over all towns together (mean homes over
+                // mean lot), so a town that built nothing near a place
+                // counts for nothing rather than as zero density.
+                m.set(&format!("{label}_new_lot_ha"), lot_m2 / 10_000.0);
             }
             m
         },
         check: |m| {
             let g = |k: &str| m.get(k).unwrap();
+            let density = |label: &str| {
+                g(&format!("{label}_new_homes")) / g(&format!("{label}_new_lot_ha")).max(1e-6)
+            };
             if g("leafy_large_home_share") <= g("stop_large_home_share") {
                 return Err(format!(
                     "large houses do not seek the park: {:.0}% of new homes near it are large, {:.0}% near the tram stop",
@@ -893,11 +966,11 @@ fn amenity_brings_wealth_access_brings_density() -> Scenario {
                     g("stop_large_home_share") * 100.0
                 ));
             }
-            if g("stop_homes_per_hectare") <= g("leafy_homes_per_hectare") {
+            if density("stop") <= density("leafy") {
                 return Err(format!(
                     "the tram stop does not build denser: {:.0} homes a hectare near it, {:.0} near the park",
-                    g("stop_homes_per_hectare"),
-                    g("leafy_homes_per_hectare")
+                    density("stop"),
+                    density("leafy")
                 ));
             }
             Ok(())
