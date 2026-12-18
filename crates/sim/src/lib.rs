@@ -227,13 +227,15 @@ pub const BARE_CEILING: f32 = 0.6;
 /// export jobs than the town was founded with, and its own staff and
 /// the families it draws add more people still.
 pub const SERVICE_DRAW: f32 = 0.5;
-/// How well schools, libraries and clinics within a walk serve the homes
-/// at `node`: their floor space after the decay with walking time, as a
-/// share of [`SERVED_FLOOR_M2`], at most 1.
+/// How well schools, libraries and clinics within a walk serve the
+/// households at `node`: their share of the floor space (see
+/// [`City::service_m2_per_household`]) over
+/// [`SERVED_M2_PER_HOUSEHOLD`], at most 1. A school crowded by more
+/// households than it was built for serves each of them only in part.
 pub fn served(loc: &Location, node: usize) -> f32 {
-    loc.walk_services.get(node).map_or(0.0, |&s| {
-        (access::unscore(s, access::REF_SERVICE_M2) / SERVED_FLOOR_M2).min(1.0)
-    })
+    loc.service_m2_per_household
+        .get(node)
+        .map_or(0.0, |&m2| (m2 / SERVED_M2_PER_HOUSEHOLD).min(1.0))
 }
 
 /// Money a new town starts with: the region's grant to found it, enough
@@ -268,18 +270,21 @@ pub const JAM_DRAW: f32 = 0.75;
 /// transit puts the region's jobs and workers within reach without a
 /// car, the biggest single lift a town can get.
 pub const TRANSIT_DRAW: f32 = 2.1;
-/// Civic floor space a home must reach on foot, after the decay with
-/// walking time (see [`access::services_on_foot`]), to count as served:
-/// a small school about ten minutes' walk away.
-pub const SERVED_FLOOR_M2: f32 = 150.0;
-/// How much more a newcomer favours a home with schools, libraries and
-/// clinics within a walk (see [`SERVED_FLOOR_M2`]) over one without:
+/// Civic floor space a household needs to count as fully served (see
+/// [`served`]), as the shares come out after the walk decay: about a
+/// quarter of the 2.5 m² of school places, clinic and library a
+/// household uses, since even neighbours a few minutes away count at
+/// half weight on each side. A two-storey school on an ordinary lot
+/// serves some 500 households, a quarter of a small town.
+pub const SERVED_M2_PER_HOUSEHOLD: f32 = 0.6;
+/// How much more a newcomer favours a home well served by schools,
+/// libraries and clinics (see [`served`]) over one without:
 /// families choose their street by its school.
 pub const SERVICE_PULL: f32 = 1.0;
 /// Spread in the order households leave a declining town (see
-/// [`City::move_out`]), on the 0 to 1 scale of [`served`]: a family half
-/// served may still leave before one with no school near.
-pub const LEAVE_JITTER: f32 = 0.5;
+/// [`City::move_out`]), on the 0 to 1 scale of [`served`]: a family a
+/// fifth better served may still leave before one with no school near.
+pub const LEAVE_JITTER: f32 = 0.2;
 /// Park a home must reach on foot, after the decay with walking time (see
 /// [`access::parks_on_foot`]), to have one nearby: a park of one lot
 /// about five minutes' walk away.
@@ -879,6 +884,7 @@ impl City {
             passers: self.passers(),
             walk_parks: self.walk_parks(),
             walk_services: self.walk_services(),
+            service_m2_per_household: self.service_m2_per_household(),
             noise_db: self.noise_db(),
         }
         .with_margin(self.land.parcels.iter().map(|p| p.node as usize))
@@ -934,6 +940,36 @@ impl City {
             .into_iter()
             .map(|a| access::score(a, access::REF_SERVICE_M2))
             .collect()
+    }
+
+    /// Civic floor of schools, libraries and clinics each household at a
+    /// node can count on, m², shared among all the households within a
+    /// walk (see [`access::services_per_household`]); empty when the city
+    /// has none.
+    pub fn service_m2_per_household(&self) -> Vec<f32> {
+        let n = self.network.node_count();
+        let mut floor = vec![0f32; n];
+        for kind in [Public::School, Public::Library, Public::Clinic] {
+            for (f, a) in floor
+                .iter_mut()
+                .zip(self.land.public_floor_by_node(kind, n))
+            {
+                *f += a;
+            }
+        }
+        if floor.iter().all(|&a| a <= 0.0) {
+            return Vec::new();
+        }
+        // Staff cuts serve fewer people from the same floor space.
+        let open = 1.0 - MAX_SERVICE_CUT * self.austerity;
+        for f in &mut floor {
+            *f *= open;
+        }
+        let mut households = vec![0f32; n];
+        for &h in &self.population.hh_home {
+            households[h as usize] += 1.0;
+        }
+        access::services_per_household(&self.network, &self.trip_costs(), &floor, &households)
     }
 
     /// Lays out lot `parcel` as a park (`on`), taking down whatever stood
@@ -1127,8 +1163,8 @@ impl City {
     /// does: 0 for a bare grid of streets, more for every home the player
     /// has given a reason to live there. Firms grow where they find
     /// workers who want to live there. It adds up, over the town's homes,
-    /// the share with schools, libraries or clinics within a walk
-    /// ([`SERVICE_DRAW`] if all have, see [`SERVED_FLOOR_M2`]), with a
+    /// how well schools, libraries and clinics within a walk serve them
+    /// ([`SERVICE_DRAW`] if all fully, see [`served`]), the share with a
     /// park within a walk ([`PARK_DRAW`], see [`NEARBY_PARK_M2`]), and
     /// with a frequent transit stop within a walk ([`TRANSIT_DRAW`], see
     /// [`TRANSIT_WALK_M`]). Jams are counted apart, in
@@ -1147,7 +1183,7 @@ impl City {
                 .sum::<f32>()
                 / units
         };
-        let served = |i: usize| served(loc, i) >= 1.0;
+        let served = (0..n).map(|i| homes[i] * served(loc, i)).sum::<f32>() / units;
         let park = |i: usize| {
             loc.walk_parks
                 .get(i)
@@ -1166,7 +1202,7 @@ impl City {
                 .iter()
                 .any(|s| (s[0] - x).hypot(s[1] - y) <= TRANSIT_WALK_M)
         };
-        SERVICE_DRAW * share(&served) + PARK_DRAW * share(&park) + TRANSIT_DRAW * share(&transit)
+        SERVICE_DRAW * served + PARK_DRAW * share(&park) + TRANSIT_DRAW * share(&transit)
     }
 
     /// The most export jobs the town can hold with the given draw (see

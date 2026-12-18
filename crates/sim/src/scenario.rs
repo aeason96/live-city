@@ -278,6 +278,7 @@ pub fn all() -> Vec<Scenario> {
         amenity_brings_wealth_access_brings_density(),
         new_towns_start_low(),
         growth_levels_off_at_its_limits(),
+        schools_fill_up(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -511,18 +512,21 @@ fn place_public_near(c: &mut City, at: [f32; 2], kind: lc_land::Public) -> Optio
     c.set_public(lot, Some(kind)).then_some(lot)
 }
 
-/// Builds a school, a clinic and two parks near the middle of the
-/// sandbox grid.
-fn serve_the_middle(c: &mut City) {
+/// Builds a school, a clinic and a park at each point of a `k` by `k`
+/// lattice `spacing` metres apart, centred on the middle of the sandbox
+/// grid: room in schools and clinics for a whole town, not one
+/// neighbourhood.
+fn serve_the_town(c: &mut City, k: usize, spacing: f32) {
     use lc_land::Public;
     let centre = 20.0 * 100.0;
-    for (kind, dx, dy) in [
-        (Public::School, -150.0, 0.0),
-        (Public::Clinic, 150.0, 0.0),
-        (Public::Park, 0.0, -150.0),
-        (Public::Park, 0.0, 150.0),
-    ] {
-        place_public_near(c, [centre + dx, centre + dy], kind);
+    let first = centre - spacing * (k - 1) as f32 / 2.0;
+    for i in 0..k {
+        for j in 0..k {
+            let (x, y) = (first + i as f32 * spacing, first + j as f32 * spacing);
+            place_public_near(c, [x - 150.0, y], Public::School);
+            place_public_near(c, [x + 150.0, y], Public::Clinic);
+            place_public_near(c, [x, y - 150.0], Public::Park);
+        }
     }
 }
 
@@ -616,6 +620,70 @@ fn growth_levels_off_at_its_limits() -> Scenario {
             }
             if g("bare_people_day_150") > bare {
                 return Err("the bare town keeps growing".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+fn schools_fill_up() -> Scenario {
+    Scenario {
+        name: "schools_fill_up",
+        description: "The small town on a 2.4 km grid of local streets, grown for 20 days, then once left as it is, once given one school in the middle and once given two schools 1.2 km apart, and grown to day 150. A school has room for only so many pupils: one ordinary school serves some 500 households, a share of the town, so it lifts the town only a little, to at most 15% over its bare peak. A second school far from the first serves the households the first cannot, so the town with two ends at least 5% bigger than with one.",
+        seed: 90,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_land::Public;
+            let mut m = Metrics::default();
+            for label in ["bare", "one", "two"] {
+                let mut c = drawn_grid(city.seed, 2.4);
+                let mut peak = 0usize;
+                for _ in 0..20 {
+                    c.grow_day(0.1);
+                    peak = peak.max(c.population.person_count());
+                }
+                if label == "bare" {
+                    m.set("bare_peak_by_day_20", peak as f64);
+                }
+                let at: &[[f32; 2]] = match label {
+                    "one" => &[[0.0, 0.0]],
+                    "two" => &[[-600.0, 0.0], [600.0, 0.0]],
+                    _ => &[],
+                };
+                for &p in at {
+                    place_public_near(&mut c, p, Public::School);
+                }
+                for _ in 21..=150 {
+                    c.grow_day(0.1);
+                }
+                m.set(&format!("{label}_people"), c.population.person_count() as f64);
+                let loc = c.location();
+                let n = c.network.node_count();
+                let mut households = vec![0f32; n];
+                for &h in &c.population.hh_home {
+                    households[h as usize] += 1.0;
+                }
+                let served: f32 = (0..n).map(|i| households[i] * crate::served(&loc, i)).sum();
+                m.set(
+                    &format!("{label}_served_share"),
+                    (served / c.population.household_count().max(1) as f32) as f64,
+                );
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let (bare, one, two) = (g("bare_peak_by_day_20"), g("one_people"), g("two_people"));
+            if one > 1.15 * bare {
+                return Err(format!("one school lifts the town to {one:.0} people from a bare peak of {bare:.0}"));
+            }
+            if one <= g("bare_people") {
+                return Err(format!("one school leaves the town at {one:.0} people, no more than bare ({:.0})", g("bare_people")));
+            }
+            if two < 1.05 * one {
+                return Err(format!("a second school far away leaves the town at {two:.0} people against {one:.0} with one"));
             }
             Ok(())
         },
@@ -1056,7 +1124,7 @@ fn schools_draw_families() -> Scenario {
 fn jams_slow_growth() -> Scenario {
     Scenario {
         name: "jams_slow_growth",
-        description: "The sandbox town (export jobs for a town of about 25,000) with a school, a clinic and two parks in the middle, lived in day by day for 70 days twice: once as it is, once cut by a railway just off the middle that cars cross on one one-lane street only (people on foot or bike cross at every street). A town spread over a grid queues little, but as this one passes 20,000 people the traffic between its halves outgrows the crossing, so drives take longer than on empty streets (red lights included) over days 61 to 70 and firms, whose staff and goods sit in the jams, expand more slowly: the export base grows less and the town has at least 5% fewer people on day 70.",
+        description: "The sandbox town (export jobs for a town of about 25,000) with a school, a clinic and a park every 1.2 km, room for the whole town, lived in day by day for 70 days twice: once as it is, once cut by a railway just off the middle that cars cross on one one-lane street only (people on foot or bike cross at every street). A town spread over a grid queues little, but as this one passes 20,000 people the traffic between its halves outgrows the crossing, so drives take longer than on empty streets (red lights included) over days 61 to 70 and firms, whose staff and goods sit in the jams, expand more slowly: the export base grows less and the town has at least 5% fewer people on day 70.",
         seed: 82,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -1081,7 +1149,7 @@ fn jams_slow_growth() -> Scenario {
                             .then(|| (car_free.speed_mps(), car_free.modes()))
                     });
                 }
-                serve_the_middle(&mut c);
+                serve_the_town(&mut c, 3, 1_200.0);
                 let mut jam = 0.0;
                 for day in 1..=70 {
                     let stats = c.live_day(0.1);
@@ -1126,7 +1194,7 @@ fn jams_slow_growth() -> Scenario {
 fn bare_grids_stay_small_towns() -> Scenario {
     Scenario {
         name: "bare_grids_stay_small_towns",
-        description: "The sandbox grid of plain streets, starting with the export jobs the region sends any small town, grown for 120 days twice. Left bare, it grows to a small town of 3,000 to 5,000 people within 60 days and then declines: its firms find nothing to stay for and slowly drift away, the households whose work goes with them move out, and by day 120 the town has at least 5% fewer people than on day 60 and at least 5% of its homes stand empty. Houses left empty for a month come down, so it also has at least 3% fewer buildings than on day 60. With a school, a clinic and a park built near the middle on day 20, families who want them draw firms, so the export base grows and on day 120 the town is at least a fifth bigger than the one left bare. It levels off there rather than growing on: a few buildings lift what the town can hold, not how fast it grows forever.",
+        description: "The sandbox grid of plain streets, starting with the export jobs the region sends any small town, grown for 120 days twice. Left bare, it grows to a small town of 3,000 to 5,000 people within 60 days and then declines: its firms find nothing to stay for and slowly drift away, the households whose work goes with them move out, and by day 120 the town has at least 5% fewer people than on day 60 and at least 5% of its homes stand empty. Houses left empty for a month come down, so it also has at least 3% fewer buildings than on day 60. With a school, a clinic and a park built in each quarter of town on day 20 (one school serves only some 500 households), families who want them draw firms, so the export base grows and on day 120 the town is at least a fifth bigger than the one left bare. It levels off there rather than growing on: a few buildings lift what the town can hold, not how fast it grows forever.",
         seed: 81,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -1141,7 +1209,7 @@ fn bare_grids_stay_small_towns() -> Scenario {
                 let mut buildings_day_60 = 0;
                 for day in 1..=120 {
                     if served && day == 20 {
-                        serve_the_middle(&mut c);
+                        serve_the_town(&mut c, 2, 1_600.0);
                     }
                     c.grow_day(0.1);
                     if day == 60 {
