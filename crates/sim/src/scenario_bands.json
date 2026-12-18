@@ -719,7 +719,7 @@
   },
   "growing_towns_build_what_they_fill": {
     "homes_built_after_peak": [
-      -0.0065906842549641916,
+      -0.006590684254964192,
       0.0670465628306071
     ],
     "peak_households": [
@@ -843,6 +843,24 @@
       9587.2
     ]
   },
+  "heavy_building_tax_builds_less": {
+    "heavy_building_tax_year": [
+      25511194.4765133,
+      28196583.36877786
+    ],
+    "heavy_homes": [
+      2675.5361490885416,
+      2957.171533203126
+    ],
+    "light_building_tax_year": [
+      6483256.501805756,
+      7165704.554627415
+    ],
+    "light_homes": [
+      3402.09658203125,
+      3760.21201171875
+    ]
+  },
   "height_limit_spreads_growth": {
     "built_up_share_3_floors": [
       0.022389790171505296,
@@ -935,22 +953,40 @@
       24599.75
     ]
   },
+  "land_tax_values_what_could_be_built": {
+    "compact_land_tax_per_resident_year": [
+      587.4017090426435,
+      661.4634946491544
+    ],
+    "compact_people": [
+      3275.2833333333333,
+      3620.05
+    ],
+    "oversized_land_tax_per_resident_year": [
+      705.4199014585593,
+      1070.0724280409204
+    ],
+    "oversized_people": [
+      3198.0,
+      3570.0
+    ]
+  },
   "land_value_tax_speeds_building": {
     "building_tax_homes": [
-      3228.6531616210937,
-      3568.5113891601563
+      3202.2127319335937,
+      3539.2877563476563
     ],
     "building_tax_tax_revenue_year": [
-      12298861.739817642,
-      13593478.765061606
+      12208912.691959383,
+      13494061.39637616
     ],
     "land_tax_homes": [
-      3628.778116861979,
-      4010.754760742187
+      3624.3856811523438,
+      4005.8999633789062
     ],
     "land_tax_tax_revenue_year": [
-      102184643.75418408,
-      112940922.04409815
+      2541349.0305014728,
+      3034172.5519988732
     ]
   },
   "lot_coverage_limit_spreads_growth": {
