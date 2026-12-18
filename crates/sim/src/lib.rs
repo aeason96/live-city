@@ -282,6 +282,17 @@ pub const MAX_SERVICE_CUT: f32 = 0.3;
 /// undo once the books balance.
 pub const AUSTERITY_DAYS: f32 = 60.0;
 
+/// Draw of a workforce schooled past the region's: firms that need
+/// graduates (offices, labs) come where they can hire them. Each point of
+/// working-age residents with a college degree above
+/// [`REGION_COLLEGE_SHARE`] adds this much draw a hundredth: a town whose
+/// young all go through college pulls in a few hundred more office jobs
+/// over the years, not overnight.
+pub const SKILL_DRAW: f32 = 4.0;
+/// Share of working-age adults (22 to 65) with a college degree in the
+/// region newcomers come from (see `lc_agents::population::regional_education`).
+pub const REGION_COLLEGE_SHARE: f32 = 0.32;
+
 /// Draw of a park within a walk of every home.
 pub const PARK_DRAW: f32 = 0.15;
 /// Share of the export jobs a town can hold that it loses for each unit
@@ -1233,7 +1244,23 @@ impl City {
                 .iter()
                 .any(|s| (s[0] - x).hypot(s[1] - y) <= TRANSIT_WALK_M)
         };
-        SERVICE_DRAW * served + PARK_DRAW * share(&park) + TRANSIT_DRAW * share(&transit)
+        SERVICE_DRAW * served
+            + PARK_DRAW * share(&park)
+            + TRANSIT_DRAW * share(&transit)
+            + SKILL_DRAW * (self.college_share() - REGION_COLLEGE_SHARE).max(0.0)
+    }
+
+    /// Share of working-age residents (22 to 65) with a college degree.
+    pub fn college_share(&self) -> f32 {
+        let pop = &self.population;
+        let (mut adults, mut graduates) = (0u32, 0u32);
+        for (&age, &e) in pop.p_age.iter().zip(&pop.p_education) {
+            if (22..=65).contains(&age) {
+                adults += 1;
+                graduates += u32::from(e == lc_agents::Education::College);
+            }
+        }
+        graduates as f32 / adults.max(1) as f32
     }
 
     /// The most export jobs the town can hold with the given draw (see

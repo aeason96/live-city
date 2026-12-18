@@ -99,7 +99,7 @@
       418.1804452737172
     ],
     "leafy_new_lot_ha": [
-      14.602199818929037,
+      14.602199818929035,
       18.015398061116535
     ],
     "stop_large_home_share": [
@@ -681,6 +681,40 @@
     "homes_per_building_far_1_5": [
       4.758583652628641,
       5.259487195010603
+    ]
+  },
+  "graduates_draw_offices": {
+    "ladder_college_share": [
+      0.3411895200610161,
+      0.3771042063832283
+    ],
+    "ladder_college_share_day_80": [
+      0.3058732847372691,
+      0.36317844192186993
+    ],
+    "ladder_export_jobs": [
+      788.3333333333334,
+      916.3333333333334
+    ],
+    "ladder_people": [
+      4231.0,
+      5709.0
+    ],
+    "three_schools_college_share": [
+      0.2754678726196289,
+      0.31663256883621216
+    ],
+    "three_schools_college_share_day_80": [
+      0.2872673769791921,
+      0.34895848234494525
+    ],
+    "three_schools_export_jobs": [
+      726.1166666666667,
+      802.5500000000001
+    ],
+    "three_schools_people": [
+      4110.0,
+      4996.0
     ]
   },
   "growth_follows_the_streets": {
