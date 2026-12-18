@@ -281,6 +281,7 @@ pub fn all() -> Vec<Scenario> {
         schools_fill_up(),
         pupils_go_to_the_school_for_their_age(),
         people_grow_up_and_grow_old(),
+        high_schools_and_colleges_educate_the_young(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -829,6 +830,77 @@ fn people_grow_up_and_grow_old() -> Scenario {
                 return Err(format!(
                     "only {:.0}% of workers are under 25: school leavers find no work",
                     g("young_worker_share") * 100.0
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// Shares of residents aged `ages` who finished at least `rung`.
+fn educated_share(c: &City, ages: std::ops::RangeInclusive<u8>, rung: lc_agents::Education) -> f64 {
+    let pop = &c.population;
+    let (mut n, mut done) = (0usize, 0usize);
+    for p in 0..pop.person_count() {
+        if ages.contains(&pop.p_age[p]) {
+            n += 1;
+            done += usize::from(pop.p_education[p] >= rung);
+        }
+    }
+    done as f64 / n.max(1) as f64
+}
+
+fn high_schools_and_colleges_educate_the_young() -> Scenario {
+    Scenario {
+        name: "high_schools_and_colleges_educate_the_young",
+        description: "Two small towns on a 2.4 km grid of local streets, each given schools on day 20 and grown to day 150 (about 6 years at 20 days a year): one has only a primary school, the other a primary school, a high school and a college. Pupils finish a rung only at a school that teaches it: in the primary-only town teenagers sit in the primary school and leave at 18 with nothing more, while newcomers bring the schooling of the region. So the full ladder leaves more of the town's young people with a high-school diploma (18 to 21: at least 15 points more) and a college degree (22 to 27: at least 10 points more).",
+        seed: 93,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_agents::Education;
+            use lc_land::Public;
+            let mut m = Metrics::default();
+            for (name, ladder) in [("primary_only", false), ("ladder", true)] {
+                let mut c = drawn_grid(city.seed, 2.4);
+                for _ in 0..20 {
+                    c.grow_day(0.1);
+                }
+                place_public_near(&mut c, [-600.0, 0.0], Public::School);
+                if ladder {
+                    place_public_near(&mut c, [600.0, 0.0], Public::HighSchool);
+                    place_public_near(&mut c, [0.0, 600.0], Public::College);
+                }
+                for _ in 21..=150 {
+                    c.grow_day(0.1);
+                }
+                m.set(&format!("{name}_people"), c.population.person_count() as f64);
+                m.set(
+                    &format!("{name}_high_school_18_21"),
+                    educated_share(&c, 18..=21, Education::HighSchool),
+                );
+                m.set(&format!("{name}_college_22_27"), educated_share(&c, 22..=27, Education::College));
+                m.set(&format!("{name}_college_adults"), educated_share(&c, 22..=255, Education::College));
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let hs = g("ladder_high_school_18_21") - g("primary_only_high_school_18_21");
+            if hs < 0.15 {
+                return Err(format!(
+                    "high school diplomas among 18-21s: {:.0}% with the ladder, {:.0}% with a primary school only",
+                    100.0 * g("ladder_high_school_18_21"),
+                    100.0 * g("primary_only_high_school_18_21")
+                ));
+            }
+            let college = g("ladder_college_22_27") - g("primary_only_college_22_27");
+            if college < 0.10 {
+                return Err(format!(
+                    "college degrees among 22-27s: {:.0}% with the ladder, {:.0}% with a primary school only",
+                    100.0 * g("ladder_college_22_27"),
+                    100.0 * g("primary_only_college_22_27")
                 ));
             }
             Ok(())

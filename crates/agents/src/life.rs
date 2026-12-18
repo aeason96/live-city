@@ -3,14 +3,17 @@
 //! have children. Game time runs fast, as in city builders: a person
 //! ages a year every [`YEAR_DAYS`] days on average.
 
-use crate::population::{HouseholdId, Person, PersonId, Population, Role};
+use crate::population::{Education, HouseholdId, Person, PersonId, Population, Role};
 use lc_network::rng::Rng;
+use lc_network::NodeId;
 
 /// Simulated days per year of age, on average: a teenager finishes high
 /// school within about 80 days, and a college course takes about as long.
 pub const YEAR_DAYS: f64 = 20.0;
 /// Age at which children start primary school.
 pub const SCHOOL_AGE: u8 = 6;
+/// Age at which pupils finish primary school and move up to high school.
+pub const PRIMARY_DONE: u8 = 14;
 /// Age at which pupils finish high school.
 pub const HIGH_SCHOOL_DONE: u8 = 18;
 /// Age at which students finish college.
@@ -59,6 +62,11 @@ pub struct Aged {
     /// retired and newborns. Their plans are for the caller to redo once
     /// it has found them a school or a job.
     pub changed: Vec<PersonId>,
+    /// Pupils (new ids) who finished a rung today, with the school they
+    /// went to: the caller credits the rung only if that school teaches
+    /// it (a teenager taught at a primary school for want of a high
+    /// school finishes nothing).
+    pub graduates: Vec<(PersonId, Education, NodeId)>,
 }
 
 /// One day of ageing, from a stream of its own (`rng`). Each person has a
@@ -77,6 +85,7 @@ pub fn age_one_day(pop: &mut Population, rng: &mut Rng) -> Aged {
     let mut dying = vec![false; n];
     let mut leavers_old: Vec<usize> = Vec::new();
     let mut changed_old: Vec<usize> = Vec::new();
+    let mut graduates_old: Vec<(usize, Education, NodeId)> = Vec::new();
     for (p, dies) in dying.iter_mut().enumerate() {
         if rng.unit_f64() >= birthday {
             continue;
@@ -87,6 +96,17 @@ pub fn age_one_day(pop: &mut Population, rng: &mut Rng) -> Aged {
             *dies = true;
             aged.deaths += 1;
             continue;
+        }
+        if pop.p_role[p] == Role::Student {
+            let rung = match age {
+                PRIMARY_DONE => Some(Education::Primary),
+                HIGH_SCHOOL_DONE => Some(Education::HighSchool),
+                a if a >= COLLEGE_DONE => Some(Education::College),
+                _ => None,
+            };
+            if let (Some(rung), Some(school)) = (rung, pop.p_school[p]) {
+                graduates_old.push((p, rung, school));
+            }
         }
         match (pop.p_role[p], age) {
             (Role::Child, a) if a >= SCHOOL_AGE => {
@@ -145,6 +165,10 @@ pub fn age_one_day(pop: &mut Population, rng: &mut Rng) -> Aged {
     }
     aged.map = pop.remove_people(&dying);
     aged.leavers = leavers_old.iter().filter_map(|&p| aged.map[p]).collect();
+    aged.graduates = graduates_old
+        .iter()
+        .filter_map(|&(p, rung, school)| aged.map[p].map(|q| (q, rung, school)))
+        .collect();
     aged.changed = changed_old
         .iter()
         .chain(&leavers_old)
@@ -263,5 +287,51 @@ mod tests {
             adult[pop.p_household[p] as usize] |= pop.p_age[p] >= 18;
         }
         assert!(adult.iter().all(|&a| a));
+    }
+
+    #[test]
+    fn pupils_finish_the_rung_for_their_age_at_their_school() {
+        let mut pop = town(5);
+        let mut seen = [0u32; 4];
+        for day in 0..200 {
+            let aged = age_one_day(&mut pop, &mut Rng::new(50 + day));
+            for &(p, rung, school) in &aged.graduates {
+                seen[rung as usize] += 1;
+                assert_eq!(school, 60, "graduates name their school");
+                let age = pop.p_age[p as usize];
+                let want = match rung {
+                    Education::Primary => PRIMARY_DONE,
+                    Education::HighSchool => HIGH_SCHOOL_DONE,
+                    _ => COLLEGE_DONE,
+                };
+                assert!(age == want || (rung == Education::College && age > want));
+            }
+            // Ageing itself credits nothing: that is for the caller.
+            assert!(pop.p_education.len() == pop.person_count());
+        }
+        assert!(seen[1] > 0 && seen[2] > 0 && seen[3] > 0, "{seen:?}");
+    }
+
+    #[test]
+    fn newcomers_bring_schooling_by_age() {
+        let pop = town(9);
+        for p in 0..pop.person_count() {
+            let (age, e) = (pop.p_age[p], pop.p_education[p]);
+            if age < PRIMARY_DONE {
+                assert_eq!(e, Education::None);
+            }
+            if age >= 18 && pop.p_role[p] != Role::Student {
+                assert!(e >= Education::Primary);
+            }
+        }
+        let adults: Vec<usize> = (0..pop.person_count())
+            .filter(|&p| pop.p_age[p] >= 22)
+            .collect();
+        let college = adults
+            .iter()
+            .filter(|&&p| pop.p_education[p] == Education::College)
+            .count();
+        let share = college as f64 / adults.len() as f64;
+        assert!((0.2..0.5).contains(&share), "college share {share}");
     }
 }

@@ -805,6 +805,40 @@
       4.193556094169617
     ]
   },
+  "high_schools_and_colleges_educate_the_young": {
+    "ladder_college_22_27": [
+      0.5197326100940559,
+      0.6243328291521063
+    ],
+    "ladder_college_adults": [
+      0.32141362794365547,
+      0.38574669841757847
+    ],
+    "ladder_high_school_18_21": [
+      0.9403277429688044,
+      1.0393096106497313
+    ],
+    "ladder_people": [
+      3865.333333333333,
+      5189.333333333333
+    ],
+    "primary_only_college_22_27": [
+      0.0114317686084481,
+      0.04442222361725173
+    ],
+    "primary_only_college_adults": [
+      0.2860474217720723,
+      0.3221803176091316
+    ],
+    "primary_only_high_school_18_21": [
+      0.0,
+      0.0
+    ],
+    "primary_only_people": [
+      2901.6666666666665,
+      4193.666666666666
+    ]
+  },
   "households_near_trams_own_fewer_cars": {
     "cars_per_household_far_from_trams": [
       1.1210979341736265,

@@ -107,7 +107,20 @@ pub fn load(bytes: &[u8]) -> Result<City, LoadError> {
     let (_, body) = split(bytes)?;
     let packed = miniz_oxide::inflate::decompress_to_vec(body)
         .map_err(|e| LoadError::Corrupt(format!("{e:?}")))?;
-    rmp_serde::from_slice(&packed).map_err(|e| LoadError::Corrupt(e.to_string()))
+    let mut city: City =
+        rmp_serde::from_slice(&packed).map_err(|e| LoadError::Corrupt(e.to_string()))?;
+    // Saves from before schooling was kept: everyone brought theirs
+    // from the region.
+    let known = city.population.p_education.len();
+    if known != city.population.person_count() {
+        city.population
+            .p_education
+            .truncate(known.min(city.population.person_count()));
+        let seed = city.seed;
+        city.population
+            .educate_from(known.min(city.population.person_count()), seed);
+    }
+    Ok(city)
 }
 
 /// [`City::terrain`] in a save: generated land as how it was generated
@@ -197,6 +210,21 @@ mod tests {
             s.map(|s| (s.car_trips, s.mean_car_minutes, &s.link_volume)),
             c.population.p_plan,
         )
+    }
+
+    #[test]
+    fn saves_from_before_schooling_load_with_schooling() {
+        let mut city = sandbox_town(5);
+        city.grow_day(0.1);
+        city.population.p_education.clear();
+        let loaded = load(&save(&city, "")).expect("loads");
+        let pop = &loaded.population;
+        assert_eq!(pop.p_education.len(), pop.person_count());
+        // Everyone brought their schooling from the region, as on arrival.
+        for p in 0..pop.person_count() {
+            let (age, e) = (pop.p_age[p], pop.p_education[p]);
+            assert_eq!(age < 14, e == lc_agents::Education::None, "{age} {e:?}");
+        }
     }
 
     #[test]

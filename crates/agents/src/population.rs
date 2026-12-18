@@ -36,6 +36,41 @@ pub struct Person {
     pub school: Option<NodeId>,
 }
 
+/// The highest rung of schooling a person has finished.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum Education {
+    /// Not yet through primary school.
+    #[default]
+    None,
+    /// Finished primary school (at 14).
+    Primary,
+    /// Finished high school (at 18).
+    HighSchool,
+    /// Finished college (at 22).
+    College,
+}
+
+impl Education {
+    pub const ALL: [Education; 4] = [
+        Education::None,
+        Education::Primary,
+        Education::HighSchool,
+        Education::College,
+    ];
+}
+
 /// Everyone in the city, stored column by column.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Population {
@@ -52,6 +87,10 @@ pub struct Population {
     /// Works in another town, reached by the road out of town at its
     /// `p_work` node.
     pub p_away: Vec<bool>,
+    /// The highest school each person has finished. Saves from before it
+    /// existed are filled in on loading ([`Population::educate_from`]).
+    #[serde(default)]
+    pub p_education: Vec<Education>,
 }
 
 impl Population {
@@ -98,6 +137,7 @@ impl Population {
         self.p_school.push(p.school);
         self.p_plan.push(DayPlan::default());
         self.p_away.push(false);
+        self.p_education.push(Education::None);
         (self.p_household.len() - 1) as PersonId
     }
 
@@ -168,6 +208,7 @@ impl Population {
         keep(&mut self.p_school, &map);
         keep(&mut self.p_plan, &map);
         keep(&mut self.p_away, &map);
+        keep(&mut self.p_education, &map);
         map
     }
 
@@ -227,6 +268,7 @@ impl Population {
         keep(&mut self.p_school, &map);
         keep(&mut self.p_plan, &map);
         keep(&mut self.p_away, &map);
+        keep(&mut self.p_education, &map);
         map
     }
 
@@ -243,6 +285,7 @@ impl Population {
         self.p_school.extend(other.p_school);
         self.p_plan.extend(other.p_plan);
         self.p_away.extend(other.p_away);
+        self.p_education.extend(other.p_education);
     }
 
     /// Sends worker `p` to a job in another town, reached by the road out
@@ -270,6 +313,22 @@ impl Population {
             .filter_map(|(w, away)| w.filter(|_| !away))
     }
 
+    /// Gives everyone from person `first` on the schooling people bring
+    /// from the region (see [`regional_education`]), each from a stream of
+    /// their own so no other draw changes. Also fills in saves from
+    /// before education was kept.
+    pub fn educate_from(&mut self, first: usize, seed: u64) {
+        self.p_education
+            .resize(self.person_count(), Education::None);
+        for p in first..self.person_count() {
+            let mut rng =
+                Rng::new(seed ^ 0x4544_5543 ^ (p as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let income = self.hh_income[self.p_household[p] as usize];
+            self.p_education[p] =
+                regional_education(self.p_age[p], self.p_role[p], income, &mut rng);
+        }
+    }
+
     /// Regenerates every person's plan for a new day.
     pub fn plan_day(&mut self, rng: &mut Rng) {
         for i in 0..self.person_count() {
@@ -288,6 +347,31 @@ impl Population {
             is_retired: self.p_role[i] == Role::Retired,
         };
         self.p_plan[i] = generate_day(rng, &inputs);
+    }
+}
+
+/// Schooling of a person who grew up elsewhere. Pupils have finished the
+/// rungs below their age; of adults about a tenth stopped after primary
+/// school and a third finished college, college more often the richer
+/// the household (median income 60k).
+pub fn regional_education(age: u8, role: Role, income: f32, rng: &mut Rng) -> Education {
+    match (age, role) {
+        (0..=13, _) => Education::None,
+        (14..=17, _) => Education::Primary,
+        (18..=21, Role::Student) => Education::HighSchool,
+        _ => {
+            let rich = (income.max(1.0) / 60_000.0).sqrt() as f64;
+            let college = (0.33 * rich).min(0.85);
+            let primary = (0.10 / rich).min(0.4);
+            let x = rng.unit_f64();
+            if age >= 22 && x < college {
+                Education::College
+            } else if x > 1.0 - primary {
+                Education::Primary
+            } else {
+                Education::HighSchool
+            }
+        }
     }
 }
 
@@ -438,6 +522,7 @@ pub fn generate(spec: &PopulationSpec, seed: u64) -> Population {
         }
     }
     pop.plan_day(&mut rng);
+    pop.educate_from(0, seed);
     pop
 }
 
