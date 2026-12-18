@@ -55,6 +55,10 @@ pub struct Aged {
     pub retirements: u32,
     /// Households of retired people who moved away.
     pub retired_left: u32,
+    /// People (new ids) whose day changed: new pupils, leavers, the newly
+    /// retired and newborns. Their plans are for the caller to redo once
+    /// it has found them a school or a job.
+    pub changed: Vec<PersonId>,
 }
 
 /// One day of ageing, from a stream of its own (`rng`). Each person has a
@@ -72,6 +76,7 @@ pub fn age_one_day(pop: &mut Population, rng: &mut Rng) -> Aged {
     let birthday = 1.0 / YEAR_DAYS;
     let mut dying = vec![false; n];
     let mut leavers_old: Vec<usize> = Vec::new();
+    let mut changed_old: Vec<usize> = Vec::new();
     for (p, dies) in dying.iter_mut().enumerate() {
         if rng.unit_f64() >= birthday {
             continue;
@@ -87,10 +92,12 @@ pub fn age_one_day(pop: &mut Population, rng: &mut Rng) -> Aged {
             (Role::Child, a) if a >= SCHOOL_AGE => {
                 pop.p_role[p] = Role::Student;
                 aged.new_pupils += 1;
+                changed_old.push(p);
             }
             (Role::Student, HIGH_SCHOOL_DONE) => {
                 if rng.below(100) < COLLEGE_SHARE {
                     aged.new_pupils += 1;
+                    changed_old.push(p);
                 } else {
                     leavers_old.push(p);
                 }
@@ -101,6 +108,7 @@ pub fn age_one_day(pop: &mut Population, rng: &mut Rng) -> Aged {
                 pop.p_work[p] = None;
                 pop.p_away[p] = false;
                 aged.retirements += 1;
+                changed_old.push(p);
             }
             _ => {}
         }
@@ -137,6 +145,11 @@ pub fn age_one_day(pop: &mut Population, rng: &mut Rng) -> Aged {
     }
     aged.map = pop.remove_people(&dying);
     aged.leavers = leavers_old.iter().filter_map(|&p| aged.map[p]).collect();
+    aged.changed = changed_old
+        .iter()
+        .chain(&leavers_old)
+        .filter_map(|&p| aged.map[p])
+        .collect();
     // Births.
     let households = pop.household_count();
     let mut members = vec![0usize; households];
@@ -151,13 +164,14 @@ pub fn age_one_day(pop: &mut Population, rng: &mut Rng) -> Aged {
     let chance = BIRTHS_PER_YEAR / YEAR_DAYS;
     for h in 0..households {
         if parent[h] && adults[h] >= 2 && members[h] < MOST_MEMBERS && rng.unit_f64() < chance {
-            pop.push_newcomer(Person {
+            let baby = pop.push_newcomer(Person {
                 household: h as HouseholdId,
                 age: 0,
                 role: Role::Child,
                 work: None,
                 school: None,
             });
+            aged.changed.push(baby);
             aged.births += 1;
         }
     }

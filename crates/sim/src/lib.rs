@@ -1291,7 +1291,7 @@ impl City {
             self.seed ^ 0x4147_4549_4E47 ^ day.wrapping_mul(0x2545_F491_4F6C_DD1D),
         );
         let residents_before = self.population.person_count() as u32;
-        let aged = lc_agents::life::age_one_day(&mut self.population, &mut rng);
+        let mut aged = lc_agents::life::age_one_day(&mut self.population, &mut rng);
         self.follow_trips(&aged.map, residents_before);
         // School leavers look for work in town; those who find none move
         // away to look elsewhere.
@@ -1329,6 +1329,11 @@ impl City {
                 let before = self.population.person_count() as u32;
                 let map = self.population.remove_people(&gone);
                 self.follow_trips(&map, before);
+                aged.changed = aged
+                    .changed
+                    .iter()
+                    .filter_map(|&p| map[p as usize])
+                    .collect();
             }
         }
         // New pupils need a school.
@@ -1341,6 +1346,10 @@ impl City {
                 }
             }
             self.assign_schools();
+        }
+        // Everyone whose day changed plans it afresh.
+        for &p in &aged.changed {
+            self.population.plan_person(p, &mut rng);
         }
     }
 

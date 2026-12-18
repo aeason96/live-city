@@ -273,14 +273,21 @@ impl Population {
     /// Regenerates every person's plan for a new day.
     pub fn plan_day(&mut self, rng: &mut Rng) {
         for i in 0..self.person_count() {
-            let inputs = PlanInputs {
-                home: self.hh_home[self.p_household[i] as usize],
-                work: self.p_work[i],
-                school: self.p_school[i],
-                is_retired: self.p_role[i] == Role::Retired,
-            };
-            self.p_plan[i] = generate_day(rng, &inputs);
+            self.plan_person(i as PersonId, rng);
         }
+    }
+
+    /// Regenerates person `p`'s plan for the day, from where they live,
+    /// work and study now.
+    pub fn plan_person(&mut self, p: PersonId, rng: &mut Rng) {
+        let i = p as usize;
+        let inputs = PlanInputs {
+            home: self.hh_home[self.p_household[i] as usize],
+            work: self.p_work[i],
+            school: self.p_school[i],
+            is_retired: self.p_role[i] == Role::Retired,
+        };
+        self.p_plan[i] = generate_day(rng, &inputs);
     }
 }
 
