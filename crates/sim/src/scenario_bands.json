@@ -717,6 +717,24 @@
       4996.0
     ]
   },
+  "growing_towns_build_what_they_fill": {
+    "homes_built_after_peak": [
+      -0.0065906842549641916,
+      0.0670465628306071
+    ],
+    "peak_households": [
+      1961.4333333333332,
+      2167.8999999999996
+    ],
+    "vacancy_at_peak": [
+      0.006985684235890709,
+      0.06544520457585654
+    ],
+    "vacancy_day_90": [
+      0.12580078840255737,
+      0.17380231618881226
+    ]
+  },
   "growth_follows_the_streets": {
     "avenues_only_appeal": [
       0.9075414111216864,
@@ -1361,7 +1379,7 @@
       1.05
     ],
     "primary_only_high_school_pupils": [
-      196.66666666666666,
+      196.66666666666663,
       286.66666666666663
     ],
     "primary_only_primary_at_their_rung": [

@@ -69,6 +69,9 @@ pub fn day_metrics(city: &City) -> Metrics {
     m.set("households", city.population.household_count() as f64);
     m.set("people", city.population.person_count() as f64);
     m.set("buildings", city.land.buildings.len() as f64);
+    let (homes, vacancy) = city.home_vacancy();
+    m.set("homes", homes as f64);
+    m.set("vacancy", vacancy as f64);
     m.set("trips", city.trips.len() as f64);
     if let Some(s) = &city.last_day {
         m.set("car_trips", s.car_trips as f64);

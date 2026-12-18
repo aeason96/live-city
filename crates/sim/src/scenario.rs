@@ -284,6 +284,7 @@ pub fn all() -> Vec<Scenario> {
         high_schools_and_colleges_educate_the_young(),
         schooling_raises_pay_and_taxes(),
         graduates_draw_offices(),
+        growing_towns_build_what_they_fill(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -1019,6 +1020,59 @@ fn graduates_draw_offices() -> Scenario {
             if b < 1.05 * a {
                 return Err(format!(
                     "export jobs on day 150: {b:.0} with the school ladder, {a:.0} with three primary schools"
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn growing_towns_build_what_they_fill() -> Scenario {
+    Scenario {
+        name: "growing_towns_build_what_they_fill",
+        description: "The small town on a 2.4 km grid of local streets, given a school, clinic and park in each quarter on day 10, run to day 90. Developers build for the households who can come within a few days, not for a town that may never arrive, so a boom does not overbuild: on the day the town peaks at most 8% of its homes stand empty, and once it stops growing the buildings already going up add at most 8% more homes. Empty homes after that come from households leaving, not from building on.",
+        seed: 96,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut m = Metrics::default();
+            let mut c = drawn_grid(city.seed, 2.4);
+            // (households, homes, vacancy) on the peak day, and the most
+            // homes standing on any later day.
+            let mut peak = (0usize, 0f32, 0f32);
+            let mut most_homes_after: f32 = 0.0;
+            for day in 1..=90u32 {
+                if day == 10 {
+                    serve_the_town(&mut c, 2, 1600.0);
+                }
+                c.grow_day(0.1);
+                let households = c.population.household_count();
+                let (homes, vacancy) = c.home_vacancy();
+                if households > peak.0 {
+                    peak = (households, homes, vacancy);
+                    most_homes_after = homes;
+                }
+                most_homes_after = most_homes_after.max(homes);
+            }
+            m.set("peak_households", peak.0 as f64);
+            m.set("vacancy_at_peak", peak.2 as f64);
+            m.set("homes_built_after_peak", (most_homes_after / peak.1.max(1.0) - 1.0) as f64);
+            m.set("vacancy_day_90", c.home_vacancy().1 as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("vacancy_at_peak") > 0.08 {
+                return Err(format!(
+                    "{:.0}% of homes stood empty on the day the town peaked",
+                    100.0 * g("vacancy_at_peak")
+                ));
+            }
+            if g("homes_built_after_peak") > 0.08 {
+                return Err(format!(
+                    "the town kept building after it stopped growing: {:.0}% more homes",
+                    100.0 * g("homes_built_after_peak")
                 ));
             }
             Ok(())
