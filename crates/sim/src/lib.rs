@@ -293,6 +293,10 @@ pub const SKILL_DRAW: f32 = 4.0;
 /// region newcomers come from (see `lc_agents::population::regional_education`).
 pub const REGION_COLLEGE_SHARE: f32 = 0.32;
 
+/// Floor area a lot is valued for, per m² of lot, when the land tax
+/// values it (see [`City::budget`]).
+pub const LOT_FLOOR_RATIO: f32 = 0.7;
+
 /// Draw of a park within a walk of every home.
 pub const PARK_DRAW: f32 = 0.15;
 /// Share of the export jobs a town can hold that it loses for each unit
@@ -649,16 +653,40 @@ impl City {
             .map(|b| b.total_floor_m2() as f64 * self.market.build_cost_m2 as f64)
             .sum();
         // Land value: what housing on it would earn, capitalised, times a
-        // residual share (land is typically 30% of property value).
+        // residual share (land is typically 30% of property value). An
+        // empty lot is worth that only as far as someone would build on
+        // it: the floor space wanted beyond what stands is shared among
+        // the empty lots, so a grid laid far past the town's demand does
+        // not tax its empty edges at the rent of a full town.
         let land_value: f64 = if self.policies.land_tax_rate > 0.0 {
             let loc = self.location();
+            let stock = lc_land::develop::Stock::of(&self.land);
+            let wanted: f32 = self.market.demand_m2.iter().sum();
+            let standing: f32 = stock.m2.iter().sum();
+            let empty_m2: f32 = self
+                .land
+                .parcels
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| self.land.occupant[*i].is_none())
+                .map(|(_, p)| p.area_m2 * LOT_FLOOR_RATIO)
+                .sum();
+            let empty_share = ((wanted - standing).max(0.0) / empty_m2.max(1.0)).min(1.0) as f64;
             self.land
                 .parcels
                 .iter()
-                .map(|p| {
+                .enumerate()
+                .map(|(i, p)| {
                     let rent = lc_land::develop::location_rent(&loc, p.node as usize)
                         [Use::Housing.index()] as f64;
-                    p.area_m2 as f64 * rent * 0.7 / self.market.cap_rate as f64 * 0.3
+                    let full = p.area_m2 as f64 * rent * LOT_FLOOR_RATIO as f64
+                        / self.market.cap_rate as f64
+                        * 0.3;
+                    if self.land.occupant[i].is_some() {
+                        full
+                    } else {
+                        full * empty_share
+                    }
                 })
                 .sum()
         } else {

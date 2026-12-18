@@ -285,6 +285,8 @@ pub fn all() -> Vec<Scenario> {
         schooling_raises_pay_and_taxes(),
         graduates_draw_offices(),
         growing_towns_build_what_they_fill(),
+        land_tax_values_what_could_be_built(),
+        heavy_building_tax_builds_less(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -1074,6 +1076,84 @@ fn growing_towns_build_what_they_fill() -> Scenario {
                     "the town kept building after it stopped growing: {:.0}% more homes",
                     100.0 * g("homes_built_after_peak")
                 ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn land_tax_values_what_could_be_built() -> Scenario {
+    Scenario {
+        name: "land_tax_values_what_could_be_built",
+        description: "The town of oversized_grids_run_deficits, grown for 90 days on a compact 1.6 km grid and on an oversized 4.4 km one, each with a 2% land value tax. An empty lot is worth what could be built on it and let: on the oversized grid three quarters of the lots have no one to build for, so they are worth little, and the land tax raises about what it raises on the compact grid (no more than half as much again a resident), rather than taxing every empty lot at the rent of a full town. It still raises something on both.",
+        seed: 97,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut m = Metrics::default();
+            for (label, km) in [("compact", 1.6f32), ("oversized", 4.4)] {
+                let mut c = drawn_grid(city.seed, km);
+                c.policies.land_tax_rate = 0.02;
+                for _ in 0..90 {
+                    c.grow_day(0.1);
+                }
+                let b = c.budget();
+                let residents = c.population.person_count().max(1) as f64;
+                m.set(&format!("{label}_people"), residents);
+                m.set(&format!("{label}_land_tax_per_resident_year"), b.land_tax * 365.0 / residents);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let (a, b) = (
+                g("compact_land_tax_per_resident_year"),
+                g("oversized_land_tax_per_resident_year"),
+            );
+            if a <= 0.0 || b <= 0.0 {
+                return Err(format!("the land tax raised nothing: {a:.0} and {b:.0} a resident"));
+            }
+            if b > 1.5 * a {
+                return Err(format!(
+                    "empty lots are taxed as if built: {b:.0} a resident a year on the oversized grid, {a:.0} on the compact one"
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn heavy_building_tax_builds_less() -> Scenario {
+    Scenario {
+        name: "heavy_building_tax_builds_less",
+        description: "The same demand (3,000 export jobs on a grid) under a 1% and a 5% yearly building tax. Taxes are not free money: developers pay the tax out of the rent a building earns, so under 5% fewer projects pay and fewer homes are built in 12 days (at least a tenth fewer), while the heavier tax still raises more a year.",
+        seed: 98,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| grid_town(seed, 3_000),
+        measure: |city| {
+            let mut m = Metrics::default();
+            for (label, rate) in [("light", 0.01f32), ("heavy", 0.05)] {
+                let mut c = grid_town(city.seed, 3_000);
+                c.policies.building_tax_rate = rate;
+                let g = grow(&mut c, 12);
+                m.set(&format!("{label}_homes"), g.get("homes").unwrap());
+                m.set(&format!("{label}_building_tax_year"), c.budget().building_tax * 365.0);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("heavy_homes") > 0.9 * g("light_homes") {
+                return Err(format!(
+                    "a 5% building tax built {:.0} homes, 1% built {:.0}",
+                    g("heavy_homes"),
+                    g("light_homes")
+                ));
+            }
+            if g("heavy_building_tax_year") <= g("light_building_tax_year") {
+                return Err("the heavier building tax raised no more".into());
             }
             Ok(())
         },
