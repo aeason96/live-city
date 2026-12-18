@@ -17,7 +17,8 @@ let arrived = 0;
 for (let d = 0; d < 10; d++) arrived += sim.grow_day();
 const growMs = performance.now() - t0;
 assert.ok(arrived > 0, "people move in");
-assert.equal(sim.households(), arrived);
+// A few households move on again (a widow, retirees leaving), never many.
+assert.ok(sim.households() <= arrived && sim.households() >= 0.95 * arrived, `${sim.households()} of ${arrived}`);
 const buildings = sim.buildings();
 assert.ok(buildings instanceof Float32Array && buildings.length > 0 && buildings.length % 18 === 0);
 // The lot inspector: the first building's lot, found by a point on it.
