@@ -117,21 +117,17 @@ pub struct Market {
     pub large_home_demand: f32,
     /// Share of ordinary housing demand (see [`Market::demand_m2`]) from
     /// households who want a house of their own rather than a flat:
-    /// families who drive. Houses and flats are then short or plentiful
-    /// apart (see [`Stock::pricing`]), so a town of families builds
-    /// houses even when flats would pay on every lot. 0 leaves housing as
-    /// one market.
+    /// families with children who drive. Houses are then short or
+    /// plentiful on their own (see [`Stock::house_rent`]), so a town with
+    /// families builds them even where flats would pay. 0 leaves housing
+    /// as one market.
     #[serde(default)]
     pub house_demand_share: f32,
     /// Rent of a house (a detached ordinary home) as a multiple of the
     /// housing rent the whole housing market would set, from houses
-    /// wanted and standing (see [`Stock::pricing`]).
+    /// wanted and standing (see [`Stock::house_rent`]).
     #[serde(default = "one")]
     pub house_rent: f32,
-    /// Rent of a flat as a multiple of the whole housing market's, from
-    /// flats wanted and standing.
-    #[serde(default = "one")]
-    pub flat_rent: f32,
 }
 
 fn one() -> f32 {
@@ -214,7 +210,6 @@ impl Default for Market {
             large_home_demand: 0.0,
             house_demand_share: 0.0,
             house_rent: 1.0,
-            flat_rent: 1.0,
         }
     }
 }
@@ -580,11 +575,11 @@ fn shortage(demand: f32, supply: f32, elasticity: f32, most: f32) -> f32 {
     (d / s).powf(elasticity).clamp(0.2, most) * (d / s).min(1.0)
 }
 
-/// How far house and flat rents lean from the whole housing market's
-/// with their own shortage or glut (see [`Stock::house_and_flat_rent`]):
-/// a power on the ratio of their shortage to the whole market's.
-pub const HOUSE_FLAT_LEAN: f32 = 0.3;
-/// Most a house or flat rent leans from the whole market's, either way.
+/// How far house rents lean from the whole housing market's with houses'
+/// own shortage or glut (see [`Stock::house_rent`]): a power on the
+/// ratio of their shortage to the whole market's.
+pub const HOUSE_LEAN: f32 = 0.3;
+/// Most a house rent leans from the whole market's, either way.
 pub const MOST_LEAN: f32 = 1.3;
 
 /// Whether `b` is a house: one or two ordinary homes standing in a yard
@@ -635,24 +630,26 @@ impl Stock {
         }
     }
 
-    /// House and flat rents as multiples of the whole housing market's
-    /// (see [`Market::house_rent`]): each from its own demand and supply.
-    pub fn house_and_flat_rent(&self, market: &Market) -> (f32, f32) {
+    /// House rent as a multiple of the whole housing market's (see
+    /// [`Market::house_rent`]), from houses wanted and standing. Flats
+    /// keep the whole market's rent: anyone can live in a flat, so they
+    /// let at what housing fetches, while only families short of a house
+    /// pay more for one.
+    pub fn house_rent(&self, market: &Market) -> f32 {
         let share = market.house_demand_share;
         if share <= 0.0 {
-            return (1.0, 1.0);
+            return 1.0;
         }
         let h = Use::Housing.index();
         let (e, most) = (market.scarcity_elasticity, most_scarcity(&self.m2));
-        let (demand, supply) = (market.demand_m2[h], self.m2[h]);
-        let whole = shortage(demand, supply, e, most).max(1e-3);
-        let house = shortage(demand * share, self.house_m2, e, most);
-        let flat = shortage(demand * (1.0 - share), supply - self.house_m2, e, most);
+        let whole = shortage(market.demand_m2[h], self.m2[h], e, most).max(1e-3);
+        let house = shortage(market.demand_m2[h] * share, self.house_m2, e, most);
         // Houses and flats are near substitutes: a family short of a house
-        // takes a large flat for a while, so each kind's rent leans only
-        // partly away from the whole market's.
-        let lean = |x: f32| (x / whole).powf(HOUSE_FLAT_LEAN).clamp(1.0 / MOST_LEAN, MOST_LEAN);
-        (lean(house), lean(flat))
+        // takes a large flat for a while, so house rent leans only partly
+        // away from the whole market's.
+        (house / whole)
+            .powf(HOUSE_LEAN)
+            .clamp(1.0 / MOST_LEAN, MOST_LEAN)
     }
 
     /// Large-home rent as a multiple of ordinary housing rent (see
@@ -674,11 +671,10 @@ impl Stock {
     /// large-home rent set from this stock.
     pub fn pricing(&self, market: &Market) -> ([f32; 5], Market) {
         let scarce = scarcity(market, &self.m2);
-        let (house_rent, flat_rent) = self.house_and_flat_rent(market);
+        let house_rent = self.house_rent(market);
         let priced = Market {
             large_home_rent: self.large_home_rent(market),
             house_rent,
-            flat_rent,
             ..market.clone()
         };
         (scarce, priced)
@@ -752,8 +748,6 @@ pub fn price(
         let mut yard = 0.0;
         if t.detached && !t.large {
             rent[Use::Housing.index()] *= market.house_rent;
-        } else if !t.detached {
-            rent[Use::Housing.index()] *= market.flat_rent;
         }
         if t.large {
             rent[Use::Housing.index()] *= market.large_home_rent;
@@ -887,8 +881,6 @@ fn replacing_pays(
         rent[Use::Housing.index()] *= market.large_home_rent;
     } else if is_detached_house(old) {
         rent[Use::Housing.index()] *= market.house_rent;
-    } else {
-        rent[Use::Housing.index()] *= market.flat_rent;
     }
     let old_income: f32 = old
         .floor_m2
@@ -1302,6 +1294,38 @@ pub fn develop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn houses_fetch_more_while_short_and_less_in_a_glut() {
+        let mut market = Market::default();
+        let h = Use::Housing.index();
+        market.demand_m2[h] = 10_000.0;
+        market.house_demand_share = 0.4;
+        let mut stock = Stock::default();
+        stock.m2[h] = 10_000.0;
+        stock.house_m2 = 0.0;
+        assert!(
+            stock.house_rent(&market) > 1.05,
+            "no houses for the families who want one"
+        );
+        stock.house_m2 = 8_000.0;
+        assert!(
+            stock.house_rent(&market) < 0.95,
+            "twice the houses families want"
+        );
+        stock.house_m2 = 4_000.0;
+        assert!(
+            (stock.house_rent(&market) - 1.0).abs() < 0.01,
+            "as many houses as families want"
+        );
+        market.house_demand_share = 0.0;
+        stock.house_m2 = 0.0;
+        assert_eq!(
+            stock.house_rent(&market),
+            1.0,
+            "one market when nobody says"
+        );
+    }
 
     fn flat_location(n: usize, v: f32) -> Location {
         Location {
