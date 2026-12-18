@@ -768,7 +768,7 @@ fn pupils_go_to_the_school_for_their_age() -> Scenario {
 fn people_grow_up_and_grow_old() -> Scenario {
     Scenario {
         name: "people_grow_up_and_grow_old",
-        description: "The small town on a 2.4 km grid of local streets with a primary school, a high school and a college from day 20, grown to day 150: about 13 years of life at 10 days a year. People age: children start school, pupils finish it and take jobs in town where firms want workers, workers retire and the old die, and couples have children. The town keeps a mix of ages instead of ageing out: on day 150 at least 4% of residents are under 6 (born in town), its mean age is within 5 years of day 20's, the oldest is under 105, and at least a tenth of its workers are under 25.",
+        description: "The small town on a 2.4 km grid of local streets with a primary school, a high school and a college from day 20, grown to day 150: about 6 years of life at 20 days a year. People age: children start school, pupils finish it and take jobs in town where firms want workers, workers retire and the old die, and couples have children. The town keeps a mix of ages instead of ageing out: on day 150 at least 4% of residents are under 6 (born in town), its mean age is within 5 years of day 20's, the oldest is under 105, and at least a tenth of its workers are under 25.",
         seed: 92,
         seeds: GROWTH_SEEDS,
         days: 0,
