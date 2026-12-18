@@ -1559,7 +1559,9 @@ mod tests {
         for _ in 0..10 {
             arrived += sim.grow_day();
         }
-        assert!(arrived > 0 && sim.households() == arrived);
+        // A few households move on again (retirees leaving), never many.
+        let h = sim.households();
+        assert!(arrived > 0 && h <= arrived && h as f64 >= 0.95 * arrived as f64);
         let b = sim.buildings();
         assert!(!b.is_empty() && b.len().is_multiple_of(BUILDING_STRIDE));
         for r in b.chunks(BUILDING_STRIDE) {
