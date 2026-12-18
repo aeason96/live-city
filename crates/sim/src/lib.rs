@@ -1633,6 +1633,21 @@ impl City {
         }
     }
 
+    /// Homes finished by the end of today (today's growth runs through
+    /// the day after the clock's midnight), and the share of them
+    /// standing empty.
+    pub fn home_vacancy(&self) -> (f32, f32) {
+        let n = self.network.node_count();
+        let end_of_today = (self.day() + 1) * MS_PER_DAY;
+        let homes: f32 = self
+            .land
+            .units_by_node_ready(Use::Housing, n, end_of_today)
+            .iter()
+            .sum();
+        let have = self.population.household_count() as f32;
+        (homes, (1.0 - have / homes.max(1.0)).max(0.0))
+    }
+
     /// Households with at least [`RICH_INCOME`].
     pub fn rich_households(&self) -> f32 {
         self.population
