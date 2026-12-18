@@ -1123,6 +1123,26 @@ impl Sim {
         )
     }
 
+    /// What holds the town back today, as JSON (see
+    /// `lc_sim::limits::GrowthLimits`): each limit from 0 (binds hard) to
+    /// 1 (no limit), whether firms are still coming, and the limit that
+    /// holds the town back now.
+    pub fn limits_json(&self) -> String {
+        use lc_sim::limits::Limit;
+        let l = self.city.growth_limits();
+        let holding = match l.holding {
+            Limit::Jobs => "jobs",
+            Limit::SkilledWorkers => "skilled_workers",
+            Limit::Services => "services",
+            Limit::Traffic => "traffic",
+            Limit::Money => "money",
+        };
+        format!(
+            "{{\"jobs\":{:.3},\"skilled_workers\":{:.3},\"services\":{:.3},\"traffic\":{:.3},\"money\":{:.3},\"growing\":{},\"holding\":\"{}\"}}",
+            l.jobs, l.skilled_workers, l.services, l.traffic, l.money, l.growing, holding
+        )
+    }
+
     /// The laid-out lot under (x, y), or -1 if none.
     pub fn lot_at(&self, x: f32, y: f32) -> i32 {
         self.city.land.parcel_at(x, y).map_or(-1, |p| p as i32)

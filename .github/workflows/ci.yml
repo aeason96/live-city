@@ -109,6 +109,8 @@ jobs:
         run: node viewer/test/placement.mjs
       - name: A park's pond and clearing stay inside the park
         run: node viewer/test/parks.mjs
+      - name: The limit readout names what holds the town back
+        run: node viewer/test/limits.mjs
       - name: Viewer type-checks and builds
         working-directory: viewer
         run: |

@@ -7,6 +7,7 @@ pub mod editor;
 pub mod foot;
 pub mod ground;
 pub mod layout;
+pub mod limits;
 pub mod noise;
 pub mod save;
 pub mod scenario;
