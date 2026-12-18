@@ -1329,48 +1329,48 @@
       1.05
     ],
     "ladder_college_pupils": [
-      60.33333333333333,
-      78.33333333333333
+      66.0,
+      80.0
     ],
     "ladder_high_school_at_their_rung": [
       0.95,
       1.05
     ],
     "ladder_high_school_pupils": [
-      205.66666666666669,
-      353.6666666666667
+      230.0,
+      328.0
     ],
     "ladder_primary_at_their_rung": [
       0.95,
       1.05
     ],
     "ladder_primary_pupils": [
-      506.33333333333337,
-      664.3333333333334
+      520.0,
+      668.0
     ],
     "primary_only_college_at_their_rung": [
       0.95,
       1.05
     ],
     "primary_only_college_pupils": [
-      57.666666666666664,
-      67.66666666666666
+      56.0,
+      80.0
     ],
     "primary_only_high_school_at_their_rung": [
       0.95,
       1.05
     ],
     "primary_only_high_school_pupils": [
-      181.33333333333337,
-      305.33333333333337
+      196.66666666666666,
+      286.66666666666663
     ],
     "primary_only_primary_at_their_rung": [
       0.95,
       1.05
     ],
     "primary_only_primary_pupils": [
-      427.0,
-      591.0
+      424.66666666666663,
+      600.6666666666666
     ]
   },
   "rising_rents_rebuild_houses_as_flats": {
