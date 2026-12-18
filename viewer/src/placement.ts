@@ -20,7 +20,7 @@ export interface LotInfo {
   area: number;
   /** No van can reach it (an alley lot). */
   lane: boolean;
-  /** What the city keeps there: 0 nothing, 1 park, 2 school, 3 library, 4 clinic. */
+  /** What the city keeps there: 0 nothing, 1 park, 2 school, 3 library, 4 clinic, 5 high school, 6 college. */
   public: number;
   /** Something stands there (a park too): an empty lot is false. */
   built: boolean;

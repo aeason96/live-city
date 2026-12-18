@@ -238,6 +238,16 @@ pub fn served(loc: &Location, node: usize) -> f32 {
         .map_or(0.0, |&m2| (m2 / SERVED_M2_PER_HOUSEHOLD).min(1.0))
 }
 
+/// The city's buildings that serve the households around them (see
+/// [`served`]): every rung of the school ladder, libraries and clinics.
+pub const CIVIC_SERVICES: [Public; 5] = [
+    Public::School,
+    Public::HighSchool,
+    Public::College,
+    Public::Library,
+    Public::Clinic,
+];
+
 /// Money a new town starts with: the region's grant to found it, enough
 /// to run a metro line or a wide grid of streets for a month or two
 /// before its taxes come in.
@@ -920,7 +930,7 @@ impl City {
     pub fn walk_services(&self) -> Vec<f32> {
         let n = self.network.node_count();
         let mut floor = vec![0f32; n];
-        for kind in [Public::School, Public::Library, Public::Clinic] {
+        for kind in CIVIC_SERVICES {
             for (f, a) in floor
                 .iter_mut()
                 .zip(self.land.public_floor_by_node(kind, n))
@@ -949,7 +959,7 @@ impl City {
     pub fn service_m2_per_household(&self) -> Vec<f32> {
         let n = self.network.node_count();
         let mut floor = vec![0f32; n];
-        for kind in [Public::School, Public::Library, Public::Clinic] {
+        for kind in CIVIC_SERVICES {
             for (f, a) in floor
                 .iter_mut()
                 .zip(self.land.public_floor_by_node(kind, n))
@@ -1028,40 +1038,47 @@ impl City {
             self.land
                 .build(Building::public(kind, parcel as u32, area, day));
         }
-        if was == Some(Public::School) || kind == Some(Public::School) {
+        if was.is_some_and(Public::is_school) || kind.is_some_and(Public::is_school) {
             self.assign_schools();
         }
         true
     }
 
     /// Sends every pupil to the city's school nearest their home, as the
-    /// crow flies. Does nothing while the city has built no schools.
+    /// crow flies, on the rung of the ladder for their age (see
+    /// [`Public::school_for_age`]): a primary school, a high school or a
+    /// college. Where the city has built none of that rung, they go to
+    /// its nearest school of any kind. Does nothing while the city has
+    /// built no schools.
     pub fn assign_schools(&mut self) {
         let pos = self.network.positions();
-        let schools: Vec<(NodeId, [f32; 2])> = self
+        let schools: Vec<(Public, NodeId, [f32; 2])> = self
             .land
             .buildings
             .iter()
-            .filter(|b| b.public == Some(Public::School))
-            .map(|b| {
+            .filter_map(|b| {
+                let kind = b.public.filter(|k| k.is_school())?;
                 let node = self.land.parcels[b.parcel as usize].node;
-                (node, pos[node as usize])
+                Some((kind, node, pos[node as usize]))
             })
             .collect();
         if schools.is_empty() {
             return;
         }
+        let has = |k: Public| schools.iter().any(|s| s.0 == k);
         let pop = &mut self.population;
         for p in 0..pop.p_school.len() {
             if pop.p_school[p].is_none() {
                 continue;
             }
+            let rung = Public::school_for_age(pop.p_age[p]);
             let home = pos[pop.hh_home[pop.p_household[p] as usize] as usize];
             let d = |s: &[f32; 2]| (s[0] - home[0]).hypot(s[1] - home[1]);
             let nearest = schools
                 .iter()
-                .min_by(|a, b| d(&a.1).total_cmp(&d(&b.1)).then(a.0.cmp(&b.0)))
-                .map(|s| s.0);
+                .filter(|s| !has(rung) || s.0 == rung)
+                .min_by(|a, b| d(&a.2).total_cmp(&d(&b.2)).then(a.1.cmp(&b.1)))
+                .map(|s| s.1);
             pop.p_school[p] = nearest;
         }
     }
@@ -1544,7 +1561,15 @@ impl City {
         let office = self.land.floor_by_node_ready(Use::Office, n, t_ms);
         // Schools take pupils, not errands or visitors; libraries, clinics
         // and halls take both.
-        let schools = self.land.public_floor_by_node(Public::School, n);
+        let mut schools = vec![0f32; n];
+        for kind in lc_land::SCHOOLS {
+            for (s, a) in schools
+                .iter_mut()
+                .zip(self.land.public_floor_by_node(kind, n))
+            {
+                *s += a;
+            }
+        }
         let civic: Vec<f32> = self
             .land
             .floor_by_node_ready(Use::Civic, n, t_ms)

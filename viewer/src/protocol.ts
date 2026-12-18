@@ -38,7 +38,7 @@ export type ToWorker =
   /** A dragged park stroke, [x0, y0, x1, y1, ...]: each point laid out (or cleared) in order, answered once. */
   | { type: "parkStroke"; points: number[]; on: boolean }
   /**
-   * Puts the city's `kind` (2 school, 3 library, 4 clinic) on the lot
+   * Puts the city's `kind` (2 school, 3 library, 4 clinic, 5 high school, 6 college) on the lot
    * under (x, y); if that lot already holds one, gives it back to
    * developers instead.
    */
@@ -144,7 +144,7 @@ export type LotReport = {
   /** What that noise takes off the yearly rent of a m² of home. */
   noise_rent: number;
   /** What the city keeps on the lot, if anything. */
-  public: "park" | "school" | "library" | "clinic" | null;
+  public: "park" | "school" | "library" | "clinic" | "high_school" | "college" | null;
   proposal: LotProposal | null;
   standing: (LotBuilding & { built_day: number }) | null;
 };

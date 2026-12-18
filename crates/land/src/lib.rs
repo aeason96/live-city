@@ -18,5 +18,6 @@ pub use ground::{Claim, Ground, Holder, Verdict};
 pub use lots::{frontage_cover, frontage_lots, Lot, LotParams, StreetSide};
 pub use open_park::OpenPark;
 pub use parcels::{
-    Building, BuildingId, Land, Parcel, ParcelId, Public, Use, LARGE_HOME_M2, PUBLICS, USES,
+    Building, BuildingId, Land, Parcel, ParcelId, Public, Use, LARGE_HOME_M2, PUBLICS, SCHOOLS,
+    USES,
 };

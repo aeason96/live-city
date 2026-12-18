@@ -27,7 +27,7 @@ import * as Publics from "./publics";
  * depth, footprint m², floors, floor m² per use (5), the day it went up,
  * how well off its neighbourhood is (0..1), 1 if it stands on a lane
  * no van can reach (an alley), and which of the city's buildings it is
- * (0 none, 2 school, 3 library, 4 clinic, as `Sim.public_at` numbers them),
+ * (0 none, 2 school, 3 library, 4 clinic, 5 high school, 6 college, as `Sim.public_at` numbers them),
  * the hour of that day construction started and how many hours it takes.
  */
 export const STRIDE = 18;
@@ -137,7 +137,14 @@ export const STYLES: Style[] = [
 ];
 
 /** The form of each of the city's own buildings, by public kind. */
-const PUBLIC_FORMS: Record<number, Form> = { [Publics.SCHOOL]: "school", [Publics.LIBRARY]: "library", [Publics.CLINIC]: "clinic" };
+// A high school is a bigger school; a college a stately civic hall.
+const PUBLIC_FORMS: Record<number, Form> = {
+  [Publics.SCHOOL]: "school",
+  [Publics.LIBRARY]: "library",
+  [Publics.CLINIC]: "clinic",
+  [Publics.HIGH_SCHOOL]: "school",
+  [Publics.COLLEGE]: "civic",
+};
 
 /** The style for a building of `form`: `forced` if it names one of that form, else one picked from the lot. */
 function styleFor(form: Form, L: Lot, forced?: string): Style {

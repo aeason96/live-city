@@ -80,7 +80,7 @@ const PARK_STROKE_M = 16;
 /** A drag paints a freeform road with a point this often, metres. */
 const PAINT_STEP_M = 45;
 /** What the public-building tool builds, by the numbers `Sim.public_at` uses. */
-const PUBLIC_NAMES = ["", "park", "school", "library", "clinic"];
+const PUBLIC_NAMES = ["", "park", "school", "library", "clinic", "high school", "college"];
 /** A drag with the park tool sends the lot under the cursor this often, metres: about a third of a lot's width. */
 const PARK_PAINT_STEP_M = 5;
 
@@ -159,7 +159,7 @@ export class Editor {
   private armed = "";
   /** A park click is waiting for its answer, to say if there was no lot. */
   private parkClick = false;
-  /** What the public-building tool puts up: 2 school, 3 library, 4 clinic (as `Sim.public_at`). */
+  /** What the public-building tool puts up: 2 school, 3 library, 4 clinic, 5 high school, 6 college (as `Sim.public_at`). */
   private publicKind = 2;
   /** The last answer about where a station would stand, and the question last asked (see `siteFor`). */
   private site = { key: "", data: [] as number[], vehicle: -1, net: -1 };
@@ -462,8 +462,12 @@ export class Editor {
           const name = PUBLIC_NAMES[this.publicKind];
           const what =
             this.publicKind === 2
-              ? "Children who live nearest it go there, and families pay more to live within a walk."
-              : this.publicKind === 3
+              ? "Children of 6 to 13 who live nearest it go there, and families pay more to live within a walk."
+              : this.publicKind === 5
+                ? "Teenagers of 14 to 17 who live nearest it go there, and families pay more to live within a walk."
+                : this.publicKind === 6
+                  ? "Students of 18 to 21 come to it from across town."
+                  : this.publicKind === 3
                 ? "People go there in their free time and on errands, and homes within a walk are worth more."
                 : "People go there on errands, and homes within a walk are worth more.";
           h.textContent = `${touch ? "Tap" : "Click"} an empty lot to build a ${name}. ${what} It employs staff and the city pays to run it. Where something already stands, ${touch ? "tap" : "click"} twice to replace it. ${touch ? "Tap" : "Click"} a ${name} again to take it down.`;

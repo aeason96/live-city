@@ -17,6 +17,10 @@ const ICONS: Record<string, string> = {
   park: `<circle cx="9" cy="8" r="5"/><path d="M9 13v8M3 21h18"/><path d="M15 17h6M16 17v4M20 17v4"/>`,
   // A schoolhouse with a bell turret.
   school: `<path d="M3 21h18M5 21V11l7-4 7 4v10"/><path d="M12 7V3l3 1.2-3 1.2"/><path d="M10 21v-4h4v4M7.5 13h2M14.5 13h2"/>`,
+  // A taller school block with a clock over the door.
+  high_school: `<path d="M3 21h18M5 21V7h14v14"/><circle cx="12" cy="10.5" r="2"/><path d="M12 9.5v1l.8.5"/><path d="M10 21v-4h4v4M7.5 15h2M14.5 15h2M7.5 4h9"/>`,
+  // A mortarboard over a columned front.
+  college: `<path d="M3 21h18M5 21v-8M9.7 21v-8M14.3 21v-8M19 21v-8M4 13h16"/><path d="M12 3l8 3.5-8 3.5-8-3.5z"/><path d="M18 7.5v3"/>`,
   // Books on a shelf.
   library: `<path d="M3 21h18"/><rect x="4" y="6" width="3.5" height="15"/><rect x="8.5" y="4" width="3.5" height="17"/><path d="M13.5 7.5l3.4-.9 3.6 13.6-3.4.9z"/>`,
   // A medical cross in a rounded square.
