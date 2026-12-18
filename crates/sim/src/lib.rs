@@ -1290,6 +1290,8 @@ impl City {
         let mut rng = lc_network::rng::Rng::new(
             self.seed ^ 0x4147_4549_4E47 ^ day.wrapping_mul(0x2545_F491_4F6C_DD1D),
         );
+        let away = |c: &City| c.population.p_away.iter().filter(|&&a| a).count();
+        let away_before = away(self);
         let residents_before = self.population.person_count() as u32;
         let mut aged = lc_agents::life::age_one_day(&mut self.population, &mut rng);
         self.follow_trips(&aged.map, residents_before);
@@ -1350,6 +1352,16 @@ impl City {
         // Everyone whose day changed plans it afresh.
         for &p in &aged.changed {
             self.population.plan_person(p, &mut rng);
+        }
+        // Commuters are traded one for one: for each resident who no
+        // longer drives out (retired, died or moved away), one who drove
+        // in from the region stops coming, and the job is the town's again.
+        let stopped = away_before.saturating_sub(away(self));
+        if stopped > 0 {
+            let keep = self.incommuters.len().saturating_sub(stopped);
+            self.incommuters.truncate(keep);
+            let last = (self.population.person_count() + keep) as u32;
+            self.trips.retain(|t| t.person < last);
         }
     }
 
