@@ -184,6 +184,10 @@ pub struct Arrival {
     pub at_ms: u32,
     pub households: u32,
     pub people: u32,
+    /// Index of the first of these households in the population when
+    /// they came (households that leave later shift it down).
+    #[serde(default)]
+    pub first_household: u32,
 }
 
 /// Steepest approach ramp to a bridge, rise over run.
@@ -2019,10 +2023,12 @@ impl City {
     fn move_in(&mut self, loc: &Location, t_ms: SimTime, max: u32, hour: u64) -> Arrival {
         // Midnight at the end of the day stays in this day: 24:00.
         let at_ms = (t_ms - self.day() * MS_PER_DAY) as u32;
+        let first_household = self.population.household_count() as u32;
         let none = Arrival {
             at_ms,
             households: 0,
             people: 0,
+            first_household,
         };
         if max == 0 {
             return none;
@@ -2111,6 +2117,7 @@ impl City {
             at_ms,
             households: total as u32,
             people: (self.population.person_count() - first) as u32,
+            first_household,
         }
     }
 

@@ -425,7 +425,6 @@ fn people_move_into_finished_buildings() -> Scenario {
             let mut first_ready = u64::MAX;
             let mut first_arrival = u64::MAX;
             for _ in 0..4 {
-                let before = c.population.household_count();
                 c.grow_day(0.1);
                 let midnight = c.now;
                 first_ready = c
@@ -438,17 +437,16 @@ fn people_move_into_finished_buildings() -> Scenario {
                     .min(first_ready);
                 // Households join in order of arrival: each group must have
                 // found its homes finished when it came.
-                let mut h = before;
                 for a in &c.arrivals_today {
                     let t = midnight + a.at_ms as u64;
                     first_arrival = first_arrival.min(t);
                     most = most.max(a.households);
                     hours_with_arrivals += 1;
                     let ready = c.land.units_by_node_ready(Use::Housing, n, t);
+                    let h = a.first_household as usize;
                     for k in h..h + a.households as usize {
                         into_sites += usize::from(ready[c.population.hh_home[k] as usize] < 1.0);
                     }
-                    h += a.households as usize;
                 }
             }
             m.set("buildings", c.land.buildings.len() as f64);
