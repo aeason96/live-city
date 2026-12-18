@@ -287,6 +287,7 @@ pub fn all() -> Vec<Scenario> {
         growing_towns_build_what_they_fill(),
         land_tax_values_what_could_be_built(),
         heavy_building_tax_builds_less(),
+        density_rises_with_each_lift(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -1154,6 +1155,84 @@ fn heavy_building_tax_builds_less() -> Scenario {
             }
             if g("heavy_building_tax_year") <= g("light_building_tax_year") {
                 return Err("the heavier building tax raised no more".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+/// Homes by the floors of the building they are in: mean floors a home,
+/// and the share of homes in blocks of three floors or more.
+fn home_density(c: &City) -> (f64, f64) {
+    let (mut homes, mut floors, mut tall) = (0f64, 0f64, 0f64);
+    for b in c.land.buildings.iter().filter(|b| b.public.is_none()) {
+        let h = b.units(Use::Housing) as f64;
+        homes += h;
+        floors += h * b.floors as f64;
+        if b.floors >= 3 {
+            tall += h;
+        }
+    }
+    (floors / homes.max(1.0), tall / homes.max(1.0))
+}
+
+fn density_rises_with_each_lift() -> Scenario {
+    Scenario {
+        name: "density_rises_with_each_lift",
+        description: "The small town on a 2.4 km grid of local streets grows to its first peak by day 30, then gets a tram every 10 minutes along its middle street and grows toward a second, higher level by day 120. Families who drive want houses and others want flats, and each kind is short or plentiful on its own, so a plain grid town of families is not built as blocks of flats: on day 30 at most 60% of its homes are in blocks of three floors or more (80% when every lot earned the same shortage rents). When the tram doubles the town, it does not spread out into a lower one: the average home never stands in a building more than 2% lower than on day 30.",
+        seed: 99,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut m = Metrics::default();
+            let mut c = drawn_grid(city.seed, 2.4);
+            for _ in 0..30 {
+                c.grow_day(0.1);
+            }
+            let (floors, tall) = home_density(&c);
+            m.set("people_day_30", c.population.person_count() as f64);
+            m.set("house_share_day_30", c.house_demand_share() as f64);
+            m.set("floors_a_home_day_30", floors);
+            m.set("walk_up_share_day_30", tall);
+            let map = c.street_map.as_ref().unwrap();
+            let stops: Vec<u32> = (0..=6)
+                .map(|i| map.nearest_node([-1_200.0 + i as f32 * 400.0, 0.0], 1.0).unwrap())
+                .collect();
+            assert!(c.place_station(stops[0], Vehicle::Tram).is_some());
+            assert!(c.add_line(crate::LineSpec {
+                name: "Tram".into(),
+                vehicle: Vehicle::Tram,
+                stops,
+                headway_min: 10,
+            }));
+            let mut lowest_after: f64 = f64::MAX;
+            for day in 31..=120 {
+                c.grow_day(0.1);
+                if day % 10 == 0 {
+                    let (f, _) = home_density(&c);
+                    lowest_after = lowest_after.min(f);
+                    m.set(&format!("floors_a_home_day_{day}"), f);
+                }
+            }
+            let (floors, tall) = home_density(&c);
+            m.set("people_day_120", c.population.person_count() as f64);
+            m.set("house_share_day_120", c.house_demand_share() as f64);
+            m.set("floors_a_home_day_120", floors);
+            m.set("walk_up_share_day_120", tall);
+            m.set("lowest_floors_a_home_after_tram", lowest_after);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("walk_up_share_day_30") > 0.6 {
+                return Err(format!(
+                    "a plain grid town is {:.0}% flats in blocks of three floors or more on day 30",
+                    100.0 * g("walk_up_share_day_30")
+                ));
+            }
+            if g("lowest_floors_a_home_after_tram") < 0.98 * g("floors_a_home_day_30") {
+                return Err("density fell after the tram came".into());
             }
             Ok(())
         },

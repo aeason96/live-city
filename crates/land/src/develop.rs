@@ -115,6 +115,27 @@ pub struct Market {
     /// [`Market::demand_m2`] leaves out those who have one.
     #[serde(default)]
     pub large_home_demand: f32,
+    /// Share of ordinary housing demand (see [`Market::demand_m2`]) from
+    /// households who want a house of their own rather than a flat:
+    /// families who drive. Houses and flats are then short or plentiful
+    /// apart (see [`Stock::pricing`]), so a town of families builds
+    /// houses even when flats would pay on every lot. 0 leaves housing as
+    /// one market.
+    #[serde(default)]
+    pub house_demand_share: f32,
+    /// Rent of a house (a detached ordinary home) as a multiple of the
+    /// housing rent the whole housing market would set, from houses
+    /// wanted and standing (see [`Stock::pricing`]).
+    #[serde(default = "one")]
+    pub house_rent: f32,
+    /// Rent of a flat as a multiple of the whole housing market's, from
+    /// flats wanted and standing.
+    #[serde(default = "one")]
+    pub flat_rent: f32,
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 fn default_rent_level() -> [f32; 5] {
@@ -191,6 +212,9 @@ impl Default for Market {
             rent_level: default_rent_level(),
             large_home_rent: 0.0,
             large_home_demand: 0.0,
+            house_demand_share: 0.0,
+            house_rent: 1.0,
+            flat_rent: 1.0,
         }
     }
 }
@@ -522,12 +546,7 @@ pub const ESTABLISHED_M2: f32 = 12_000.0;
 /// also sits partly empty (occupancy = demand / supply).
 pub fn scarcity(market: &Market, supply_m2: &[f32; 5]) -> [f32; 5] {
     let mut out = [1.0; 5];
-    // A town with little standing competes with the region for its
-    // tenants: they can live or open shop in the next town, so rents rise
-    // far above the region's only once there is a real town to be short of.
-    let town_m2: f32 = supply_m2.iter().sum();
-    let most = NEW_TOWN_SCARCITY
-        + (MAX_SCARCITY - NEW_TOWN_SCARCITY) * town_m2 / (town_m2 + ESTABLISHED_M2);
+    let most = most_scarcity(supply_m2);
     for u in 0..5 {
         // Nobody to rent to: space earns nothing.
         if market.demand_m2[u] <= 0.0 {
@@ -543,6 +562,35 @@ pub fn scarcity(market: &Market, supply_m2: &[f32; 5]) -> [f32; 5] {
     out
 }
 
+/// The highest scarcity multiplier rents reach in a town with `supply_m2`
+/// standing. A town with little standing competes with the region for
+/// its tenants: they can live or open shop in the next town, so rents
+/// rise far above the region's only once there is a real town to be
+/// short of.
+fn most_scarcity(supply_m2: &[f32; 5]) -> f32 {
+    let town_m2: f32 = supply_m2.iter().sum();
+    NEW_TOWN_SCARCITY + (MAX_SCARCITY - NEW_TOWN_SCARCITY) * town_m2 / (town_m2 + ESTABLISHED_M2)
+}
+
+/// Rent multiplier of a market with `demand` and `supply` (m²): rents
+/// move with demand over supply, and space beyond demand sits partly
+/// empty.
+fn shortage(demand: f32, supply: f32, elasticity: f32, most: f32) -> f32 {
+    let (d, s) = (demand.max(1.0), supply.max(1.0));
+    (d / s).powf(elasticity).clamp(0.2, most) * (d / s).min(1.0)
+}
+
+/// Whether `b` is a house: one or two ordinary homes standing in a yard
+/// (see [`Template::detached`]), as opposed to flats or a large home.
+pub fn is_detached_house(b: &Building) -> bool {
+    let h = b.floor_m2[Use::Housing.index()];
+    h > 0.0
+        && !b.has_large_homes()
+        && b.floors <= 2
+        && h >= b.total_floor_m2() - 0.5
+        && b.total_floor_m2() <= DETACHED_MAX_M2 + 1.0
+}
+
 /// What stands in a town, as developers count it: floor area per use,
 /// with large homes counted apart from ordinary housing, since they are
 /// let to different households.
@@ -550,6 +598,9 @@ pub fn scarcity(market: &Market, supply_m2: &[f32; 5]) -> [f32; 5] {
 pub struct Stock {
     pub m2: [f32; 5],
     pub large_homes: f32,
+    /// Floor area of ordinary housing in houses (see
+    /// [`is_detached_house`]); the rest of `m2`'s housing is flats.
+    pub house_m2: f32,
 }
 
 impl Stock {
@@ -572,6 +623,25 @@ impl Stock {
         if b.has_large_homes() {
             self.large_homes += sign * b.units(Use::Housing);
         }
+        if is_detached_house(b) {
+            self.house_m2 += sign * b.floor_m2[housing];
+        }
+    }
+
+    /// House and flat rents as multiples of the whole housing market's
+    /// (see [`Market::house_rent`]): each from its own demand and supply.
+    pub fn house_and_flat_rent(&self, market: &Market) -> (f32, f32) {
+        let share = market.house_demand_share;
+        if share <= 0.0 {
+            return (1.0, 1.0);
+        }
+        let h = Use::Housing.index();
+        let (e, most) = (market.scarcity_elasticity, most_scarcity(&self.m2));
+        let (demand, supply) = (market.demand_m2[h], self.m2[h]);
+        let whole = shortage(demand, supply, e, most).max(1e-3);
+        let house = shortage(demand * share, self.house_m2, e, most);
+        let flat = shortage(demand * (1.0 - share), supply - self.house_m2, e, most);
+        (house / whole, flat / whole)
     }
 
     /// Large-home rent as a multiple of ordinary housing rent (see
@@ -593,8 +663,11 @@ impl Stock {
     /// large-home rent set from this stock.
     pub fn pricing(&self, market: &Market) -> ([f32; 5], Market) {
         let scarce = scarcity(market, &self.m2);
+        let (house_rent, flat_rent) = self.house_and_flat_rent(market);
         let priced = Market {
             large_home_rent: self.large_home_rent(market),
+            house_rent,
+            flat_rent,
             ..market.clone()
         };
         (scarce, priced)
@@ -666,6 +739,11 @@ pub fn price(
         let weighted: f32 = floor.iter().zip(cost_factor).map(|(a, f)| a * f).sum();
         let mut rent = *rent;
         let mut yard = 0.0;
+        if t.detached && !t.large {
+            rent[Use::Housing.index()] *= market.house_rent;
+        } else if !t.detached {
+            rent[Use::Housing.index()] *= market.flat_rent;
+        }
         if t.large {
             rent[Use::Housing.index()] *= market.large_home_rent;
             // Households who pay for space pay for the garden too.
@@ -796,6 +874,10 @@ fn replacing_pays(
     let mut rent = *rent;
     if old.has_large_homes() {
         rent[Use::Housing.index()] *= market.large_home_rent;
+    } else if is_detached_house(old) {
+        rent[Use::Housing.index()] *= market.house_rent;
+    } else {
+        rent[Use::Housing.index()] *= market.flat_rent;
     }
     let old_income: f32 = old
         .floor_m2

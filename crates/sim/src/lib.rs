@@ -297,6 +297,10 @@ pub const REGION_COLLEGE_SHARE: f32 = 0.32;
 /// values it (see [`City::budget`]).
 pub const LOT_FLOOR_RATIO: f32 = 0.7;
 
+/// Share of households who want a house rather than a flat in a town too
+/// new to tell (see [`City::house_demand_share`]).
+pub const HOUSE_SHARE: f32 = 0.5;
+
 /// Draw of a park within a walk of every home.
 pub const PARK_DRAW: f32 = 0.15;
 /// Share of the export jobs a town can hold that it loses for each unit
@@ -1709,12 +1713,39 @@ impl City {
         (self.rich_households() + coming * self.rich_share()) * 1.05
     }
 
+    /// Share of households (outside large homes) who want a house rather
+    /// than a flat: families of two or more who keep a car, for whom a
+    /// yard and a drive beat a flat by the shops. A town where few need a
+    /// car, such as one along a frequent tram, wants flats. Until 100
+    /// households have moved in, [`HOUSE_SHARE`].
+    pub fn house_demand_share(&self) -> f32 {
+        let pop = &self.population;
+        let households = pop.household_count();
+        if households < 100 {
+            return HOUSE_SHARE;
+        }
+        let mut members = vec![0u8; households];
+        for &h in &pop.p_household {
+            members[h as usize] = members[h as usize].saturating_add(1);
+        }
+        let (mut ordinary, mut want) = (0u32, 0u32);
+        for ((&size, &income), &cars) in members.iter().zip(&pop.hh_income).zip(&pop.hh_cars) {
+            if income >= RICH_INCOME {
+                continue;
+            }
+            ordinary += 1;
+            want += u32::from(size >= 2 && cars > 0);
+        }
+        want as f32 / ordinary.max(1) as f32
+    }
+
     /// Market conditions developers see today: floor demand per use and
     /// the demand for large homes.
     pub fn market_today(&self) -> Market {
         Market {
             demand_m2: self.floor_demand(),
             large_home_demand: self.large_home_demand(),
+            house_demand_share: self.house_demand_share(),
             ..self.market.clone()
         }
     }
