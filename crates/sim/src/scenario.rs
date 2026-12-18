@@ -947,15 +947,18 @@ fn amenity_brings_wealth_access_brings_density() -> Scenario {
                     .iter()
                     .map(|b| c.land.parcels[b.parcel as usize].area_m2 as f64)
                     .sum();
-                m.set(
-                    &format!("{label}_homes_per_hectare"),
-                    all / (lot_m2 / 10_000.0).max(1e-6),
-                );
+                // Density is read over all towns together (mean homes over
+                // mean lot), so a town that built nothing near a place
+                // counts for nothing rather than as zero density.
+                m.set(&format!("{label}_new_lot_ha"), lot_m2 / 10_000.0);
             }
             m
         },
         check: |m| {
             let g = |k: &str| m.get(k).unwrap();
+            let density = |label: &str| {
+                g(&format!("{label}_new_homes")) / g(&format!("{label}_new_lot_ha")).max(1e-6)
+            };
             if g("leafy_large_home_share") <= g("stop_large_home_share") {
                 return Err(format!(
                     "large houses do not seek the park: {:.0}% of new homes near it are large, {:.0}% near the tram stop",
@@ -963,11 +966,11 @@ fn amenity_brings_wealth_access_brings_density() -> Scenario {
                     g("stop_large_home_share") * 100.0
                 ));
             }
-            if g("stop_homes_per_hectare") <= g("leafy_homes_per_hectare") {
+            if density("stop") <= density("leafy") {
                 return Err(format!(
                     "the tram stop does not build denser: {:.0} homes a hectare near it, {:.0} near the park",
-                    g("stop_homes_per_hectare"),
-                    g("leafy_homes_per_hectare")
+                    density("stop"),
+                    density("leafy")
                 ));
             }
             Ok(())
