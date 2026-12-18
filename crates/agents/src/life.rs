@@ -22,6 +22,10 @@ pub const COLLEGE_DONE: u8 = 22;
 pub const COLLEGE_SHARE: u64 = 60;
 /// Age at which workers retire.
 pub const RETIREMENT_AGE: u8 = 66;
+/// Share of a worker's pay their household loses when they retire.
+pub const PENSION_CUT: f32 = 0.4;
+/// Least yearly income a household is left with.
+pub const MIN_INCOME: f32 = 8_000.0;
 /// Children a couple with an adult of [`PARENT_AGES`] and room for one
 /// more has per year: about 1.6 over fifteen years.
 pub const BIRTHS_PER_YEAR: f64 = 0.11;
@@ -124,6 +128,12 @@ pub fn age_one_day(pop: &mut Population, rng: &mut Rng) -> Aged {
             }
             (Role::Student, a) if a >= COLLEGE_DONE => leavers_old.push(p),
             (Role::Worker | Role::AtHome, a) if a >= RETIREMENT_AGE => {
+                if pop.p_role[p] == Role::Worker {
+                    // A pension of three fifths of their pay.
+                    let h = pop.p_household[p] as usize;
+                    let cut = PENSION_CUT * pop.p_education[p].wage();
+                    pop.hh_income[h] = (pop.hh_income[h] - cut).max(MIN_INCOME);
+                }
                 pop.p_role[p] = Role::Retired;
                 pop.p_work[p] = None;
                 pop.p_away[p] = false;

@@ -63,6 +63,17 @@ pub enum Education {
 }
 
 impl Education {
+    /// Yearly pay of a full-time worker who stopped at this rung: those
+    /// with more schooling fill better-paid jobs.
+    pub fn wage(self) -> f32 {
+        match self {
+            Education::None => 22_000.0,
+            Education::Primary => 28_000.0,
+            Education::HighSchool => 40_000.0,
+            Education::College => 62_000.0,
+        }
+    }
+
     pub const ALL: [Education; 4] = [
         Education::None,
         Education::Primary,

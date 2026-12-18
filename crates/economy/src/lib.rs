@@ -30,12 +30,18 @@ pub struct Policies {
     pub building_tax_rate: f32,
     /// Yearly tax on the value of land, as a share of value.
     pub land_tax_rate: f32,
-    /// What the city raises a year per resident besides property taxes:
-    /// its share of sales and income taxes and the region's grants. By
-    /// default it pays for the services residents use (see
+    /// What the city raises a year per resident besides property and
+    /// income taxes: its share of sales taxes and the region's grants.
+    /// With the income tax it pays, in a town of ordinary incomes, for
+    /// the services residents use (see
     /// [`Costs::services_per_resident_year`]), so streets, transit and
     /// public buildings are what the property taxes must cover.
     pub local_tax_per_resident_year: f64,
+    /// Yearly local income tax, as a share of households' income: a town
+    /// of better-paid people raises more. Saves from before it was kept
+    /// have none, their per-resident tax already counting it.
+    #[serde(default)]
+    pub income_tax_rate: f32,
 }
 
 impl Default for Policies {
@@ -59,7 +65,10 @@ impl Default for Policies {
             parking_per_100m2_commercial: 0.0,
             building_tax_rate: 0.01,
             land_tax_rate: 0.0,
-            local_tax_per_resident_year: 1_500.0,
+            // With 2% of incomes (about 28k a resident a year) this is
+            // about the 1,500 a resident the city's services cost.
+            local_tax_per_resident_year: 950.0,
+            income_tax_rate: 0.02,
         }
     }
 }
@@ -117,6 +126,8 @@ pub struct DailyBudget {
     /// Sales and income taxes and grants, per resident (see
     /// [`Policies::local_tax_per_resident_year`]).
     pub local_tax: f64,
+    /// Local income tax (see [`Policies::income_tax_rate`]).
+    pub income_tax: f64,
     pub land_tax: f64,
     pub fares: f64,
     pub parking: f64,
@@ -133,6 +144,7 @@ impl DailyBudget {
     pub fn income(&self) -> f64 {
         self.building_tax
             + self.local_tax
+            + self.income_tax
             + self.land_tax
             + self.fares
             + self.parking
@@ -161,6 +173,8 @@ pub struct BudgetInputs {
     pub bridge_lane_km: f64,
     pub transit_vehicle_hours: f64,
     pub residents: u64,
+    /// Yearly income of all resident households.
+    pub household_income: f64,
     /// Area of the city's parks, m².
     pub park_m2: f64,
     /// Floor area of the city's schools, libraries and clinics, m².
@@ -173,6 +187,7 @@ pub fn daily_budget(p: &Policies, c: &Costs, i: &BudgetInputs) -> DailyBudget {
     DailyBudget {
         building_tax: i.building_value * p.building_tax_rate as f64 * per_day,
         local_tax: i.residents as f64 * p.local_tax_per_resident_year * per_day,
+        income_tax: i.household_income * p.income_tax_rate as f64 * per_day,
         land_tax: i.land_value * p.land_tax_rate as f64 * per_day,
         fares: i.transit_trips as f64 * p.transit_fare,
         parking: i.car_trips as f64 * p.parking_price * c.public_parking_share,
@@ -206,6 +221,7 @@ mod tests {
             bridge_lane_km: 0.0,
             transit_vehicle_hours: 100.0,
             residents: 3_650,
+            household_income: 36.5e6,
             park_m2: 3_650.0,
             civic_m2: 365.0,
         };
@@ -220,7 +236,8 @@ mod tests {
         close(b.services, 15_000.0);
         close(b.parks, 30.0);
         close(b.civic, 150.0);
-        close(b.local_tax, 15_000.0);
-        close(b.balance(), 48_000.0 - 52_180.0);
+        close(b.local_tax, 9_500.0);
+        close(b.income_tax, 2_000.0);
+        close(b.balance(), 44_500.0 - 52_180.0);
     }
 }

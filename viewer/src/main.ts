@@ -713,7 +713,7 @@ applyLayers();
 const LEVER_GROUPS: [string, string[]][] = [
   ["Getting around", ["transit_fare", "parking_price", "fuel_tax_per_hour"]],
   ["Building rules", ["max_floors", "max_far", "max_lot_coverage", "parking_per_home", "parking_per_100m2_commercial"]],
-  ["Taxes", ["building_tax_rate", "land_tax_rate"]],
+  ["Taxes", ["building_tax_rate", "land_tax_rate", "income_tax_rate"]],
 ];
 const LEVERS: [string, string, number, number, number, (v: number) => string][] = [
   ["transit_fare", "Transit fare", 0, 10, 0.5, (v) => `$${v.toFixed(2)}`],
@@ -726,6 +726,7 @@ const LEVERS: [string, string, number, number, number, (v: number) => string][] 
   ["parking_per_100m2_commercial", "Parking per 100 m² commercial", 0, 5, 0.25, (v) => v.toFixed(2)],
   ["building_tax_rate", "Building tax (yearly)", 0, 0.05, 0.0025, (v) => `${(v * 100).toFixed(2)}%`],
   ["land_tax_rate", "Land value tax (yearly)", 0, 0.1, 0.005, (v) => `${(v * 100).toFixed(1)}%`],
+  ["income_tax_rate", "Local income tax", 0, 0.08, 0.005, (v) => `${(v * 100).toFixed(1)}%`],
 ];
 const policyList = $("policy-list");
 const outputs = new Map<string, [HTMLInputElement, HTMLOutputElement]>();

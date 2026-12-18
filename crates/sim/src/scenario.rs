@@ -282,6 +282,7 @@ pub fn all() -> Vec<Scenario> {
         pupils_go_to_the_school_for_their_age(),
         people_grow_up_and_grow_old(),
         high_schools_and_colleges_educate_the_young(),
+        schooling_raises_pay_and_taxes(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -901,6 +902,66 @@ fn high_schools_and_colleges_educate_the_young() -> Scenario {
                     "college degrees among 22-27s: {:.0}% with the ladder, {:.0}% with a primary school only",
                     100.0 * g("ladder_college_22_27"),
                     100.0 * g("primary_only_college_22_27")
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn schooling_raises_pay_and_taxes() -> Scenario {
+    Scenario {
+        name: "schooling_raises_pay_and_taxes",
+        description: "The two towns of high_schools_and_colleges_educate_the_young, one with only a primary school and one with the full ladder, grown to day 150. School leavers who find work in town bring their pay home, more for more schooling (28k a year after primary school, 40k after high school, 62k after college), so the ladder town's young households earn more and its local income tax raises more a resident: at least 3% more than the primary-only town's.",
+        seed: 94,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_land::Public;
+            let mut m = Metrics::default();
+            for (name, ladder) in [("primary_only", false), ("ladder", true)] {
+                let mut c = drawn_grid(city.seed, 2.4);
+                for _ in 0..20 {
+                    c.grow_day(0.1);
+                }
+                place_public_near(&mut c, [-600.0, 0.0], Public::School);
+                if ladder {
+                    place_public_near(&mut c, [600.0, 0.0], Public::HighSchool);
+                    place_public_near(&mut c, [0.0, 600.0], Public::College);
+                }
+                for _ in 21..=150 {
+                    c.grow_day(0.1);
+                }
+                let pop = &c.population;
+                let residents = pop.person_count().max(1) as f64;
+                let income: f64 = pop.hh_income.iter().map(|&i| i as f64).sum();
+                m.set(&format!("{name}_people"), residents);
+                m.set(&format!("{name}_income_per_resident"), income / residents);
+                m.set(
+                    &format!("{name}_income_tax_per_resident_year"),
+                    c.budget().income_tax * 365.0 / residents,
+                );
+                let workers: Vec<usize> = (0..pop.person_count())
+                    .filter(|&p| pop.p_role[p] == lc_agents::Role::Worker && pop.p_age[p] < 30)
+                    .collect();
+                m.set(
+                    &format!("{name}_young_worker_pay"),
+                    workers.iter().map(|&p| pop.p_education[p].wage() as f64).sum::<f64>()
+                        / workers.len().max(1) as f64,
+                );
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let (a, b) = (
+                g("primary_only_income_tax_per_resident_year"),
+                g("ladder_income_tax_per_resident_year"),
+            );
+            if b < 1.03 * a {
+                return Err(format!(
+                    "income tax a resident: {b:.0} a year with the school ladder, {a:.0} with a primary school only"
                 ));
             }
             Ok(())
