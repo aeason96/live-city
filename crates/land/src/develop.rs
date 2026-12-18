@@ -580,6 +580,13 @@ fn shortage(demand: f32, supply: f32, elasticity: f32, most: f32) -> f32 {
     (d / s).powf(elasticity).clamp(0.2, most) * (d / s).min(1.0)
 }
 
+/// How far house and flat rents lean from the whole housing market's
+/// with their own shortage or glut (see [`Stock::house_and_flat_rent`]):
+/// a power on the ratio of their shortage to the whole market's.
+pub const HOUSE_FLAT_LEAN: f32 = 0.3;
+/// Most a house or flat rent leans from the whole market's, either way.
+pub const MOST_LEAN: f32 = 1.3;
+
 /// Whether `b` is a house: one or two ordinary homes standing in a yard
 /// (see [`Template::detached`]), as opposed to flats or a large home.
 pub fn is_detached_house(b: &Building) -> bool {
@@ -641,7 +648,11 @@ impl Stock {
         let whole = shortage(demand, supply, e, most).max(1e-3);
         let house = shortage(demand * share, self.house_m2, e, most);
         let flat = shortage(demand * (1.0 - share), supply - self.house_m2, e, most);
-        (house / whole, flat / whole)
+        // Houses and flats are near substitutes: a family short of a house
+        // takes a large flat for a while, so each kind's rent leans only
+        // partly away from the whole market's.
+        let lean = |x: f32| (x / whole).powf(HOUSE_FLAT_LEAN).clamp(1.0 / MOST_LEAN, MOST_LEAN);
+        (lean(house), lean(flat))
     }
 
     /// Large-home rent as a multiple of ordinary housing rent (see
