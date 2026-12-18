@@ -242,6 +242,15 @@ pub fn served(loc: &Location, node: usize) -> f32 {
         .map_or(0.0, |&m2| (m2 / SERVED_M2_PER_HOUSEHOLD).min(1.0))
 }
 
+/// The school that teaches pupils up to `rung`.
+fn school_teaching(rung: lc_agents::Education) -> Public {
+    match rung {
+        lc_agents::Education::None | lc_agents::Education::Primary => Public::School,
+        lc_agents::Education::HighSchool => Public::HighSchool,
+        lc_agents::Education::College => Public::College,
+    }
+}
+
 /// The city's buildings that serve the households around them (see
 /// [`served`]): every rung of the school ladder, libraries and clinics.
 pub const CIVIC_SERVICES: [Public; 5] = [
@@ -1295,6 +1304,24 @@ impl City {
         let residents_before = self.population.person_count() as u32;
         let mut aged = lc_agents::life::age_one_day(&mut self.population, &mut rng);
         self.follow_trips(&aged.map, residents_before);
+        // Pupils finish a rung only at a school that teaches it.
+        if !aged.graduates.is_empty() {
+            let teaches: std::collections::BTreeMap<NodeId, Public> = self
+                .land
+                .buildings
+                .iter()
+                .filter_map(|b| {
+                    let kind = b.public.filter(|k| k.is_school())?;
+                    Some((self.land.parcels[b.parcel as usize].node, kind))
+                })
+                .collect();
+            for &(p, rung, school) in &aged.graduates {
+                if teaches.get(&school) == Some(&school_teaching(rung)) {
+                    let e = &mut self.population.p_education[p as usize];
+                    *e = (*e).max(rung);
+                }
+            }
+        }
         // School leavers look for work in town; those who find none move
         // away to look elsewhere.
         let mut hired = vec![false; aged.leavers.len()];
@@ -1338,8 +1365,8 @@ impl City {
                     .collect();
             }
         }
-        // New pupils need a school.
-        if aged.new_pupils > 0 {
+        // New pupils need a school, and those moving up a new one.
+        if aged.new_pupils > 0 || !aged.graduates.is_empty() {
             let fallback = self.schools().first().map(|s| s.0);
             let pop = &mut self.population;
             for p in 0..pop.person_count() {
