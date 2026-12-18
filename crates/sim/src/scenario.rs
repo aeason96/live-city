@@ -283,6 +283,7 @@ pub fn all() -> Vec<Scenario> {
         people_grow_up_and_grow_old(),
         high_schools_and_colleges_educate_the_young(),
         schooling_raises_pay_and_taxes(),
+        graduates_draw_offices(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -962,6 +963,62 @@ fn schooling_raises_pay_and_taxes() -> Scenario {
             if b < 1.03 * a {
                 return Err(format!(
                     "income tax a resident: {b:.0} a year with the school ladder, {a:.0} with a primary school only"
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn graduates_draw_offices() -> Scenario {
+    Scenario {
+        name: "graduates_draw_offices",
+        description: "Two small towns on a 2.4 km grid of local streets, each given three schools on day 20 at the same places and grown to day 150 (about 6 years at 20 days a year): one gets three primary schools, the other a primary school, a high school and a college. Firms that need graduates come where they can hire them: as the ladder town's young finish college, its working-age college share rises above the region's, and on day 150 it holds at least 5% more export jobs (offices and workshops the town draws from outside) than the town with three primary schools.",
+        seed: 95,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_land::Public;
+            let mut m = Metrics::default();
+            let spots = [[-600.0f32, 0.0], [600.0, 0.0], [0.0, 600.0]];
+            for (name, ladder) in [("three_schools", false), ("ladder", true)] {
+                let mut c = drawn_grid(city.seed, 2.4);
+                for _ in 0..20 {
+                    c.grow_day(0.1);
+                }
+                let kinds = if ladder {
+                    [Public::School, Public::HighSchool, Public::College]
+                } else {
+                    [Public::School; 3]
+                };
+                for (at, kind) in spots.iter().zip(kinds) {
+                    place_public_near(&mut c, *at, kind);
+                }
+                for day in 21..=150 {
+                    c.grow_day(0.1);
+                    if day == 80 {
+                        m.set(&format!("{name}_college_share_day_80"), c.college_share() as f64);
+                    }
+                }
+                m.set(&format!("{name}_college_share"), c.college_share() as f64);
+                m.set(&format!("{name}_export_jobs"), c.base_jobs as f64);
+                m.set(&format!("{name}_people"), c.population.person_count() as f64);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("ladder_college_share") <= crate::REGION_COLLEGE_SHARE as f64 + 0.02 {
+                return Err(format!(
+                    "the ladder town's working-age college share is only {:.0}%",
+                    100.0 * g("ladder_college_share")
+                ));
+            }
+            let (a, b) = (g("three_schools_export_jobs"), g("ladder_export_jobs"));
+            if b < 1.05 * a {
+                return Err(format!(
+                    "export jobs on day 150: {b:.0} with the school ladder, {a:.0} with three primary schools"
                 ));
             }
             Ok(())
