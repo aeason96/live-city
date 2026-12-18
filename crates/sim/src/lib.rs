@@ -703,6 +703,7 @@ impl City {
             bridge_lane_km,
             transit_vehicle_hours,
             residents: self.population.person_count() as u64,
+            household_income: self.population.hh_income.iter().map(|&i| i as f64).sum(),
             park_m2: self.land.park_m2() as f64,
             civic_m2: self
                 .land
@@ -1346,6 +1347,9 @@ impl City {
                 let pop = &mut self.population;
                 pop.p_role[p as usize] = lc_agents::Role::Worker;
                 pop.p_work[p as usize] = Some(job as NodeId);
+                // Their pay joins their household's: more for more schooling.
+                let h = pop.p_household[p as usize] as usize;
+                pop.hh_income[h] += pop.p_education[p as usize].wage();
             }
             for (k, &p) in aged.leavers.iter().enumerate() {
                 hired[k] = self.population.p_role[p as usize] == lc_agents::Role::Worker;

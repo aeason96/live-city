@@ -1223,7 +1223,7 @@ impl Sim {
     pub fn policies_json(&self) -> String {
         let p = &self.city.policies;
         format!(
-            "{{\"transit_fare\":{},\"parking_price\":{},\"fuel_tax_per_hour\":{},\"max_floors\":{},\"max_far\":{},\"max_lot_coverage\":{},\"parking_per_home\":{},\"parking_per_100m2_commercial\":{},\"building_tax_rate\":{},\"land_tax_rate\":{}}}",
+            "{{\"transit_fare\":{},\"parking_price\":{},\"fuel_tax_per_hour\":{},\"max_floors\":{},\"max_far\":{},\"max_lot_coverage\":{},\"parking_per_home\":{},\"parking_per_100m2_commercial\":{},\"building_tax_rate\":{},\"land_tax_rate\":{},\"income_tax_rate\":{}}}",
             p.transit_fare,
             p.parking_price,
             p.fuel_tax_per_hour,
@@ -1233,7 +1233,8 @@ impl Sim {
             p.parking_per_home,
             p.parking_per_100m2_commercial,
             p.building_tax_rate,
-            p.land_tax_rate
+            p.land_tax_rate,
+            p.income_tax_rate
         )
     }
 
@@ -1252,6 +1253,7 @@ impl Sim {
             "parking_per_100m2_commercial" => p.parking_per_100m2_commercial = value as f32,
             "building_tax_rate" => p.building_tax_rate = value as f32,
             "land_tax_rate" => p.land_tax_rate = value as f32,
+            "income_tax_rate" => p.income_tax_rate = value as f32,
             _ => return false,
         }
         true
