@@ -651,7 +651,8 @@ impl Sim {
 
     /// How the city builds on a lot, for previews: the share of the lot a
     /// public building covers, then the storeys of each public kind
-    /// numbered as in [`Sim::public_at`] (park, school, library, clinic).
+    /// numbered as in [`Sim::public_at`] (park, school, library, clinic,
+    /// high school, college).
     pub fn public_forms(&self) -> Vec<f32> {
         let mut out = vec![lc_land::parcels::PUBLIC_COVERAGE];
         out.extend(PUBLICS.iter().map(|k| k.floors() as f32));
@@ -682,7 +683,8 @@ impl Sim {
     }
 
     /// What the city keeps on the lot under (x, y): 0 nothing (or no
-    /// lot), 1 a park, 2 a school, 3 a library, 4 a clinic.
+    /// lot), 1 a park, 2 a school, 3 a library, 4 a clinic, 5 a high
+    /// school, 6 a college.
     pub fn public_at(&self, x: f32, y: f32) -> u32 {
         let land = &self.city.land;
         match land.parcel_at(x, y) {

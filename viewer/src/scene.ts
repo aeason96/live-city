@@ -634,7 +634,8 @@ export class CityScene {
    * (front start, front end, back end, back start), else a public
    * building of `floors` storeys covering `footprint` m², as in
    * `Sim.buildings`. `lane` for a lot no van can reach; `kind` (2 school,
-   * 3 library, 4 clinic) picks the model the city builds for it.
+   * 3 library, 4 clinic, 5 high school, 6 college) picks the model the
+   * city builds for it.
    */
   lotModel(corners: [number, number][], footprint: number, floors: number, lane = false, kind = 0): THREE.Object3D {
     const toS = (x: number, y: number) => toScene(x, y, this.centre);

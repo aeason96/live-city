@@ -47,7 +47,11 @@ export function verdict(r: LotReport): string {
     case "public":
       switch (r.public) {
         case "school":
-          return "A school the city runs. Children who live nearest it go there; families pay more to live within a walk of it.";
+          return "A primary school the city runs. Children of 6 to 13 who live nearest it go there; families pay more to live within a walk of it.";
+        case "high_school":
+          return "A high school the city runs. Teenagers of 14 to 17 who live nearest it go there; families pay more to live within a walk of it.";
+        case "college":
+          return "A college the city runs. Students of 18 to 21 come to it from across town.";
         case "library":
           return "A library the city runs. People come in their free time and on errands; homes within a walk are worth more for it.";
         case "clinic":

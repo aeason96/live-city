@@ -14,6 +14,8 @@ import { BAY, DOOR, ENTRANCE, HEDGE, LAWN, PAVING, STOREY_M, door, flatRoof, hex
 export const SCHOOL = 2;
 export const LIBRARY = 3;
 export const CLINIC = 4;
+export const HIGH_SCHOOL = 5;
+export const COLLEGE = 6;
 
 const SCHOOL_BRICK = hex([0x9b4a36, 0xa8553c, 0x8c4632]);
 const SLATE = hex([0x4f5358, 0x5a5f66]);

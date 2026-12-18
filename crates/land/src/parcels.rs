@@ -79,21 +79,30 @@ pub enum Public {
     /// Grass, trees and paths, open to all. Homes within a short walk of
     /// one are worth more, and people go there in their free time.
     Park,
-    /// A primary school: children who live nearest it go there.
+    /// A primary school: children of 6 to 13 who live nearest it go there.
     School,
     /// A library: people go there in their free time and on errands.
     Library,
     /// A clinic: doctors, nurses and a pharmacy; people go there on errands.
     Clinic,
+    /// A high school: teenagers of 14 to 17 who live nearest it go there.
+    HighSchool,
+    /// A college: students of 18 to 21 go to the one nearest them.
+    College,
 }
 
 /// Every kind of public land, in the order the viewer numbers them from 1.
-pub const PUBLICS: [Public; 4] = [
+pub const PUBLICS: [Public; 6] = [
     Public::Park,
     Public::School,
     Public::Library,
     Public::Clinic,
+    Public::HighSchool,
+    Public::College,
 ];
+
+/// The rungs of the school ladder, from the youngest pupils up.
+pub const SCHOOLS: [Public; 3] = [Public::School, Public::HighSchool, Public::College];
 
 impl Public {
     /// Storeys of the building the city puts up (0 for a park).
@@ -101,7 +110,23 @@ impl Public {
         match self {
             Public::Park => 0,
             Public::School | Public::Library => 2,
-            Public::Clinic => 3,
+            Public::Clinic | Public::HighSchool => 3,
+            Public::College => 4,
+        }
+    }
+
+    /// A rung of the school ladder (see [`SCHOOLS`]): it takes pupils,
+    /// not errands or visitors.
+    pub fn is_school(self) -> bool {
+        SCHOOLS.contains(&self)
+    }
+
+    /// The rung of the school ladder a student of `age` goes to.
+    pub fn school_for_age(age: u8) -> Public {
+        match age {
+            0..=13 => Public::School,
+            14..=17 => Public::HighSchool,
+            _ => Public::College,
         }
     }
 
@@ -111,6 +136,8 @@ impl Public {
             Public::School => "school",
             Public::Library => "library",
             Public::Clinic => "clinic",
+            Public::HighSchool => "high_school",
+            Public::College => "college",
         }
     }
 }

@@ -279,6 +279,7 @@ pub fn all() -> Vec<Scenario> {
         new_towns_start_low(),
         growth_levels_off_at_its_limits(),
         schools_fill_up(),
+        pupils_go_to_the_school_for_their_age(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -684,6 +685,81 @@ fn schools_fill_up() -> Scenario {
             }
             if two < 1.05 * one {
                 return Err(format!("a second school far away leaves the town at {two:.0} people against {one:.0} with one"));
+            }
+            Ok(())
+        },
+    }
+}
+
+fn pupils_go_to_the_school_for_their_age() -> Scenario {
+    Scenario {
+        name: "pupils_go_to_the_school_for_their_age",
+        description: "The small town on a 2.4 km grid of local streets, grown for 20 days, then given a primary school 600 m west of the middle, a high school 600 m east and a college 600 m north, and grown 10 days more. Schools form a ladder: every pupil of 6 to 13 goes to the primary school, every one of 14 to 17 to the high school and every student of 18 to 21 to the college. A town with only a primary school sends everyone to it, as before the ladder.",
+        seed: 91,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            use lc_land::Public;
+            let mut m = Metrics::default();
+            for label in ["ladder", "primary_only"] {
+                let mut c = drawn_grid(city.seed, 2.4);
+                for _ in 0..20 {
+                    c.grow_day(0.1);
+                }
+                place_public_near(&mut c, [-600.0, 0.0], Public::School);
+                if label == "ladder" {
+                    place_public_near(&mut c, [600.0, 0.0], Public::HighSchool);
+                    place_public_near(&mut c, [0.0, 600.0], Public::College);
+                }
+                for _ in 0..10 {
+                    c.grow_day(0.1);
+                }
+                let kind_at = |node: u32| {
+                    c.land
+                        .buildings
+                        .iter()
+                        .filter(|b| c.land.parcels[b.parcel as usize].node == node)
+                        .find_map(|b| b.public.filter(|k| k.is_school()))
+                };
+                let pop = &c.population;
+                for (rung, name) in [
+                    (Public::School, "primary"),
+                    (Public::HighSchool, "high_school"),
+                    (Public::College, "college"),
+                ] {
+                    let pupils: Vec<usize> = (0..pop.p_age.len())
+                        .filter(|&p| pop.p_school[p].is_some() && Public::school_for_age(pop.p_age[p]) == rung)
+                        .collect();
+                    let want = if label == "ladder" { rung } else { Public::School };
+                    let right = pupils
+                        .iter()
+                        .filter(|&&p| kind_at(pop.p_school[p].unwrap()) == Some(want))
+                        .count();
+                    m.set(&format!("{label}_{name}_pupils"), pupils.len() as f64);
+                    m.set(
+                        &format!("{label}_{name}_at_their_rung"),
+                        right as f64 / pupils.len().max(1) as f64,
+                    );
+                }
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            for label in ["ladder", "primary_only"] {
+                for name in ["primary", "high_school", "college"] {
+                    if g(&format!("{label}_{name}_pupils")) < 1.0 {
+                        return Err(format!("the {label} town has no {name} pupils"));
+                    }
+                    let share = g(&format!("{label}_{name}_at_their_rung"));
+                    if share < 1.0 {
+                        return Err(format!(
+                            "in the {label} town only {:.0}% of {name} pupils go to the school for their age",
+                            share * 100.0
+                        ));
+                    }
+                }
             }
             Ok(())
         },
