@@ -38,6 +38,7 @@
         <li title="Buildings standing"><span>Buildings</span><b data-stat="buildings">0</b></li>
         <li title="City budget balance per day"><span>Budget</span><b data-stat="budget">–</b></li>
         <li title="Congestion: how much longer drives take than on empty streets"><span>Traffic</span><b data-stat="congestion">–</b></li>
+        <li id="limit-chip" title="What holds the town back"><span>Growth</span><b data-stat="limit">–</b></li>
       </ul>
       <button id="open-report" class="bar-btn" data-icon="report" title="Report an issue: the city, the view and a note in one file, to send to Claude">Report</button>
       <button id="open-side" class="bar-btn" data-icon="policies" aria-expanded="false" title="Transit lines and policies">Policies</button>
@@ -99,7 +100,13 @@
           <dt>Buildings</dt><dd id="buildings">0</dd>
           <dt>Budget / day</dt><dd id="budget">–</dd>
           <dt>Congestion</dt><dd id="congestion">–</dd>
+          <dt>Growth</dt><dd id="limit">–</dd>
         </dl>
+      </section>
+      <section id="limits-panel">
+        <h2>What holds the town back</h2>
+        <p id="limit-note" class="note">Grow a day to see.</p>
+        <ul id="limits" class="limits" aria-label="Limits on growth"></ul>
       </section>
       <fieldset id="replay">
         <legend>Today</legend>

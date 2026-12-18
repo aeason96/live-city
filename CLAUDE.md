@@ -15,7 +15,7 @@ scenario metrics, not by eye. Read `docs/design.md` before starting work.
 | `crates/movement` | Mesoscopic queue model: free-flow time, flow capacity, storage and spillback per link. |
 | `crates/land` | Parcels, accessibility, land value, developer agents. |
 | `crates/economy` | `Policies` (every player lever), unit `Costs`, daily budget. `City::apply_policies` copies levers into model inputs; set levers on `city.policies`, not on model params directly. |
-| `crates/sim` | `City` state, trip planning, `run_traffic_day` with day-to-day learning (successive averages), save files (`save.rs`), readable layout files (`layout.rs`, examples in `docs/layouts/`), scenario harness (`scenario.rs`). |
+| `crates/sim` | `City` state, trip planning, the growth-limit readout (`limits.rs`), `run_traffic_day` with day-to-day learning (successive averages), save files (`save.rs`), readable layout files (`layout.rs`, examples in `docs/layouts/`), scenario harness (`scenario.rs`). |
 | `crates/wasm` | WebAssembly bindings (`Sim`) the viewer drives: flat typed arrays out, policy levers in. No rules here. |
 | `crates/runner` | Headless CLI binary `live-city` (list / run / run-all). |
 | `viewer/` | Browser viewer (TypeScript + Three.js via WASM). Milestone 4. |
@@ -42,6 +42,7 @@ viewer/scripts/build-wasm.sh nodejs && node viewer/test/smoke.mjs   # wasm build
 node viewer/test/daylight.mjs   # day/night lighting (sun path, city lights)
 node viewer/test/placement.mjs  # placement previews (lot under the cursor, station ground)
 node viewer/test/parks.mjs      # a park's pond and clearing stay inside the park
+node viewer/test/limits.mjs     # the limit readout names what holds the town back
 node viewer/scripts/open-report.mjs report.json out/   # open a bug report (see below)
 ```
 

@@ -79,6 +79,7 @@ function sendState(start: number, run?: (sim: Sim) => string) {
     arrivals: Array.from(sim.arrivals_today()),
     parks,
     budget: JSON.parse(sim.budget_json()),
+    limits: JSON.parse(sim.limits_json()),
     traffic,
     ms: performance.now() - start,
   };

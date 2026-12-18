@@ -555,7 +555,7 @@ fn drawn_grid(seed: u64, km: f32) -> City {
 fn growth_levels_off_at_its_limits() -> Scenario {
     Scenario {
         name: "growth_levels_off_at_its_limits",
-        description: "The small town on a 2.4 km grid of local streets, grown for 20 days, then once left as it is, once given a full set of town services (a school, a clinic and a park in each quarter of town), and once given a tram system (three lines 800 m apart, a tram every 10 minutes, stops every 400 m). Towns grow toward the most their limits let them hold, not at a fixed rate: the bare town peaks early and drifts down; the services lift it by about half again over the bare peak; the trams, which put the region's jobs and workers within reach without a car, lift it at least twice as far. The served and tram towns level off: between day 120 and day 150 neither changes by more than 5%. The bare town keeps shrinking slowly: it offers its young no work, so school leavers move away, and its retired die or move on with no one coming to replace them.",
+        description: "The small town on a 2.4 km grid of local streets, grown for 20 days, then once left as it is, once given a full set of town services (a school, a clinic and a park in each quarter of town), and once given a tram system (three lines 800 m apart, a tram every 10 minutes, stops every 400 m). Towns grow toward the most their limits let them hold, not at a fixed rate: the bare town peaks early and drifts down; the services lift it by about half again over the bare peak; the trams, which put the region's jobs and workers within reach without a car, lift it at least twice as far. The served and tram towns level off: between day 120 and day 150 neither changes by more than 5%. The bare town keeps shrinking slowly: it offers its young no work, so school leavers move away, and its retired die or move on with no one coming to replace them. The limit readout says so: on day 150 it names services as what holds the bare town back, and not the served town.",
         seed: 89,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -605,6 +605,9 @@ fn growth_levels_off_at_its_limits() -> Scenario {
                     }
                 }
                 m.set(&format!("{label}_base_jobs"), c.base_jobs as f64);
+                let limits = c.growth_limits();
+                m.set(&format!("{label}_held_by_services"), f64::from(u8::from(limits.holding == crate::limits::Limit::Services)));
+                m.set(&format!("{label}_services_limit"), limits.services as f64);
             }
             m
         },
@@ -627,6 +630,16 @@ fn growth_levels_off_at_its_limits() -> Scenario {
             }
             if g("bare_people_day_150") > bare {
                 return Err("the bare town keeps growing".into());
+            }
+            // The limit readout names what holds each town back.
+            if g("bare_held_by_services") < 1.0 {
+                return Err("the readout does not name services for the town without them".into());
+            }
+            if g("services_held_by_services") > 0.0 {
+                return Err(format!(
+                    "the readout names services for the served town (served {:.0}%)",
+                    g("services_services_limit") * 100.0
+                ));
             }
             Ok(())
         },
@@ -1716,7 +1729,7 @@ fn schools_draw_families() -> Scenario {
 fn jams_slow_growth() -> Scenario {
     Scenario {
         name: "jams_slow_growth",
-        description: "The sandbox town (export jobs for a town of about 25,000) with a school, a clinic and a park every 1.2 km, room for the whole town, lived in day by day for 70 days twice: once as it is, once cut by a railway just off the middle that cars cross on one one-lane street only (people on foot or bike cross at every street). A town spread over a grid queues little, but as this one passes 20,000 people the traffic between its halves outgrows the crossing, so drives take longer than on empty streets (red lights included) over days 61 to 70 and firms, whose staff and goods sit in the jams, expand more slowly: the export base grows less and the town has at least 5% fewer people on day 70.",
+        description: "The sandbox town (export jobs for a town of about 25,000) with a school, a clinic and a park every 1.2 km, room for the whole town, lived in day by day for 70 days twice: once as it is, once cut by a railway just off the middle that cars cross on one one-lane street only (people on foot or bike cross at every street). A town spread over a grid queues little, but as this one passes 20,000 people the traffic between its halves outgrows the crossing, so drives take longer than on empty streets (red lights included) over days 61 to 70 and firms, whose staff and goods sit in the jams, expand more slowly: the export base grows less and the town has at least 5% fewer people on day 70. The limit readout names traffic as what holds the railway town back.",
         seed: 82,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -1750,6 +1763,9 @@ fn jams_slow_growth() -> Scenario {
                     }
                 }
                 m.set(&format!("{label}_jam_delay"), jam);
+                let limits = c.growth_limits();
+                m.set(&format!("{label}_held_by_traffic"), f64::from(u8::from(limits.holding == crate::limits::Limit::Traffic)));
+                m.set(&format!("{label}_traffic_limit"), limits.traffic as f64);
                 m.set(&format!("{label}_people"), c.population.person_count() as f64);
                 m.set(
                     &format!("{label}_base_job_growth"),
@@ -1765,6 +1781,13 @@ fn jams_slow_growth() -> Scenario {
                     "one crossing does not jam: drives {:.0}% over their empty-street time against {:.0}%",
                     g("railway_jam_delay") * 100.0,
                     g("open_jam_delay") * 100.0
+                ));
+            }
+            // The limit readout names the jams for the railway town.
+            if g("railway_held_by_traffic") < 1.0 {
+                return Err(format!(
+                    "the readout does not name traffic for the railway town (jams leave {:.0}% of its draw)",
+                    g("railway_traffic_limit") * 100.0
                 ));
             }
             if g("railway_base_job_growth") >= g("open_base_job_growth")

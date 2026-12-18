@@ -3,6 +3,7 @@ import { CAR_STRIDE, PERSON_STRIDE, TRANSIT_STRIDE } from "./vehicles";
 import { CityScene } from "./scene";
 import { Editor } from "./editor";
 import { showLot } from "./lot";
+import { limitChip, showLimits } from "./limits";
 import { decorate, icon } from "./icons";
 import "@fontsource/archivo/500.css";
 import "@fontsource/archivo/700.css";
@@ -278,6 +279,10 @@ function setBudget(b: { balance: number }) {
 
 function applyState(m: State) {
   setStat("day", String(m.day));
+  const chip = limitChip(m.limits);
+  setStat("limit", chip.text, chip.trend);
+  $("limit-chip").title = chip.title;
+  showLimits($("limits"), $("limit-note"), m.limits);
   today = { day: m.day, households: m.households, people: m.people, arrivals: m.arrivals };
   shownArrivals = -1;
   showClock();

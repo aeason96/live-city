@@ -189,6 +189,12 @@ body.open-hud #hud, body.open-side #side { opacity: 1; visibility: visible; tran
 
 .legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
 .legend b { display: inline-block; width: 74px; color: var(--text); font-weight: 600; }
+/* The limit readout: a meter per limit (full = no limit), the one holding the town back marked. */
+.limits { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 5px; font-size: 12px; }
+.limits li { display: grid; grid-template-columns: 104px 1fr; align-items: center; gap: 8px; color: var(--muted); }
+.limits i { display: block; height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--accent) var(--v, 0%), rgba(127, 127, 127, 0.25) var(--v, 0%)); }
+.limits li.holding { color: var(--text); font-weight: 700; }
+.limits li.holding i { background: linear-gradient(90deg, var(--bad) var(--v, 0%), rgba(127, 127, 127, 0.25) var(--v, 0%)); }
 .gallery-link { margin: 10px 0 0; font-size: 12px; }
 .gallery-link a { color: var(--accent); text-decoration: none; font-weight: 600; }
 .gallery-link a:hover { text-decoration: underline; }

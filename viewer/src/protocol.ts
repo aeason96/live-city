@@ -107,6 +107,18 @@ export interface TrafficStats {
   congestion_index: number;
 }
 
+/** What holds the town back (see `Sim.limits_json`): each limit 0 (binds hard) to 1 (no limit). */
+export interface Limits {
+  jobs: number;
+  skilled_workers: number;
+  services: number;
+  traffic: number;
+  money: number;
+  /** Firms are still hiring or coming. */
+  growing: boolean;
+  holding: "jobs" | "skilled_workers" | "services" | "traffic" | "money";
+}
+
 export interface Budget {
   income: number;
   spending: number;
@@ -199,6 +211,7 @@ export type FromWorker =
       /** 8 floats per park: its lot's corners, see `Sim.parks`. */
       parks: Float32Array;
       budget: Budget;
+      limits: Limits;
       /** Present after a traffic day. */
       traffic?: { stats: TrafficStats; volume: Uint32Array };
       /** Wall time the step took, for the status line. */
