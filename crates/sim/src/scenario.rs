@@ -287,6 +287,7 @@ pub fn all() -> Vec<Scenario> {
         growing_towns_build_what_they_fill(),
         land_tax_values_what_could_be_built(),
         heavy_building_tax_builds_less(),
+        density_rises_with_each_lift(),
         sprawl_costs_more(),
         short_land_rebuilds(),
         low_density_rules_grow_mansions(),
@@ -1154,6 +1155,124 @@ fn heavy_building_tax_builds_less() -> Scenario {
             }
             if g("heavy_building_tax_year") <= g("light_building_tax_year") {
                 return Err("the heavier building tax raised no more".into());
+            }
+            Ok(())
+        },
+    }
+}
+
+/// Homes by the floors of the building they are in: mean floors a home,
+/// and the share of homes in blocks of three floors or more.
+/// Floors of the building the average home stands in, the share of homes
+/// in blocks of three floors or more, and the share in family houses.
+fn home_density(c: &City) -> (f64, f64, f64) {
+    let (mut homes, mut floors, mut tall, mut houses) = (0f64, 0f64, 0f64, 0f64);
+    for b in c.land.buildings.iter().filter(|b| b.public.is_none()) {
+        let h = b.units(Use::Housing) as f64;
+        homes += h;
+        floors += h * b.floors as f64;
+        if b.floors >= 3 {
+            tall += h;
+        }
+        if lc_land::develop::is_detached_house(b) {
+            houses += h;
+        }
+    }
+    let n = homes.max(1.0);
+    (floors / n, tall / n, houses / n)
+}
+
+/// Walk from the tram street within which a home counts as on the tram
+/// (see [`density_rises_with_each_lift`]).
+const TRAM_WALK_M: f32 = 300.0;
+
+fn density_rises_with_each_lift() -> Scenario {
+    Scenario {
+        name: "density_rises_with_each_lift",
+        description: "The small town on a 2.4 km grid of local streets grows to its first peak by day 30, then gets a tram every 10 minutes along its middle street and grows toward a second, higher level by day 120. Families with children who drive want houses, and houses are short or plentiful on their own, so a plain grid town builds them for its families: on day 30 at least three quarters as large a share of homes are houses as of households want one, and at most 70% of homes are in blocks of three floors or more (80% when houses fetched the same rent as flats). The tram makes it pay to build up along it: by day 120 homes within 300 m of the tram street stand in buildings at least 15% taller than homes farther off",
+        seed: 99,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut m = Metrics::default();
+            let mut c = drawn_grid(city.seed, 2.4);
+            for _ in 0..30 {
+                c.grow_day(0.1);
+            }
+            let (floors, tall, houses) = home_density(&c);
+            m.set("people_day_30", c.population.person_count() as f64);
+            m.set("house_share_day_30", c.house_demand_share() as f64);
+            m.set("homes_in_houses_day_30", houses);
+            m.set("floors_a_home_day_30", floors);
+            m.set("walk_up_share_day_30", tall);
+            let map = c.street_map.as_ref().unwrap();
+            let stops: Vec<u32> = (0..=6)
+                .map(|i| map.nearest_node([-1_200.0 + i as f32 * 400.0, 0.0], 1.0).unwrap())
+                .collect();
+            assert!(c.place_station(stops[0], Vehicle::Tram).is_some());
+            assert!(c.add_line(crate::LineSpec {
+                name: "Tram".into(),
+                vehicle: Vehicle::Tram,
+                stops,
+                headway_min: 10,
+            }));
+            let mut lowest_after: f64 = f64::MAX;
+            for day in 31..=120 {
+                c.grow_day(0.1);
+                if day % 10 == 0 {
+                    let (f, _, _) = home_density(&c);
+                    lowest_after = lowest_after.min(f);
+                    m.set(&format!("floors_a_home_day_{day}"), f);
+                }
+            }
+            let (floors, tall, _) = home_density(&c);
+            m.set("people_day_120", c.population.person_count() as f64);
+            m.set("house_share_day_120", c.house_demand_share() as f64);
+            m.set("floors_a_home_day_120", floors);
+            m.set("walk_up_share_day_120", tall);
+            m.set("lowest_floors_a_home_after_tram", lowest_after);
+            // Homes within a short walk of the tram street against the rest.
+            let pos = c.network.positions();
+            let near = |b: &lc_land::parcels::Building| {
+                pos[c.land.parcels[b.parcel as usize].node as usize][1].abs() <= TRAM_WALK_M
+            };
+            let (mut hn, mut fn_, mut hf, mut ff) = (0f64, 0f64, 0f64, 0f64);
+            for b in c.land.buildings.iter().filter(|b| b.public.is_none()) {
+                let h = b.units(Use::Housing) as f64;
+                if near(b) {
+                    hn += h;
+                    fn_ += h * b.floors as f64;
+                } else {
+                    hf += h;
+                    ff += h * b.floors as f64;
+                }
+            }
+            m.set("floors_a_home_near_tram_day_120", fn_ / hn.max(1.0));
+            m.set("floors_a_home_off_tram_day_120", ff / hf.max(1.0));
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let (want, got) = (g("house_share_day_30"), g("homes_in_houses_day_30"));
+            if got < 0.75 * want {
+                return Err(format!(
+                    "{:.0}% of households want a house but only {:.0}% of homes are houses on day 30",
+                    100.0 * want,
+                    100.0 * got
+                ));
+            }
+            if g("walk_up_share_day_30") > 0.7 {
+                return Err(format!(
+                    "a plain grid town is {:.0}% flats in blocks of three floors or more on day 30",
+                    100.0 * g("walk_up_share_day_30")
+                ));
+            }
+            let (near, off) = (g("floors_a_home_near_tram_day_120"), g("floors_a_home_off_tram_day_120"));
+            if near < 1.15 * off {
+                return Err(format!(
+                    "homes by the tram stand in {near:.1}-floor buildings, barely above {off:.1} away from it"
+                ));
             }
             Ok(())
         },
@@ -2156,8 +2275,28 @@ fn grow(city: &mut City, rounds: u32) -> Metrics {
     let retail = land.floor_by_node(lc_land::Use::Retail, n);
     let retail_total: f32 = retail.iter().sum();
     let retail_top: f32 = top.iter().map(|&i| retail[i]).sum();
+    // Family houses stand apart: they are built for households who want
+    // a yard whatever the rules on flats, so the built form of the rest
+    // (blocks of flats, shops and offices) is read on its own.
+    let blocks: Vec<&lc_land::parcels::Building> = land
+        .buildings
+        .iter()
+        .filter(|b| !lc_land::develop::is_detached_house(b))
+        .collect();
+    let block_homes: f32 = blocks.iter().map(|b| b.units(lc_land::Use::Housing)).sum();
     let mut m = Metrics::default();
     m.set("buildings", land.buildings.len() as f64);
+    m.set("houses", (land.buildings.len() - blocks.len()) as f64);
+    m.set("blocks", blocks.len() as f64);
+    m.set("homes_in_blocks", block_homes as f64);
+    m.set(
+        "mixed_use_share_of_blocks",
+        blocks.iter().filter(|b| b.is_mixed_use()).count() as f64 / blocks.len().max(1) as f64,
+    );
+    m.set(
+        "block_parcels_share",
+        blocks.len() as f64 / land.parcels.len() as f64,
+    );
     m.set("homes", homes as f64);
     m.set("households", city.population.household_count() as f64);
     m.set("mixed_use_share", land.mixed_use_share());
@@ -2189,9 +2328,9 @@ fn mixed_use_emerges() -> Scenario {
             if !(0.8 * hh..1.6 * hh).contains(&homes) {
                 return Err(format!("{homes:.0} homes for {hh:.0} households"));
             }
-            let mixed = m.get("mixed_use_share").unwrap();
+            let mixed = m.get("mixed_use_share_of_blocks").unwrap();
             if mixed < 0.15 {
-                return Err(format!("only {:.0}% of buildings are mixed use", mixed * 100.0));
+                return Err(format!("only {:.0}% of buildings other than family houses are mixed use", mixed * 100.0));
             }
             let (c, e) = (m.get("mean_floors_centre").unwrap(), m.get("mean_floors_edge").unwrap());
             if c <= e {
@@ -3636,13 +3775,15 @@ fn parking_minimums() -> Scenario {
             strict_city.policies.parking_per_100m2_commercial = 3.0;
             let strict = grow(&mut strict_city, 12);
             let mut m = Metrics::default();
-            let per_parcel = |x: &Metrics| x.get("homes").unwrap() / x.get("buildings").unwrap().max(1.0);
+            // Family houses are built the same with or without minimums
+            // (a house has its drive), so density is read over the rest.
+            let per_parcel = |x: &Metrics| x.get("homes_in_blocks").unwrap() / x.get("blocks").unwrap().max(1.0);
             m.set("homes_no_minimums", free.get("homes").unwrap());
             m.set("homes_with_minimums", strict.get("homes").unwrap());
             m.set("homes_per_building_no_minimums", per_parcel(&free));
             m.set("homes_per_building_with_minimums", per_parcel(&strict));
-            m.set("mixed_use_no_minimums", free.get("mixed_use_share").unwrap());
-            m.set("mixed_use_with_minimums", strict.get("mixed_use_share").unwrap());
+            m.set("mixed_use_no_minimums", free.get("mixed_use_share_of_blocks").unwrap());
+            m.set("mixed_use_with_minimums", strict.get("mixed_use_share_of_blocks").unwrap());
             m
         },
         check: |m| {
@@ -3676,8 +3817,10 @@ fn height_limit() -> Scenario {
             low_city.policies.max_floors = 3;
             let low = grow(&mut low_city, 12);
             let mut m = Metrics::default();
-            m.set("built_up_share_8_floors", tall.get("built_up_parcels_share").unwrap());
-            m.set("built_up_share_3_floors", low.get("built_up_parcels_share").unwrap());
+            // Family houses are two floors under either limit, so the
+            // spread is read over the other buildings.
+            m.set("built_up_share_8_floors", tall.get("block_parcels_share").unwrap());
+            m.set("built_up_share_3_floors", low.get("block_parcels_share").unwrap());
             m.set("centre_floors_8_floors", tall.get("mean_floors_centre").unwrap());
             m
         },
