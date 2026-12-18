@@ -72,14 +72,14 @@ pub fn age_one_day(pop: &mut Population, rng: &mut Rng) -> Aged {
     let birthday = 1.0 / YEAR_DAYS;
     let mut dying = vec![false; n];
     let mut leavers_old: Vec<usize> = Vec::new();
-    for p in 0..n {
+    for (p, dies) in dying.iter_mut().enumerate() {
         if rng.unit_f64() >= birthday {
             continue;
         }
         let age = pop.p_age[p].saturating_add(1);
         pop.p_age[p] = age;
         if rng.unit_f64() < death_chance(age) {
-            dying[p] = true;
+            *dies = true;
             aged.deaths += 1;
             continue;
         }
@@ -114,8 +114,8 @@ pub fn age_one_day(pop: &mut Population, rng: &mut Rng) -> Aged {
     let households = pop.household_count();
     let mut adults = vec![0u32; households];
     let mut all_retired = vec![true; households];
-    for p in 0..n {
-        let h = pop.p_household[p] as usize;
+    for (p, &h) in pop.p_household.iter().enumerate() {
+        let h = h as usize;
         if !dying[p] && pop.p_age[p] >= 18 {
             adults[h] += 1;
         }
@@ -130,9 +130,9 @@ pub fn age_one_day(pop: &mut Population, rng: &mut Rng) -> Aged {
         .zip(&adults)
         .filter(|(&l, &a)| l && a > 0)
         .count() as u32;
-    for p in 0..n {
-        if leaving[pop.p_household[p] as usize] {
-            dying[p] = true;
+    for (d, &h) in dying.iter_mut().zip(&pop.p_household) {
+        if leaving[h as usize] {
+            *d = true;
         }
     }
     aged.map = pop.remove_people(&dying);
