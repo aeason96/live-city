@@ -539,7 +539,7 @@ pub const MAX_SCARCITY: f32 = 3.0;
 /// village's rents stay near the region's. Enough for a house, a shed or
 /// a two-storey building on the best street to pay, not for a block of
 /// flats or offices.
-pub const NEW_TOWN_SCARCITY: f32 = 1.4;
+pub const NEW_TOWN_SCARCITY: f32 = 1.6;
 /// Floor space of every use together that counts as one step of a town's
 /// size in [`most_scarcity`]: about a hundred houses and their shops.
 pub const ESTABLISHED_M2: f32 = 10_000.0;
@@ -547,10 +547,10 @@ pub const ESTABLISHED_M2: f32 = 10_000.0;
 /// on its size, as rents in real towns rise with their population (the
 /// bigger the place, the more is within reach of a home or shop in it,
 /// and the further away the next town where tenants could go instead).
-/// A village of a hundred houses lets at 1.4 times the region's, a town
-/// of a few thousand homes at about 2, and only a city of some 25,000
-/// homes reaches [`MAX_SCARCITY`]: so walk-ups come once a town has
-/// grown, and towers once it is a city.
+/// A village of a hundred houses lets at most at 1.8 times the region's,
+/// a town of 3,000 homes at about 2.7, and only a town of some 6,000
+/// homes reaches [`MAX_SCARCITY`]: so a village builds houses and
+/// sheds, and walk-ups come once a town has grown.
 pub const TOWN_SIZE_RENT_POWER: f32 = 0.15;
 
 /// Expected income multiplier per use from citywide scarcity: rents move
