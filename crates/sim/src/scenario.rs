@@ -555,7 +555,7 @@ fn drawn_grid(seed: u64, km: f32) -> City {
 fn growth_levels_off_at_its_limits() -> Scenario {
     Scenario {
         name: "growth_levels_off_at_its_limits",
-        description: "The small town on a 2.4 km grid of local streets, grown for 20 days, then once left as it is, once given a full set of town services (a school, a clinic and a park in each quarter of town), and once given a tram system (three lines 800 m apart, a tram every 10 minutes, stops every 400 m). Towns grow toward the most their limits let them hold, not at a fixed rate: the bare town peaks early and drifts down; the services lift it by about half again over the bare peak; the trams, which put the region's jobs and workers within reach without a car, lift it at least twice as far. The served and tram towns level off: between day 120 and day 150 neither changes by more than 5%. The bare town keeps shrinking slowly: it offers its young no work, so school leavers move away, and its retired die or move on with no one coming to replace them. The limit readout says so: on day 150 it names services as what holds the bare town back, and not the served town.",
+        description: "The small town on a 2.4 km grid of local streets, grown for 20 days, then once left as it is, once given a full set of town services (a school, a clinic and a park in each quarter of town), and once given a tram system (three lines 800 m apart, a tram every 10 minutes, stops every 400 m). Towns grow toward the most their limits let them hold, not at a fixed rate: the bare town fills over about three weeks (it first reaches nine tenths of its peak between day 15 and day 30, not in ten days), then drifts down; the services lift it by about half again over the bare peak; the trams, which put the region's jobs and workers within reach without a car, lift it at least twice as far. The served and tram towns level off: between day 120 and day 150 neither changes by more than 5%. The bare town keeps shrinking slowly: it offers its young no work, so school leavers move away, and its retired die or move on with no one coming to replace them. The limit readout says so: on day 150 it names services as what holds the bare town back, and not the served town.",
         seed: 89,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -566,9 +566,11 @@ fn growth_levels_off_at_its_limits() -> Scenario {
             for label in ["bare", "services", "trams"] {
                 let mut c = drawn_grid(city.seed, 2.4);
                 let mut peak = 0usize;
+                let mut by_day = Vec::with_capacity(150);
                 for _ in 0..20 {
                     c.grow_day(0.1);
                     peak = peak.max(c.population.person_count());
+                    by_day.push(c.population.person_count());
                 }
                 if label == "bare" {
                     m.set("bare_peak_by_day_20", peak as f64);
@@ -600,11 +602,21 @@ fn growth_levels_off_at_its_limits() -> Scenario {
                 }
                 for day in 21..=150 {
                     c.grow_day(0.1);
+                    by_day.push(c.population.person_count());
                     if [60, 90, 120, 150].contains(&day) {
                         m.set(&format!("{label}_people_day_{day}"), c.population.person_count() as f64);
                     }
                 }
                 m.set(&format!("{label}_base_jobs"), c.base_jobs as f64);
+                if label == "bare" {
+                    // The day the bare town first reaches nine tenths of
+                    // the most people it ever has: its peak is a long,
+                    // flat top, so the day of the very highest count says
+                    // little.
+                    let most = *by_day.iter().max().unwrap_or(&0) as f64;
+                    let near = by_day.iter().position(|&p| p as f64 >= 0.9 * most).unwrap_or(0) + 1;
+                    m.set("bare_day_at_nine_tenths_of_peak", near as f64);
+                }
                 let limits = c.growth_limits();
                 m.set(&format!("{label}_held_by_services"), f64::from(u8::from(limits.holding == crate::limits::Limit::Services)));
                 m.set(&format!("{label}_services_limit"), limits.services as f64);
@@ -630,6 +642,10 @@ fn growth_levels_off_at_its_limits() -> Scenario {
             }
             if g("bare_people_day_150") > bare {
                 return Err("the bare town keeps growing".into());
+            }
+            let near = g("bare_day_at_nine_tenths_of_peak");
+            if !(15.0..=30.0).contains(&near) {
+                return Err(format!("the bare town reaches nine tenths of its peak on day {near:.0}"));
             }
             // The limit readout names what holds each town back.
             if g("bare_held_by_services") < 1.0 {
@@ -664,9 +680,6 @@ fn schools_fill_up() -> Scenario {
                     c.grow_day(0.1);
                     peak = peak.max(c.population.person_count());
                 }
-                if label == "bare" {
-                    m.set("bare_peak_by_day_20", peak as f64);
-                }
                 let at: &[[f32; 2]] = match label {
                     "one" => &[[0.0, 0.0]],
                     "two" => &[[-600.0, 0.0], [600.0, 0.0]],
@@ -677,6 +690,13 @@ fn schools_fill_up() -> Scenario {
                 }
                 for _ in 21..=150 {
                     c.grow_day(0.1);
+                    peak = peak.max(c.population.person_count());
+                }
+                if label == "bare" {
+                    // The most people the bare town ever has: a new town
+                    // fills over about three weeks, so its peak can come
+                    // after day 20.
+                    m.set("bare_peak", peak as f64);
                 }
                 m.set(&format!("{label}_people"), c.population.person_count() as f64);
                 let loc = c.location();
@@ -695,7 +715,7 @@ fn schools_fill_up() -> Scenario {
         },
         check: |m| {
             let g = |k: &str| m.get(k).unwrap();
-            let (bare, one, two) = (g("bare_peak_by_day_20"), g("one_people"), g("two_people"));
+            let (bare, one, two) = (g("bare_peak"), g("one_people"), g("two_people"));
             if !(1.05 * bare..=1.15 * bare).contains(&one) {
                 return Err(format!("one school leaves the town at {one:.0} people from a bare peak of {bare:.0}"));
             }
