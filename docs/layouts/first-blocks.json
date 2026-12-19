@@ -1,0 +1,29 @@
+{
+  "format": "live-city-layout",
+  "version": 1,
+  "name": "First blocks",
+  "seed": 7,
+  "land": {"landform":"RiverValley","seed":7,"origin":[-1000.0,-1000.0],"size_m":7000.0,"cell_m":25.0},
+  "base_jobs": 700,
+  "policies": {"transit_fare":2.0,"parking_price":1.0,"fuel_tax_per_hour":0.0,"max_floors":6,"max_far":4.0,"max_lot_coverage":0.7,"parking_per_home":0.0,"parking_per_100m2_commercial":0.0,"building_tax_rate":0.01,"land_tax_rate":0.0,"local_tax_per_resident_year":950.0,"income_tax_rate":0.02},
+  "signals": {},
+  "stations": [],
+  "lines": [],
+  "nodes": [
+    [1800.0,2400.0],
+    [2000.0,2400.0],
+    [1900.0,2400.0],
+    [2000.0,2300.0],
+    [1800.0,2300.0],
+    [1900.0,2300.0]
+  ],
+  "streets": [
+    [0,2,"Local"],
+    [2,1,"Local"],
+    [1,3,"Local"],
+    [3,5,"Local"],
+    [5,4,"Local"],
+    [4,0,"Local"],
+    [5,2,"Local"]
+  ]
+}

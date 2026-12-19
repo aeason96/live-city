@@ -128,6 +128,11 @@ pub struct Market {
     /// wanted and standing (see [`Stock::house_rent`]).
     #[serde(default = "one")]
     pub house_rent: f32,
+    /// Rent of a flat as a multiple of the housing rent the whole housing
+    /// market would set, from flats wanted and standing (see
+    /// [`Stock::flat_rent`]).
+    #[serde(default = "one")]
+    pub flat_rent: f32,
 }
 
 fn one() -> f32 {
@@ -210,6 +215,7 @@ impl Default for Market {
             large_home_demand: 0.0,
             house_demand_share: 0.0,
             house_rent: 1.0,
+            flat_rent: 1.0,
         }
     }
 }
@@ -407,11 +413,12 @@ pub const DETACHED_COVERAGE: f32 = 0.3;
 pub const DETACHED_MAX_M2: f32 = 180.0;
 /// Building cost of a timber-frame house relative to flats per m² (before
 /// flats' extra cost per storey): no lifts, shared stairs or fire
-/// separation, and light foundations. Where rents are too low for flats
+/// separation, and light foundations; a quarter less, as builders'
+/// price books have a frame house against walk-up flats. Where rents are too low for flats
 /// to pay, or tenants' cars would need more parking than a lot can hold,
 /// a house can still pay; where rents are high, flats earn far more from
 /// the same lot. So houses fill the cheaper land at the edge of town.
-pub const DETACHED_COST_FACTOR: f32 = 0.9;
+pub const DETACHED_COST_FACTOR: f32 = 0.75;
 /// Building cost of a large house relative to flats per m²: the same
 /// light frame as a house, with costlier finishes, more bathrooms and
 /// landscaped grounds.
@@ -528,13 +535,23 @@ impl Proposal {
 /// Most a shortage can raise rents, as a multiple of the region's.
 pub const MAX_SCARCITY: f32 = 3.0;
 /// Most a shortage can raise rents in a town with nothing standing yet:
-/// enough for a first shop, workshop or house to pay, not for towers.
-pub const NEW_TOWN_SCARCITY: f32 = 2.2;
-/// Floor space of every use together at which a town is established
-/// enough for a shortage to lift rents halfway from [`NEW_TOWN_SCARCITY`]
-/// to [`MAX_SCARCITY`]: about a hundred homes and their shops. Below it, a new town's first buildings are let
-/// near the region's rents, so they are houses and low blocks, not towers.
-pub const ESTABLISHED_M2: f32 = 12_000.0;
+/// tenants can live or open shop in the next town and drive in, so a
+/// village's rents stay near the region's. Enough for a house, a shed or
+/// a two-storey building on the best street to pay, not for a block of
+/// flats or offices.
+pub const NEW_TOWN_SCARCITY: f32 = 1.4;
+/// Floor space of every use together that counts as one step of a town's
+/// size in [`most_scarcity`]: about a hundred houses and their shops.
+pub const ESTABLISHED_M2: f32 = 10_000.0;
+/// How the most a shortage can raise rents grows with the town: a power
+/// on its size, as rents in real towns rise with their population (the
+/// bigger the place, the more is within reach of a home or shop in it,
+/// and the further away the next town where tenants could go instead).
+/// A village of a hundred houses lets at 1.4 times the region's, a town
+/// of a few thousand homes at about 2, and only a city of some 25,000
+/// homes reaches [`MAX_SCARCITY`]: so walk-ups come once a town has
+/// grown, and towers once it is a city.
+pub const TOWN_SIZE_RENT_POWER: f32 = 0.15;
 
 /// Expected income multiplier per use from citywide scarcity: rents move
 /// with demand over supply, and once supply exceeds demand the extra space
@@ -564,15 +581,8 @@ pub fn scarcity(market: &Market, supply_m2: &[f32; 5]) -> [f32; 5] {
 /// short of.
 fn most_scarcity(supply_m2: &[f32; 5]) -> f32 {
     let town_m2: f32 = supply_m2.iter().sum();
-    NEW_TOWN_SCARCITY + (MAX_SCARCITY - NEW_TOWN_SCARCITY) * town_m2 / (town_m2 + ESTABLISHED_M2)
-}
-
-/// Rent multiplier of a market with `demand` and `supply` (m²): rents
-/// move with demand over supply, and space beyond demand sits partly
-/// empty.
-fn shortage(demand: f32, supply: f32, elasticity: f32, most: f32) -> f32 {
-    let (d, s) = (demand.max(1.0), supply.max(1.0));
-    (d / s).powf(elasticity).clamp(0.2, most) * (d / s).min(1.0)
+    (NEW_TOWN_SCARCITY * (1.0 + town_m2 / ESTABLISHED_M2).powf(TOWN_SIZE_RENT_POWER))
+        .min(MAX_SCARCITY)
 }
 
 /// How far house rents lean from the whole housing market's with houses'
@@ -581,6 +591,24 @@ fn shortage(demand: f32, supply: f32, elasticity: f32, most: f32) -> f32 {
 pub const HOUSE_LEAN: f32 = 0.3;
 /// Most a house rent leans from the whole market's, either way.
 pub const MOST_LEAN: f32 = 1.3;
+
+/// How short one part of the housing market is, for comparing houses
+/// with flats (see [`Stock::house_rent`]): rents move with demand over
+/// supply, and space beyond demand sits partly empty, as in
+/// [`scarcity`], but uncapped, so that where a new town's rents sit at
+/// the most the region allows, houses can still be short while flats
+/// stand empty. Counted from the share of demand that stands
+/// ([`LEAN_FILL`] added), so a market with nothing built yet is as short
+/// for houses as for flats.
+fn lean_shortage(supply: f32, demand: f32, elasticity: f32) -> f32 {
+    let fill = supply.max(0.0) / demand.max(1.0) + LEAN_FILL;
+    fill.powf(-elasticity) * (1.0 / fill).min(1.0)
+}
+
+/// Share of demand added to what stands when comparing houses with flats
+/// (see [`lean_shortage`]): the first few homes of either kind do not
+/// swing rents.
+pub const LEAN_FILL: f32 = 0.05;
 
 /// Whether `b` is a house: one or two ordinary homes standing in a yard
 /// (see [`Template::detached`]), as opposed to flats or a large home.
@@ -631,23 +659,48 @@ impl Stock {
     }
 
     /// House rent as a multiple of the whole housing market's (see
-    /// [`Market::house_rent`]), from houses wanted and standing. Flats
-    /// keep the whole market's rent: anyone can live in a flat, so they
-    /// let at what housing fetches, while only families short of a house
-    /// pay more for one.
+    /// [`Market::house_rent`]), from houses wanted and standing: families
+    /// short of a house pay more for one. Flats lean the other way with
+    /// their own glut or shortage (see [`Stock::flat_rent`]).
     pub fn house_rent(&self, market: &Market) -> f32 {
         let share = market.house_demand_share;
         if share <= 0.0 {
             return 1.0;
         }
         let h = Use::Housing.index();
-        let (e, most) = (market.scarcity_elasticity, most_scarcity(&self.m2));
-        let whole = shortage(market.demand_m2[h], self.m2[h], e, most).max(1e-3);
-        let house = shortage(market.demand_m2[h] * share, self.house_m2, e, most);
+        let e = market.scarcity_elasticity;
+        let d = market.demand_m2[h];
+        let whole = lean_shortage(self.m2[h], d, e);
+        let house = lean_shortage(self.house_m2, d * share, e);
         // Houses and flats are near substitutes: a family short of a house
         // takes a large flat for a while, so house rent leans only partly
         // away from the whole market's.
         (house / whole)
+            .powf(HOUSE_LEAN)
+            .clamp(1.0 / MOST_LEAN, MOST_LEAN)
+    }
+
+    /// Flat rent as a multiple of the whole housing market's (see
+    /// [`Market::flat_rent`]), from flats wanted (the households who do
+    /// not want a house) and standing, leaning as house rent does. A
+    /// small town where most households want a house of their own has
+    /// few tenants for a block of flats, so its first blocks stand half
+    /// let and the next one does not pay, however short homes are.
+    pub fn flat_rent(&self, market: &Market) -> f32 {
+        let share = market.house_demand_share;
+        if share <= 0.0 {
+            return 1.0;
+        }
+        let h = Use::Housing.index();
+        let e = market.scarcity_elasticity;
+        let d = market.demand_m2[h];
+        let whole = lean_shortage(self.m2[h], d, e);
+        let flats = lean_shortage(
+            (self.m2[h] - self.house_m2).max(0.0),
+            d * (1.0 - share).max(0.0),
+            e,
+        );
+        (flats / whole)
             .powf(HOUSE_LEAN)
             .clamp(1.0 / MOST_LEAN, MOST_LEAN)
     }
@@ -675,6 +728,7 @@ impl Stock {
         let priced = Market {
             large_home_rent: self.large_home_rent(market),
             house_rent,
+            flat_rent: self.flat_rent(market),
             ..market.clone()
         };
         (scarce, priced)
@@ -748,6 +802,8 @@ pub fn price(
         let mut yard = 0.0;
         if t.detached && !t.large {
             rent[Use::Housing.index()] *= market.house_rent;
+        } else if !t.large {
+            rent[Use::Housing.index()] *= market.flat_rent;
         }
         if t.large {
             rent[Use::Housing.index()] *= market.large_home_rent;
@@ -881,6 +937,8 @@ fn replacing_pays(
         rent[Use::Housing.index()] *= market.large_home_rent;
     } else if is_detached_house(old) {
         rent[Use::Housing.index()] *= market.house_rent;
+    } else {
+        rent[Use::Housing.index()] *= market.flat_rent;
     }
     let old_income: f32 = old
         .floor_m2
