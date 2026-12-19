@@ -20,7 +20,7 @@ assert.ok(arrived > 0, "people move in");
 // A few households move on again (a widow, retirees leaving), never many.
 assert.ok(sim.households() <= arrived && sim.households() >= 0.95 * arrived, `${sim.households()} of ${arrived}`);
 const buildings = sim.buildings();
-assert.ok(buildings instanceof Float32Array && buildings.length > 0 && buildings.length % 18 === 0);
+assert.ok(buildings instanceof Float32Array && buildings.length > 0 && buildings.length % 19 === 0);
 // The lot inspector: the first building's lot, found by a point on it.
 {
   const [x0, y0, x1, y1] = buildings;
