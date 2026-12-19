@@ -225,8 +225,10 @@ pub const BASE_GROWTH_PER_DAY: f32 = 0.02;
 pub const BASE_CLOSE_PER_DAY: f32 = 0.04;
 /// Export jobs a town that offers firms nothing beyond any town in the
 /// region can hold, as a share of those it was founded with: a bare grid
-/// of streets loses about two in five of them.
-pub const BARE_CEILING: f32 = 0.6;
+/// of streets loses about one in ten of them, so it declines slowly
+/// from its first peak, and one school (which serves only a part of the
+/// town) is enough to hold the families already there.
+pub const BARE_CEILING: f32 = 0.9;
 /// Draw of schools, libraries and clinics within a walk of every home:
 /// with parks too, a full set of town services holds a quarter more
 /// export jobs than the town was founded with, and its own staff and
