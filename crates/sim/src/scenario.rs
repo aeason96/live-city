@@ -737,7 +737,7 @@ fn curve_town(seed: u64, kit: &[Kit]) -> (Vec<f64>, f64, f64, f64) {
 fn growth_follows_the_target_curve() -> Scenario {
     Scenario {
         name: "growth_follows_the_target_curve",
-        description: "The target curve of the growth plan, end to end: the small town on a 2.4 km grid of local streets, grown 20 days, then given nothing, one school, a full civic district (a school, a clinic and a park in each quarter), three tram lines, or trams with the civic district, two high schools and a college, and grown to day 150. Left alone it peaks at 3,000 to 5,000 people between day 15 and day 35 and then declines. One school is a nudge: 5% to 15% over the bare peak. The civic district takes it to 1.25 to 1.8 times the bare peak, the trams to 2 to 3 times, and trams with the civic district and a college to at least 3 times. Each lift builds denser: more homes stand in walk-ups of three floors or more in the civic town than the bare one, more again with trams and more again in the full town, whose tallest blocks of homes rise above the bare town's. The full town with no local taxes runs into debt by day 150.",
+        description: "The target curve of the growth plan, end to end: the small town on a 2.4 km grid of local streets, grown 20 days, then given nothing, one school, a full civic district (a school, a clinic and a park in each quarter), three tram lines, or trams with the civic district, two high schools and a college, and grown to day 150. Left alone it peaks at 3,000 to 5,000 people, reaching nine tenths of that between day 15 and day 30, and then declines. One school is a nudge: 5% to 15% over the bare peak. The civic district takes it to 1.25 to 1.8 times the bare peak, the trams to 2 to 3 times, and trams with the civic district and a college to 15,000 to 25,000 people. Each lift builds denser: more homes stand in walk-ups of three floors or more in the civic town than the bare one, more again with trams and more again in the full town, whose tallest blocks of homes rise above the bare town's. The full town with no local taxes runs into debt by day 150.",
         seed: 91,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -760,6 +760,11 @@ fn growth_follows_the_target_curve() -> Scenario {
                     .fold((0, 0.0f64), |best, (i, &p)| if p > best.1 { (i + 1, p) } else { best });
                 m.set(&format!("{label}_peak"), peak);
                 m.set(&format!("{label}_peak_day"), peak_day as f64);
+                // A town's peak is a long, flat top, so the day of the very
+                // highest count says little: the day it first reaches nine
+                // tenths of it says when it filled.
+                let filled = people.iter().position(|&p| p >= 0.9 * peak).unwrap_or(0) + 1;
+                m.set(&format!("{label}_day_at_nine_tenths_of_peak"), filled as f64);
                 m.set(&format!("{label}_people_day_150"), people[149]);
                 m.set(&format!("{label}_walk_up_homes_day_150"), walk_ups);
                 m.set(&format!("{label}_tallest_day_150"), tallest);
@@ -770,8 +775,11 @@ fn growth_follows_the_target_curve() -> Scenario {
         check: |m| {
             let g = |k: &str| m.get(k).unwrap();
             let bare = g("bare_peak");
-            if !(3_000.0..=5_000.0).contains(&bare) || !(15.0..=35.0).contains(&g("bare_peak_day")) {
-                return Err(format!("the bare town peaks at {bare:.0} people on day {:.0}", g("bare_peak_day")));
+            let filled = g("bare_day_at_nine_tenths_of_peak");
+            if !(3_000.0..=5_000.0).contains(&bare) || !(15.0..=30.0).contains(&filled) {
+                return Err(format!(
+                    "the bare town peaks at {bare:.0} people and reaches nine tenths of that on day {filled:.0}"
+                ));
             }
             if g("bare_people_day_150") >= bare {
                 return Err("the bare town does not decline".into());
@@ -781,12 +789,15 @@ fn growth_follows_the_target_curve() -> Scenario {
                 ("school", 1.05, 1.15),
                 ("civic", 1.25, 1.8),
                 ("trams", 2.0, 3.0),
-                ("full", 3.0, f64::INFINITY),
             ] {
                 let r = ratio(label);
                 if !(lo..=hi).contains(&r) {
                     return Err(format!("the {label} town ends at {r:.2} times the bare peak"));
                 }
+            }
+            let full = g("full_people_day_150");
+            if !(15_000.0..=25_000.0).contains(&full) {
+                return Err(format!("trams, the civic district and a college take the town to {full:.0} people"));
             }
             let walk_ups = |label: &str| g(&format!("{label}_walk_up_homes_day_150"));
             for pair in ["bare", "civic", "trams", "full"].windows(2) {
