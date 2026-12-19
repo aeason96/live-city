@@ -34,7 +34,7 @@ import { pick, type MeshBuilder } from "./mesh";
  * Builds what `draw` adds to `b` so that it glows in its own `color` after
  * dark, `strength` times as bright: lit signs, paper lanterns, doors.
  */
-function lit(b: MeshBuilder, color: THREE.Color, strength: number, draw: () => void) {
+export function lit(b: MeshBuilder, color: THREE.Color, strength: number, draw: () => void) {
   b.glow = [color.r * strength, color.g * strength, color.b * strength];
   draw();
   b.glow = null;

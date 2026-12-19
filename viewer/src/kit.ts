@@ -245,6 +245,8 @@ export interface Lot {
   wealth: number;
   /** On a lane no van can reach: an alley. */
   lane: boolean;
+  /** Car spaces it provides. */
+  parking: number;
 }
 
 /** Detail picker for a building: a stable number in [0, 1) per `n`. */
