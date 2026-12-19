@@ -666,8 +666,9 @@ enum Kit {
 /// The small town on a 2.4 km grid of local streets, grown 20 days and
 /// then given `kit`, grown to day 150. Returns people by day (index 0 is
 /// day 1), homes in blocks of three floors or more and the floors of the
-/// tallest block of homes on day 150, and the treasury on day 150.
-fn curve_town(seed: u64, kit: &[Kit]) -> (Vec<f64>, f64, f64, f64) {
+/// tallest block of homes on day 150, and the treasury and the share of
+/// working-age residents with a degree on day 150.
+fn curve_town(seed: u64, kit: &[Kit]) -> (Vec<f64>, f64, f64, f64, f64) {
     use lc_land::Public;
     let mut c = drawn_grid(seed, 2.4);
     if kit.contains(&Kit::NoTax) {
@@ -732,7 +733,13 @@ fn curve_town(seed: u64, kit: &[Kit]) -> (Vec<f64>, f64, f64, f64) {
             tallest = tallest.max(b.floors);
         }
     }
-    (people, walk_ups, tallest as f64, c.treasury)
+    (
+        people,
+        walk_ups,
+        tallest as f64,
+        c.treasury,
+        c.college_share() as f64,
+    )
 }
 
 fn growth_follows_the_target_curve() -> Scenario {
@@ -754,7 +761,7 @@ fn growth_follows_the_target_curve() -> Scenario {
                 ("untaxed", &[Kit::Trams, Kit::Civic, Kit::College, Kit::NoTax]),
             ];
             for (label, kit) in towns {
-                let (people, walk_ups, tallest, treasury) = curve_town(city.seed, kit);
+                let (people, walk_ups, tallest, treasury, college) = curve_town(city.seed, kit);
                 let (peak_day, peak) = people
                     .iter()
                     .enumerate()
@@ -770,6 +777,7 @@ fn growth_follows_the_target_curve() -> Scenario {
                 m.set(&format!("{label}_walk_up_homes_day_150"), walk_ups);
                 m.set(&format!("{label}_tallest_day_150"), tallest);
                 m.set(&format!("{label}_treasury_day_150"), treasury);
+                m.set(&format!("{label}_college_share_day_150"), college);
             }
             m
         },
