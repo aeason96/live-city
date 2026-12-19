@@ -3702,7 +3702,11 @@ fn growth_with(seed: u64, change: fn(&mut lc_economy::Policies)) -> (Metrics, Me
 }
 
 fn density_metrics(base: &Metrics, changed: &Metrics, label: &str) -> Metrics {
-    let per_building = |x: &Metrics| x.get("homes").unwrap() / x.get("buildings").unwrap().max(1.0);
+    // Homes per block (buildings other than family houses), as in
+    // parking_minimums_cut_density: a house stands well inside every cap,
+    // so the rules shape only the blocks.
+    let per_building =
+        |x: &Metrics| x.get("homes_in_blocks").unwrap() / x.get("blocks").unwrap().max(1.0);
     let mut m = Metrics::default();
     m.set(
         "built_up_share_default",
