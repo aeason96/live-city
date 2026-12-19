@@ -536,22 +536,19 @@ impl Proposal {
 pub const MAX_SCARCITY: f32 = 3.0;
 /// Most a shortage can raise rents in a town with nothing standing yet:
 /// tenants can live or open shop in the next town and drive in, so a
-/// village's rents stay near the region's. Enough for a house, a shed or
-/// a two-storey building on the best street to pay, not for a block of
-/// flats or offices.
+/// village's rents stay near the region's. Enough for a house or a shed
+/// to pay, even under a heavy building tax, and for few blocks of flats
+/// or offices.
 pub const NEW_TOWN_SCARCITY: f32 = 1.6;
-/// Floor space of every use together that counts as one step of a town's
-/// size in [`most_scarcity`]: about a hundred houses and their shops.
-pub const ESTABLISHED_M2: f32 = 10_000.0;
-/// How the most a shortage can raise rents grows with the town: a power
-/// on its size, as rents in real towns rise with their population (the
-/// bigger the place, the more is within reach of a home or shop in it,
-/// and the further away the next town where tenants could go instead).
-/// A village of a hundred houses lets at most at 1.8 times the region's,
-/// a town of 3,000 homes at about 2.7, and only a town of some 6,000
-/// homes reaches [`MAX_SCARCITY`]: so a village builds houses and
-/// sheds, and walk-ups come once a town has grown.
-pub const TOWN_SIZE_RENT_POWER: f32 = 0.15;
+/// Floor space of every use together at which a town is established
+/// enough for a shortage to lift rents halfway from [`NEW_TOWN_SCARCITY`]
+/// to [`MAX_SCARCITY`]: about 250 homes with their shops and workplaces.
+/// Rents rise with the square of the town's size below it (see
+/// [`most_scarcity`]), so a village of a few dozen houses lets near the
+/// region's rents and builds houses and sheds, a town of a few hundred
+/// homes builds its first walk-ups, and one of a thousand or more lets
+/// at nearly city rents wherever it is short of space.
+pub const ESTABLISHED_M2: f32 = 30_000.0;
 
 /// Expected income multiplier per use from citywide scarcity: rents move
 /// with demand over supply, and once supply exceeds demand the extra space
@@ -581,8 +578,8 @@ pub fn scarcity(market: &Market, supply_m2: &[f32; 5]) -> [f32; 5] {
 /// short of.
 fn most_scarcity(supply_m2: &[f32; 5]) -> f32 {
     let town_m2: f32 = supply_m2.iter().sum();
-    (NEW_TOWN_SCARCITY * (1.0 + town_m2 / ESTABLISHED_M2).powf(TOWN_SIZE_RENT_POWER))
-        .min(MAX_SCARCITY)
+    let x = (town_m2 / ESTABLISHED_M2).powi(2);
+    NEW_TOWN_SCARCITY + (MAX_SCARCITY - NEW_TOWN_SCARCITY) * x / (1.0 + x)
 }
 
 /// How far house rents lean from the whole housing market's with houses'
