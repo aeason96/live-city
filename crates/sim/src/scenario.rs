@@ -664,7 +664,7 @@ enum Kit {
 
 /// The small town on a 2.4 km grid of local streets, grown 20 days and
 /// then given `kit`, grown to day 150. Returns people by day (index 0 is
-/// day 1), floors of the building the average home stands in on day 150,
+/// day 1), floors of the block the average flat stands in on day 150,
 /// and the treasury on day 150.
 fn curve_town(seed: u64, kit: &[Kit]) -> (Vec<f64>, f64, f64) {
     use lc_land::Public;
@@ -718,14 +718,56 @@ fn curve_town(seed: u64, kit: &[Kit]) -> (Vec<f64>, f64, f64) {
         c.grow_day(0.1);
         people.push(c.population.person_count() as f64);
     }
-    let (floors, _, _) = home_density(&c);
-    (people, floors, c.treasury)
+    // Floors of the block the average flat stands in (family houses are
+    // two floors wherever they stand, so they say nothing of density), and
+    // of the building the average home within 500 m of the middle stands in.
+    let pos = c.network.positions();
+    let (mut homes, mut floors, mut centre_homes, mut centre_floors) = (0f64, 0f64, 0f64, 0f64);
+    for b in c.land.buildings.iter().filter(|b| b.public.is_none()) {
+        let h = b.units(Use::Housing) as f64;
+        let [x, y] = pos[c.land.parcels[b.parcel as usize].node as usize];
+        if x.hypot(y) <= 500.0 {
+            centre_homes += h;
+            centre_floors += h * b.floors as f64;
+        }
+        if !lc_land::develop::is_detached_house(b) {
+            homes += h;
+            floors += h * b.floors as f64;
+        }
+    }
+    let mut by_floor: Vec<(u8, f64)> = c
+        .land
+        .buildings
+        .iter()
+        .filter(|b| b.public.is_none())
+        .map(|b| (b.floors, b.units(Use::Housing) as f64))
+        .collect();
+    by_floor.sort_by(|a, b| b.0.cmp(&a.0));
+    let total: f64 = by_floor.iter().map(|x| x.1).sum();
+    let (mut acc, mut p90) = (0.0, 0u8);
+    for (f, h) in &by_floor {
+        acc += h;
+        if acc >= 0.1 * total {
+            p90 = *f;
+            break;
+        }
+    }
+    let walkups: f64 = by_floor.iter().filter(|x| x.0 >= 3).map(|x| x.1).sum();
+    eprintln!(
+        "CENTRE {} {:.3} p90 {} walkups {:.0} tallest {}",
+        kit.len(),
+        centre_floors / centre_homes.max(1.0),
+        p90,
+        walkups,
+        by_floor.first().map_or(0, |x| x.0)
+    );
+    (people, floors / homes.max(1.0), c.treasury)
 }
 
 fn growth_follows_the_target_curve() -> Scenario {
     Scenario {
         name: "growth_follows_the_target_curve",
-        description: "The target curve of the growth plan, end to end: the small town on a 2.4 km grid of local streets, grown 20 days, then given nothing, one school, a full civic district (a school, a clinic and a park in each quarter), three tram lines, or trams with the civic district, two high schools and a college, and grown to day 150. Left alone it peaks at 3,000 to 5,000 people between day 15 and day 35 and then declines. One school is a nudge: 5% to 15% over the bare peak. The civic district takes it to 1.25 to 1.8 times the bare peak, the trams to 2 to 3 times, and trams with the civic district and a college to at least 3 times. Each lift builds taller: the average home stands higher in the tram town than in the bare one, and higher still with the college. The full town with no local taxes runs into debt by day 150.",
+        description: "The target curve of the growth plan, end to end: the small town on a 2.4 km grid of local streets, grown 20 days, then given nothing, one school, a full civic district (a school, a clinic and a park in each quarter), three tram lines, or trams with the civic district, two high schools and a college, and grown to day 150. Left alone it peaks at 3,000 to 5,000 people between day 15 and day 35 and then declines. One school is a nudge: 5% to 15% over the bare peak. The civic district takes it to 1.25 to 1.8 times the bare peak, the trams to 2 to 3 times, and trams with the civic district and a college to at least 3 times. Each lift builds taller: the average flat (family houses aside) stands higher in the tram town than in the bare one, and no lower with the college. The full town with no local taxes runs into debt by day 150.",
         seed: 91,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -749,7 +791,7 @@ fn growth_follows_the_target_curve() -> Scenario {
                 m.set(&format!("{label}_peak"), peak);
                 m.set(&format!("{label}_peak_day"), peak_day as f64);
                 m.set(&format!("{label}_people_day_150"), people[149]);
-                m.set(&format!("{label}_floors_a_home_day_150"), floors);
+                m.set(&format!("{label}_floors_a_flat_day_150"), floors);
                 m.set(&format!("{label}_treasury_day_150"), treasury);
             }
             m
@@ -775,10 +817,10 @@ fn growth_follows_the_target_curve() -> Scenario {
                     return Err(format!("the {label} town ends at {r:.2} times the bare peak"));
                 }
             }
-            let floors = |label: &str| g(&format!("{label}_floors_a_home_day_150"));
+            let floors = |label: &str| g(&format!("{label}_floors_a_flat_day_150"));
             if floors("trams") <= floors("bare") || floors("full") < floors("trams") {
                 return Err(format!(
-                    "homes do not rise with each lift: {:.2} floors bare, {:.2} with trams, {:.2} with the college",
+                    "flats do not rise with each lift: {:.2} floors bare, {:.2} with trams, {:.2} with the college",
                     floors("bare"),
                     floors("trams"),
                     floors("full")
