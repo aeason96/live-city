@@ -21,6 +21,7 @@ import {
 import * as S from "./styles";
 import * as Lanes from "./lanes";
 import * as Publics from "./publics";
+import * as Roadside from "./roadside";
 
 /**
  * Floats per building record: lot front edge x0, y0, x1, y1 (metres), lot
@@ -28,9 +29,10 @@ import * as Publics from "./publics";
  * how well off its neighbourhood is (0..1), 1 if it stands on a lane
  * no van can reach (an alley), and which of the city's buildings it is
  * (0 none, 2 school, 3 library, 4 clinic, 5 high school, 6 college, as `Sim.public_at` numbers them),
- * the hour of that day construction started and how many hours it takes.
+ * the hour of that day construction started and how many hours it takes,
+ * and how many car spaces it provides.
  */
-export const STRIDE = 18;
+export const STRIDE = 19;
 /** Index of the day construction started, within its record. */
 export const BUILT_DAY = 12;
 /** Index of the hour of `BUILT_DAY` construction started (0, 0: finished from the start of that day). */
@@ -43,6 +45,8 @@ export const WEALTH = 13;
 export const LANE = 14;
 /** Index of the public kind within a record. */
 export const PUBLIC = 15;
+/** Index of the car spaces within a record. */
+export const PARKING = 18;
 const HOUSING = 0;
 const RETAIL = 1;
 const OFFICE = 2;
@@ -87,6 +91,13 @@ export interface Style {
    * lot picks among "only" and "also" styles when one fits.
    */
   lane?: "only" | "also";
+  /**
+   * Roadside styles, drawn on single-storey shop lots alone where the shop
+   * keeps a car park in front; such a lot always takes one of them.
+   */
+  car?: boolean;
+  /** How often it is picked among the styles that fit, relative to others (default 1). */
+  weight?: number;
   build: (L: Lot) => void;
 }
 
@@ -119,6 +130,10 @@ export const STYLES: Style[] = [
   { id: "shophouse", name: "Lane shophouse", form: "flats", lane: "only", fits: (n) => n >= 2 && n <= 5, build: Lanes.shophouse },
   { id: "shophouse", name: "Lane shophouse", form: "shop", lane: "only", fits: (n) => n >= 2 && n <= 5, build: Lanes.shophouse },
   { id: "lane-stall", name: "Lane eatery", form: "shop", lane: "only", fits: (n) => n === 1, build: Lanes.laneStall },
+  // Roadside shops behind their car parks, after small-town America.
+  { id: "strip-shops", name: "Strip shops", form: "shop", car: true, weight: 3, build: Roadside.stripShops },
+  { id: "gas-station", name: "Gas station", form: "shop", car: true, fits: (_n, w) => w >= 12, build: Roadside.gasStation },
+  { id: "diner", name: "Roadside diner", form: "shop", car: true, fits: (_n, w) => w >= 10, build: Roadside.diner },
   { id: "glass-box", name: "Glass office", form: "office", build: (L) => glassOffice(L) },
   { id: "art-deco", name: "Art Deco tower", form: "office", fits: (n) => n >= 6, build: S.artDeco },
   { id: "brutalist", name: "Brutalist block", form: "office", fits: (n, w) => n >= 3 && n <= 14 && w >= 12, build: S.brutalist },
@@ -152,11 +167,23 @@ function styleFor(form: Form, L: Lot, forced?: string): Style {
   const chosen = forced && own.find((s) => s.id === forced);
   if (chosen) return chosen;
   const fit = own.filter((s) => !s.fits || s.fits(L.floors, L.w / Math.max(1, form === "row" ? L.row : 1)));
-  // A lane lot takes a lane style where one fits; other lots never do.
+  // A lane lot takes a lane style where one fits, and a shop with a car
+  // park in front a roadside one; other lots never do.
   const lane = L.lane ? fit.filter((s) => s.lane) : [];
-  const street = fit.filter((s) => s.lane !== "only");
-  const choice = lane.length ? lane : street.length ? street : own.filter((s) => s.lane !== "only");
-  return pick(choice.length ? choice : own, hash01(L.t, 77));
+  const roadside = carLot(form, L) ? fit.filter((s) => s.car) : [];
+  const street = fit.filter((s) => s.lane !== "only" && !s.car);
+  const choice = lane.length ? lane : roadside.length ? roadside : street.length ? street : own.filter((s) => s.lane !== "only" && !s.car);
+  const weighted = (choice.length ? choice : own).flatMap((s) => Array<Style>(s.weight ?? 1).fill(s));
+  return pick(weighted, hash01(L.t, 77));
+}
+
+/**
+ * Whether a building of `form` keeps a car park in front: a single-storey
+ * shop off the lanes that provides car spaces, on a lot with room for a
+ * row of them in front.
+ */
+function carLot(form: Form, L: Pick<Lot, "floors" | "lane" | "parking" | "lotDepth" | "d">): boolean {
+  return form === "shop" && L.floors === 1 && !L.lane && L.parking > 0 && L.lotDepth - L.d >= Roadside.CAR_PARK_MIN_M;
 }
 
 /**
@@ -202,7 +229,8 @@ export function buildBuildings(
     if (base - foot > 0.3) f.walls(parts.plain, 0, 0, width, depth, foot - base - 0.5, 0, PLINTH);
     const wealth = records[r + WEALTH];
     const lane = records[r + LANE] === 1;
-    building(parts, f, width, depth, floors, uses, hash01(x0, y0), lotDepth, footprint, wealth, lane, style, PUBLIC_FORMS[records[r + PUBLIC]]);
+    const parking = records[r + PARKING];
+    building(parts, f, width, depth, floors, uses, hash01(x0, y0), lotDepth, footprint, wealth, lane, parking, style, PUBLIC_FORMS[records[r + PUBLIC]]);
   }
   const group = new THREE.Group();
   for (const facade of Object.keys(parts) as Facade[]) {
@@ -217,7 +245,7 @@ export function buildBuildings(
   return group;
 }
 
-function building(parts: Parts, f: Frame, w: number, d: number, floors: number, uses: number[], t: number, lotDepth: number, footprint: number, wealth: number, lane: boolean, style?: string, own?: Form) {
+function building(parts: Parts, f: Frame, w: number, d: number, floors: number, uses: number[], t: number, lotDepth: number, footprint: number, wealth: number, lane: boolean, parking: number, style?: string, own?: Form) {
   const total = uses.reduce((a, b) => a + b, 0) || 1;
   const main = uses.indexOf(Math.max(...uses));
   // Shops on the ground floor of a taller home or office building: at
@@ -227,7 +255,7 @@ function building(parts: Parts, f: Frame, w: number, d: number, floors: number, 
   // house, a few side by side a row with a door each, more a block of flats.
   const homes = uses[HOUSING] / HOME_M2;
   const row = Math.max(1, Math.min(Math.floor(w / 4.5), Math.round(homes)));
-  const L: Lot = { parts, f, w, d, lotDepth, footprint, floors, t, shopsBelow, homes, row, wealth, lane };
+  const L: Lot = { parts, f, w, d, lotDepth, footprint, floors, t, shopsBelow, homes, row, wealth, lane, parking };
   let form: Form;
   if (own) {
     styleFor(own, L, style).build(L);
@@ -472,8 +500,13 @@ export class Site {
     const [ox, oz] = toScene(x0, y0);
     const [ax, az] = toScene(x0 + ux, y0 + uy);
     const [bx, bz] = toScene(x0 + vx, y0 + vy);
-    const f = new Frame(ox, oz, ax - ox, az - oz, bx - ox, bz - oz);
+    const lotFrame = new Frame(ox, oz, ax - ox, az - oz, bx - ox, bz - oz);
     const depth = Math.min(lotDepth, Math.max(6, footprint / width));
+    // A roadside shop stands at the back of its lot, behind its car park.
+    const uses = Array.from(record.subarray(7, 12));
+    const shop = uses.indexOf(Math.max(...uses)) === RETAIL && !record[PUBLIC];
+    const roadside = shop && carLot("shop", { floors: Math.max(1, Math.round(record[6])), lane: record[LANE] === 1, parking: record[PARKING], lotDepth, d: depth });
+    const f = roadside ? lotFrame.shifted(0, lotDepth - depth) : lotFrame;
     this.base = ground(x0 + ux * (width / 2), y0 + uy * (width / 2));
     this.top = new THREE.Box3().setFromObject(building).max.y;
     const floors = Math.max(1, Math.round(record[6]));
@@ -482,7 +515,7 @@ export class Site {
     // and a concrete slab marking the floor being built.
     const site = new MeshBuilder();
     site.lift = this.base + 0.08;
-    f.top(site, 0, 0, width, lotDepth, 0, DIRT);
+    lotFrame.top(site, 0, 0, width, lotDepth, 0, DIRT);
     if (floors >= 4) {
       // A tower crane at the back corner, its jib over the building.
       const h = this.top - this.base + 10;

@@ -20,7 +20,7 @@ pub const SHAPE_FREEFORM: u32 = 2;
 pub const SHAPE_CIRCLE: u32 = 3;
 
 /// Floats per building record in [`Sim::buildings`].
-pub const BUILDING_STRIDE: usize = 18;
+pub const BUILDING_STRIDE: usize = 19;
 /// Floats per lot record in [`Sim::lots`].
 pub const LOT_STRIDE: usize = 9;
 /// Floats per mover position: `[x, y, dir_x, dir_y]`.
@@ -556,7 +556,7 @@ impl Sim {
     /// One record per building, [`BUILDING_STRIDE`] floats each:
     /// `[x0, y0, x1, y1, lot_depth_m, footprint_m2, floors, housing_m2,
     /// retail_m2, office_m2, workshop_m2, civic_m2, built_day, wealth,
-    /// lane, public, start_h, build_h]`, where `built_day` is the day
+    /// lane, public, start_h, build_h, parking]`, where `built_day` is the day
     /// construction started on, `start_h` the hour of that day it started
     /// (fractional) and `build_h` how many hours it takes; it is finished
     /// from `built_day * 24 + start_h + build_h` hours (0, 0 for buildings
@@ -564,7 +564,8 @@ impl Sim {
     /// `wealth` is how well off its neighbourhood is, 0..1 (see
     /// `City::area_wealth`); `lane` is 1 on a lot no van can reach (an
     /// alley), else 0; `public` is which of the city's buildings it is,
-    /// numbered as in [`Sim::public_at`] (0 for any other). The lot's front edge
+    /// numbered as in [`Sim::public_at`] (0 for any other); `parking` is
+    /// how many car spaces it provides. The lot's front edge
     /// runs along the sidewalk from (x0, y0) to (x1, y1); the lot reaches
     /// `lot_depth_m` back from it, on the left of that direction.
     pub fn buildings(&self) -> Vec<f32> {
@@ -588,6 +589,7 @@ impl Sim {
             );
             out.push(b.start_ms as f32 / 3_600_000.0);
             out.push(b.build_ms as f32 / 3_600_000.0);
+            out.push(b.parking as f32);
         }
         out
     }
@@ -1601,6 +1603,7 @@ mod tests {
             assert!(floor > 0.0 && floor <= r[5] * r[6] * 1.001);
             assert!((0.0..=1.0).contains(&r[13]) && (r[14] == 0.0 || r[14] == 1.0));
             assert_eq!(r[15], 0.0, "developers build none of the city's buildings");
+            assert!(r[18] >= 0.0 && r[18].fract() == 0.0, "whole car spaces");
         }
         // A library on the first building's lot: its record says so.
         let (x, y) = (

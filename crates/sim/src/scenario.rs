@@ -818,7 +818,7 @@ fn growth_follows_the_target_curve() -> Scenario {
 fn schools_fill_up() -> Scenario {
     Scenario {
         name: "schools_fill_up",
-        description: "The small town on a 2.4 km grid of local streets, grown for 20 days, then once left as it is, once given one school in the middle and once given two schools 1.2 km apart, and grown to day 150. A school has room for only so many pupils: one ordinary school serves some 500 households, a share of the town, so it lifts the town only a little, to at most 15% over its bare peak. A second school far from the first serves the households the first cannot, so the town with two ends at least 5% bigger than with one.",
+        description: "The small town on a 2.4 km grid of local streets, grown for 20 days, then once left as it is, once given one school in the middle and once given two schools 1.2 km apart, and grown to day 150. A school has room for only so many pupils: one ordinary school serves some 500 households, a share of the town, so it lifts the town only a little: it keeps the families already there, ending 5% to 15% over the bare peak, and does not draw thousands more. A second school far from the first serves the households the first cannot, so the town with two ends at least 5% bigger than with one.",
         seed: 90,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -865,8 +865,8 @@ fn schools_fill_up() -> Scenario {
         check: |m| {
             let g = |k: &str| m.get(k).unwrap();
             let (bare, one, two) = (g("bare_peak_by_day_20"), g("one_people"), g("two_people"));
-            if one > 1.15 * bare {
-                return Err(format!("one school lifts the town to {one:.0} people from a bare peak of {bare:.0}"));
+            if !(1.05 * bare..=1.15 * bare).contains(&one) {
+                return Err(format!("one school leaves the town at {one:.0} people from a bare peak of {bare:.0}"));
             }
             if one <= g("bare_people") {
                 return Err(format!("one school leaves the town at {one:.0} people, no more than bare ({:.0})", g("bare_people")));
