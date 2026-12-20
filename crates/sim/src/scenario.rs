@@ -275,7 +275,7 @@ pub fn all() -> Vec<Scenario> {
         oversized_grids_run_deficits(),
         oversized_grids_leave_their_edges_empty(),
         tram_brings_walk_ups(),
-        amenity_brings_wealth_access_brings_density(),
+        amenity_brings_wealth(),
         new_towns_start_low(),
         growth_levels_off_at_its_limits(),
         schools_fill_up(),
@@ -1394,10 +1394,10 @@ fn new_towns_start_low() -> Scenario {
     }
 }
 
-fn amenity_brings_wealth_access_brings_density() -> Scenario {
+fn amenity_brings_wealth() -> Scenario {
     Scenario {
-        name: "amenity_brings_wealth_access_brings_density",
-        description: "The small town on a 2.4 km grid of local streets, grown for 20 days. Then a park, a school and a clinic go up 800 m east of the middle with no transit near, and a tram every 10 minutes runs from the middle 800 m west with stops every 400 m. By day 90, of the homes built since day 20 within 300 m of each place, a larger share are large houses near the park than near the tram's far stop, and near the stop more homes stand on each hectare of lot: rich households pay most for green space and a good school (large homes there let for up to half as much again), everyone pays for access.",
+        name: "amenity_brings_wealth",
+        description: "The small town on a 2.4 km grid of local streets, grown for 20 days. Then a park, a school and a clinic go up 800 m east of the middle with no transit near, and a tram every 10 minutes runs from the middle 800 m west with stops every 400 m. By day 90, of the homes built since day 20 within 300 m of each place, a larger share are large houses near the park than near the tram's far stop: rich households pay most for green space and a good school (large homes there let for up to half as much again). Whether a tram brings density is checked where it saves time, in density_rises_with_each_lift: 800 m is a ten-minute walk, about what the walk to a stop, the wait and the ride take, so the far stop is no better reached than the rest of the town's edge.",
         seed: 87,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -1469,21 +1469,11 @@ fn amenity_brings_wealth_access_brings_density() -> Scenario {
         },
         check: |m| {
             let g = |k: &str| m.get(k).unwrap();
-            let density = |label: &str| {
-                g(&format!("{label}_new_homes")) / g(&format!("{label}_new_lot_ha")).max(1e-6)
-            };
             if g("leafy_large_home_share") <= g("stop_large_home_share") {
                 return Err(format!(
                     "large houses do not seek the park: {:.0}% of new homes near it are large, {:.0}% near the tram stop",
                     g("leafy_large_home_share") * 100.0,
                     g("stop_large_home_share") * 100.0
-                ));
-            }
-            if density("stop") <= density("leafy") {
-                return Err(format!(
-                    "the tram stop does not build denser: {:.0} homes a hectare near it, {:.0} near the park",
-                    density("stop"),
-                    density("leafy")
                 ));
             }
             Ok(())
