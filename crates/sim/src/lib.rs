@@ -384,6 +384,22 @@ const GATEWAY_SECTORS: usize = 8;
 /// minute of play as it did then.
 pub const DEVELOP_HOURS: [u64; 4] = [0, 6, 12, 18];
 
+/// Households a town with no one in it yet can take in per day at the
+/// pace growth was tuned at (see [`City::arrivals_per_day`]). Word of a
+/// new town spreads slowly: a bare grid fills over three weeks or so,
+/// reaching nine tenths of its first peak around day 20, rather than in
+/// ten days. Once a town has people, its own growth (2% of its households
+/// a day) soon outweighs this, so lifting a limit later still brings
+/// newcomers as fast as before.
+pub const FIRST_ARRIVALS: f32 = 10.0;
+
+/// Fewest newcomers developers build work space ahead for (see
+/// [`City::floor_demand`]): about a street's worth, what a new town took
+/// in over its first day or so before [`FIRST_ARRIVALS`] slowed its
+/// start. Less leaves too little demand for even one block of offices or
+/// workshops, and a town with no room for jobs takes in no one.
+pub const FIRST_BUILD_AHEAD: f32 = 200.0;
+
 /// How much a city grows in a day, relative to the pace it was first
 /// tuned at: one tuned day per development round.
 pub const GROWTH_PACE: f32 = DEVELOP_HOURS.len() as f32;
@@ -1185,10 +1201,12 @@ impl City {
     }
 
     /// Households the city can take in per day (see [`City::grow_day`]):
-    /// 2% of its households and 40 more at the pace it was tuned at,
-    /// times [`GROWTH_PACE`].
+    /// 2% of its households and [`FIRST_ARRIVALS`] more at the pace it was
+    /// tuned at, times [`GROWTH_PACE`].
     pub fn arrivals_per_day(&self) -> f32 {
-        GROWTH_PACE * (0.02 * self.population.household_count() as f32 + 40.0) * self.appeal
+        GROWTH_PACE
+            * (0.02 * self.population.household_count() as f32 + FIRST_ARRIVALS)
+            * self.appeal
     }
 
     /// Workers per household among the town's residents (those who work
@@ -1657,10 +1675,18 @@ impl City {
             .units_by_node_ready(Use::Housing, n, t_ms)
             .iter()
             .sum();
-        let have = self.population.household_count() as f32;
+        // Only whole empty homes can take a household (see
+        // [`City::move_in`]): a house built a little over two homes' size
+        // houses two, and its spare room is no home to let.
+        let (ordinary, large) = self.vacant_homes_by_size_at(t_ms);
+        let empty: f32 = ordinary
+            .iter()
+            .chain(&large)
+            .map(|h| h.max(0.0).floor())
+            .sum();
         // A town with jobs waiting and no home yet is as tight as a
         // market gets: rents climb until a first house pays.
-        let vacancy = if homes < 1.0 { 0.0 } else { 1.0 - have / homes };
+        let vacancy = if homes < 1.0 { 0.0 } else { empty / homes };
         let short = self.housing_target() > homes;
         let level = &mut self.market.rent_level[Use::Housing.index()];
         if vacancy < TIGHT_VACANCY && short {
@@ -1772,9 +1798,15 @@ impl City {
             .map(|b| b.units(Use::Housing))
             .sum();
         let in_large = large_homes.min(self.large_home_demand() / 1.05);
-        let households = target.min(have + self.arrivals_per_day() * LEASE_UP_DAYS);
+        // Homes are built only for the households coming soon, so few
+        // stand empty. Work space is built for at least a first street's
+        // worth of newcomers: a new town's first arrivals are few, too few
+        // to fill one block of offices, and with no room for jobs no one
+        // would come.
+        let ahead = self.arrivals_per_day() * LEASE_UP_DAYS;
+        let households = target.min(have + ahead);
         let share = if target > 0.0 {
-            households / target
+            target.min(have + ahead.max(FIRST_BUILD_AHEAD)) / target
         } else {
             1.0
         };
