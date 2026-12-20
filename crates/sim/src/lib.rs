@@ -393,6 +393,13 @@ pub const DEVELOP_HOURS: [u64; 4] = [0, 6, 12, 18];
 /// newcomers as fast as before.
 pub const FIRST_ARRIVALS: f32 = 10.0;
 
+/// Fewest newcomers developers build work space ahead for (see
+/// [`City::floor_demand`]): about a street's worth, what a new town took
+/// in over its first day or so before [`FIRST_ARRIVALS`] slowed its
+/// start. Less leaves too little demand for even one block of offices or
+/// workshops, and a town with no room for jobs takes in no one.
+pub const FIRST_BUILD_AHEAD: f32 = 200.0;
+
 /// How much a city grows in a day, relative to the pace it was first
 /// tuned at: one tuned day per development round.
 pub const GROWTH_PACE: f32 = DEVELOP_HOURS.len() as f32;
@@ -1783,9 +1790,15 @@ impl City {
             .map(|b| b.units(Use::Housing))
             .sum();
         let in_large = large_homes.min(self.large_home_demand() / 1.05);
-        let households = target.min(have + self.arrivals_per_day() * LEASE_UP_DAYS);
+        // Homes are built only for the households coming soon, so few
+        // stand empty. Work space is built for at least a first street's
+        // worth of newcomers: a new town's first arrivals are few, too few
+        // to fill one block of offices, and with no room for jobs no one
+        // would come.
+        let ahead = self.arrivals_per_day() * LEASE_UP_DAYS;
+        let households = target.min(have + ahead);
         let share = if target > 0.0 {
-            households / target
+            target.min(have + ahead.max(FIRST_BUILD_AHEAD)) / target
         } else {
             1.0
         };
