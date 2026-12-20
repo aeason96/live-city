@@ -1397,35 +1397,26 @@ fn new_towns_start_low() -> Scenario {
 fn amenity_brings_wealth_access_brings_density() -> Scenario {
     Scenario {
         name: "amenity_brings_wealth_access_brings_density",
-        description: "The small town on a 2.4 km grid of local streets, grown for 20 days. Then a park, a school and a clinic go up 800 m east of the middle with no transit near, and a tram every 10 minutes runs from the middle 800 m west with stops every 400 m, both along the street the town grew up on (north and south if it runs that way). By day 90, of the homes built since day 20 within 300 m of each place, a larger share are large houses near the park than near the tram's far stop, and near the stop more homes stand on each hectare of lot: rich households pay most for green space and a good school (large homes there let for up to half as much again), everyone pays for access.",
+        description: "The small town on a 2.4 km grid of local streets, grown for 20 days. Then a park, a school and a clinic go up 800 m east of the middle with no transit near, and a tram every 10 minutes runs from the middle 800 m west with stops every 400 m. By day 90, of the homes built since day 20 within 300 m of each place, a larger share are large houses near the park than near the tram's far stop, and near the stop more homes stand on each hectare of lot: rich households pay most for green space and a good school (large homes there let for up to half as much again), everyone pays for access.",
         seed: 87,
         seeds: GROWTH_SEEDS,
         days: 0,
         build: |seed| City::blank(seed, 0),
         measure: |city| {
             use lc_land::Public;
+            let leafy = [800.0f32, 0.0];
+            let stop = [-800.0f32, 0.0];
             let mut c = drawn_grid(city.seed, 2.4);
             for _ in 0..20 {
                 c.grow_day(0.1);
             }
-            // Both go along the street the town grew up on, east and west
-            // of its middle (north and south if it runs that way).
-            let (axis, line) = main_street(&c);
-            let at = |along: f32, across: f32| {
-                if axis == 1 {
-                    [along, line + across]
-                } else {
-                    [line + across, along]
-                }
-            };
-            let (leafy, stop) = (at(800.0, 0.0), at(-800.0, 0.0));
             let from_day = c.day() as u32;
-            place_public_near(&mut c, at(800.0, -100.0), Public::Park);
-            place_public_near(&mut c, at(800.0, 100.0), Public::Park);
-            place_public_near(&mut c, at(900.0, 0.0), Public::School);
-            place_public_near(&mut c, at(700.0, 0.0), Public::Clinic);
+            place_public_near(&mut c, [leafy[0], leafy[1] - 100.0], Public::Park);
+            place_public_near(&mut c, [leafy[0], leafy[1] + 100.0], Public::Park);
+            place_public_near(&mut c, [leafy[0] + 100.0, leafy[1]], Public::School);
+            place_public_near(&mut c, [leafy[0] - 100.0, leafy[1]], Public::Clinic);
             let map = c.street_map.as_ref().unwrap();
-            let stops: Vec<u32> = [at(0.0, 0.0), at(-400.0, 0.0), stop]
+            let stops: Vec<u32> = [[0.0, 0.0], [-400.0, 0.0], stop]
                 .iter()
                 .map(|&p| map.nearest_node(p, 1.0).unwrap())
                 .collect();
