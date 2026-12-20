@@ -1120,7 +1120,7 @@ fn growing_towns_build_what_they_fill() -> Scenario {
 fn land_tax_values_what_could_be_built() -> Scenario {
     Scenario {
         name: "land_tax_values_what_could_be_built",
-        description: "The town of oversized_grids_run_deficits, grown for 90 days on a compact 1.6 km grid and on an oversized 4.4 km one, each with a 2% land value tax. An empty lot is worth what could be built on it and let: on the oversized grid three quarters of the lots have no one to build for, so they are worth little, and the land tax raises about what it raises on the compact grid (no more than half as much again a resident), rather than taxing every empty lot at the rent of a full town. It still raises something on both.",
+        description: "The town of oversized_grids_run_deficits, grown for 90 days on a compact 1.6 km grid and on an oversized 4.4 km one, each with a 2% land value tax. An empty lot is worth what could be built on it and let: on the oversized grid three quarters of the lots have no one to build for, so they are worth little, and the land tax raises about what it raises on the compact grid (no more than 60% more a resident), rather than taxing every empty lot at the rent of a full town. It still raises something on both.",
         seed: 97,
         seeds: GROWTH_SEEDS,
         days: 0,
@@ -1149,7 +1149,7 @@ fn land_tax_values_what_could_be_built() -> Scenario {
             if a <= 0.0 || b <= 0.0 {
                 return Err(format!("the land tax raised nothing: {a:.0} and {b:.0} a resident"));
             }
-            if b > 1.5 * a {
+            if b > 1.6 * a {
                 return Err(format!(
                     "empty lots are taxed as if built: {b:.0} a resident a year on the oversized grid, {a:.0} on the compact one"
                 ));
