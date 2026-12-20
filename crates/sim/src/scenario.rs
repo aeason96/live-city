@@ -334,6 +334,7 @@ pub fn all() -> Vec<Scenario> {
         dead_ends_are_built_round(),
         odd_blocks_are_cut_into_lots(),
         expressway_noise_lowers_nearby_rents(),
+        first_blocks_open_as_houses(),
     ]
 }
 
@@ -3721,7 +3722,11 @@ fn growth_with(seed: u64, change: fn(&mut lc_economy::Policies)) -> (Metrics, Me
 }
 
 fn density_metrics(base: &Metrics, changed: &Metrics, label: &str) -> Metrics {
-    let per_building = |x: &Metrics| x.get("homes").unwrap() / x.get("buildings").unwrap().max(1.0);
+    // Homes per block (buildings other than family houses), as in
+    // parking_minimums_cut_density: a house stands well inside every cap,
+    // so the rules shape only the blocks.
+    let per_building =
+        |x: &Metrics| x.get("homes_in_blocks").unwrap() / x.get("blocks").unwrap().max(1.0);
     let mut m = Metrics::default();
     m.set(
         "built_up_share_default",
@@ -6677,6 +6682,80 @@ fn the_city_grades_its_own_ground() -> Scenario {
                     "the ground misses the street corners by {:.2} m on average, {:.2} m at most",
                     g("corner_gap_m_mean"),
                     g("corner_gap_m_max")
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// Two blocks of plain streets on a blank map, as a player draws them in
+/// the first minute of a new game (from a viewer report: these streets
+/// opened with four- and six-storey flats and offices on day 1).
+const FIRST_BLOCKS_LAYOUT: &str = include_str!("../../../docs/layouts/first-blocks.json");
+
+/// The first-blocks layout, grown from `seed`.
+fn first_blocks(seed: u64) -> City {
+    let mut v: serde_json::Value =
+        serde_json::from_str(FIRST_BLOCKS_LAYOUT).expect("the first-blocks layout parses");
+    v["seed"] = serde_json::json!(seed);
+    crate::layout::build_json(&v.to_string()).expect("the first-blocks layout builds")
+}
+
+fn first_blocks_open_as_houses() -> Scenario {
+    Scenario {
+        name: "first_blocks_open_as_houses",
+        description: "Two blocks of plain streets drawn on a blank map, with the export jobs the region sends any small town. A village this size lets near the region's rents, and most of its newcomers want a house of their own, so on day 1 its homes are houses: at least three houses for every building of three storeys or more, and no office block of three storeys or more. Over ten days, as its lots fill, nothing rises above walk-up height (four storeys). Walk-ups and offices come as a town grows (see detached_houses_fill_the_edge, whose 15,000-person town builds them in its centre).",
+        seed: 7,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: first_blocks,
+        measure: |city| {
+            let mut c = first_blocks(city.seed);
+            let mut m = Metrics::default();
+            let mut tallest = 0u8;
+            for day in 1..=10 {
+                c.grow_day(0.1);
+                let private: Vec<&lc_land::Building> =
+                    c.land.buildings.iter().filter(|b| b.public.is_none()).collect();
+                tallest = tallest.max(private.iter().map(|b| b.floors).max().unwrap_or(0));
+                if day == 1 {
+                    let houses = private.iter().filter(|b| is_house(b)).count();
+                    let tall = private.iter().filter(|b| b.floors >= 3).count();
+                    let offices = private
+                        .iter()
+                        .filter(|b| b.floors >= 3 && b.floor_m2[lc_land::Use::Office.index()] > 0.0)
+                        .count();
+                    m.set("day1_households", c.population.household_count() as f64);
+                    m.set("day1_houses", houses as f64);
+                    m.set("day1_three_storeys_or_more", tall as f64);
+                    m.set("day1_office_blocks", offices as f64);
+                }
+            }
+            m.set("households", c.population.household_count() as f64);
+            m.set("buildings", c.land.buildings.len() as f64);
+            m.set("tallest_floors", tallest as f64);
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            if g("day1_houses") < 5.0 {
+                return Err(format!("only {:.1} houses stand on day 1", g("day1_houses")));
+            }
+            if g("day1_houses") < 3.0 * g("day1_three_storeys_or_more") {
+                return Err(format!(
+                    "day 1 has {:.1} houses against {:.1} buildings of three storeys or more",
+                    g("day1_houses"),
+                    g("day1_three_storeys_or_more")
+                ));
+            }
+            if g("day1_office_blocks") > 0.0 {
+                return Err(format!("{:.1} office blocks stand on day 1", g("day1_office_blocks")));
+            }
+            if g("tallest_floors") > 4.0 {
+                return Err(format!(
+                    "a {:.1}-storey building goes up in the first ten days",
+                    g("tallest_floors")
                 ));
             }
             Ok(())

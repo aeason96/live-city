@@ -1668,11 +1668,10 @@ impl City {
             .units_by_node_ready(Use::Housing, n, t_ms)
             .iter()
             .sum();
-        if homes < 1.0 {
-            return;
-        }
         let have = self.population.household_count() as f32;
-        let vacancy = 1.0 - have / homes;
+        // A town with jobs waiting and no home yet is as tight as a
+        // market gets: rents climb until a first house pays.
+        let vacancy = if homes < 1.0 { 0.0 } else { 1.0 - have / homes };
         let short = self.housing_target() > homes;
         let level = &mut self.market.rent_level[Use::Housing.index()];
         if vacancy < TIGHT_VACANCY && short {

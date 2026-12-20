@@ -5,7 +5,7 @@
 // named in comments and change requests. No rules here.
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { LANE, PALETTES, PUBLIC, STRIDE, Site, WEALTH, buildBuildings } from "./buildings";
+import { LANE, PALETTES, PARKING, PUBLIC, STRIDE, Site, WEALTH, buildBuildings } from "./buildings";
 import { CARRIAGEWAY_M, SIDEWALK_M, SURFACE_Y } from "./roads";
 import {
   CLOTHES,
@@ -67,11 +67,12 @@ const toScene = (x: number, y: number): [number, number] => [x, -y];
  * street and `d` m deep, centred on the origin. `v` shifts the lot, which
  * changes the colours and details the building code picks for it.
  */
-function record(w: number, d: number, floors: number, mix: Mix, v: number, fill = 1, wealth = 0.5, lane = false, own = 0): Float32Array {
+function record(w: number, d: number, floors: number, mix: Mix, v: number, fill = 1, wealth = 0.5, lane = false, own = 0, parking = 0): Float32Array {
   const r = new Float32Array(STRIDE);
   r[WEALTH] = wealth;
   r[LANE] = lane ? 1 : 0;
   r[PUBLIC] = own;
+  r[PARKING] = parking;
   const ox = 1000 * v;
   // Shift far away for the hash, then draw back to the origin in toScene.
   r.set([-w / 2 + ox, -d / 2, w / 2 + ox, -d / 2, d, w * d * fill, floors]);
@@ -89,12 +90,31 @@ function building(
   d: number,
   floors: number,
   mix: Mix,
-  opts: { fill?: number; ground?: Ground; style?: string; wealth?: number; lane?: boolean; public?: number } = {},
+  opts: { fill?: number; ground?: Ground; style?: string; wealth?: number; lane?: boolean; public?: number; parking?: number } = {},
 ) {
   return (v: number): Built => {
     const ground: Ground | undefined = opts.ground && ((x, y) => opts.ground!(x - 1000 * v, y));
-    const object = buildBuildings(record(w, d, floors, mix, v, opts.fill, opts.wealth, opts.lane, opts.public), lotScene(v), ground, opts.style);
+    const object = buildBuildings(record(w, d, floors, mix, v, opts.fill, opts.wealth, opts.lane, opts.public, opts.parking), lotScene(v), ground, opts.style);
     return { object, ground: opts.ground, pad: Math.max(w, d) / 2 + 6, dispose: () => disposeMeshes(object) };
+  };
+}
+
+/**
+ * `n` single-storey shops with car spaces on neighbouring `w` m lots, as a
+ * town lays them out, each picking its own roadside style: they line up
+ * into a strip with one long car park.
+ */
+function roadsideRow(n: number, w: number, d: number) {
+  return (v: number): Built => {
+    const all = new Float32Array(n * STRIDE);
+    for (let i = 0; i < n; i++) {
+      const r = record(w, d, 1, R, v, 0.7, 0.5, false, 0, 4);
+      // Step along the street; each lot's place picks its style and colours.
+      for (const k of [0, 2]) r[k] += (i - (n - 1) / 2) * w;
+      all.set(r, i * STRIDE);
+    }
+    const object = buildBuildings(all, lotScene(v));
+    return { object, pad: (n * w) / 2 + 6, dispose: () => disposeMeshes(object) };
   };
 }
 
@@ -293,6 +313,10 @@ const CATEGORIES: Category[] = [
       { id: "S4", name: "Main-street false front", note: "Old American main street: a square parapet rising above the roof, cornice and a painted sign band.", make: building(10, 18, 1, R, { style: "false-front" }), variants: 6 },
       { id: "S5", name: "Brick main-street shop", note: "Two storeys of brick behind the false front.", make: building(12, 18, 2, R, { style: "false-front" }), variants: 6 },
       { id: "S6", name: "Glass pavilion", note: "Mid-century modern: glass walls under a thin roof that floats out past them.", make: building(20, 16, 1, R, { style: "pavilion" }), variants: 4 },
+      { id: "S9", name: "Strip shops", note: "Small-town America: shop units under a covered walk, each with its own lit sign, behind a car park, on a single-storey shop lot that provides car spaces.", make: building(14, 28, 1, R, { fill: 0.7, style: "strip-shops", parking: 4 }), variants: 6 },
+      { id: "S10", name: "Strip mall", note: "Four neighbouring roadside lots, each picking its own style: units wall to wall with one long car park, now and then a gas station or diner among them.", make: roadsideRow(4, 14, 28), variants: 6 },
+      { id: "S11", name: "Gas station", note: "Pump islands under a flat canopy with a lit band in the brand's colour, a little store at the back, a price sign at the street.", make: building(16, 30, 1, R, { fill: 0.6, style: "gas-station", parking: 4 }), variants: 5 },
+      { id: "S12", name: "Roadside diner", note: "A stainless-steel dining car with a coloured band and a curved roof, the kitchen behind, a car park and a tall sign.", make: building(16, 28, 1, R, { fill: 0.6, style: "diner", parking: 4 }), variants: 6 },
       { id: "S7", name: "Yokocho izakaya", note: "A lane bar on a 7 m alley lot: timber front, noren curtain, red paper lanterns under a shallow eave, a vertical sign.", make: building(7, 12, 1, R, { style: "izakaya" }), variants: 6 },
       { id: "S8", name: "Izakaya with rooms above", note: "Two floors over the bar, as in Tokyo's Omoide Yokocho.", make: building(6, 12, 3, R, { style: "izakaya" }), variants: 6 },
     ],
