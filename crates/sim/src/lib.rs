@@ -1675,10 +1675,18 @@ impl City {
             .units_by_node_ready(Use::Housing, n, t_ms)
             .iter()
             .sum();
-        let have = self.population.household_count() as f32;
+        // Only whole empty homes can take a household (see
+        // [`City::move_in`]): a house built a little over two homes' size
+        // houses two, and its spare room is no home to let.
+        let (ordinary, large) = self.vacant_homes_by_size_at(t_ms);
+        let empty: f32 = ordinary
+            .iter()
+            .chain(&large)
+            .map(|h| h.max(0.0).floor())
+            .sum();
         // A town with jobs waiting and no home yet is as tight as a
         // market gets: rents climb until a first house pays.
-        let vacancy = if homes < 1.0 { 0.0 } else { 1.0 - have / homes };
+        let vacancy = if homes < 1.0 { 0.0 } else { empty / homes };
         let short = self.housing_target() > homes;
         let level = &mut self.market.rent_level[Use::Housing.index()];
         if vacancy < TIGHT_VACANCY && short {
