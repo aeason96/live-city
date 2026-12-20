@@ -278,6 +278,7 @@ pub fn all() -> Vec<Scenario> {
         amenity_brings_wealth(),
         new_towns_start_low(),
         growth_levels_off_at_its_limits(),
+        growth_follows_the_target_curve(),
         schools_fill_up(),
         pupils_go_to_the_school_for_their_age(),
         people_grow_up_and_grow_old(),
@@ -657,6 +658,197 @@ fn growth_levels_off_at_its_limits() -> Scenario {
                     "the readout names services for the served town (served {:.0}%)",
                     g("services_services_limit") * 100.0
                 ));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// What the player gives a town in [`growth_follows_the_target_curve`].
+#[derive(Clone, Copy, PartialEq)]
+enum Kit {
+    /// One ordinary school in the middle of town.
+    School,
+    /// A school, a clinic and a park in each quarter of town.
+    Civic,
+    /// Three east-west tram lines 800 m apart, a tram every 10 minutes.
+    Trams,
+    /// Two high schools and a college.
+    College,
+    /// No local tax of any kind.
+    NoTax,
+}
+
+/// The small town on a 2.4 km grid of local streets, grown 20 days and
+/// then given `kit`, grown to day 150. Returns people by day (index 0 is
+/// day 1), homes in blocks of three floors or more and the floors of the
+/// tallest block of homes on day 150, and the treasury and the share of
+/// working-age residents with a degree on day 150.
+fn curve_town(seed: u64, kit: &[Kit]) -> (Vec<f64>, f64, f64, f64, f64) {
+    use lc_land::Public;
+    let mut c = drawn_grid(seed, 2.4);
+    if kit.contains(&Kit::NoTax) {
+        let p = &mut c.policies;
+        p.local_tax_per_resident_year = 0.0;
+        p.income_tax_rate = 0.0;
+        p.building_tax_rate = 0.0;
+        p.land_tax_rate = 0.0;
+    }
+    let mut people = Vec::with_capacity(150);
+    for day in 1..=150u32 {
+        if day == 21 {
+            if kit.contains(&Kit::School) {
+                place_public_near(&mut c, [0.0, 0.0], Public::School);
+            }
+            if kit.contains(&Kit::Civic) {
+                for x in [-600.0f32, 600.0] {
+                    for y in [-600.0f32, 600.0] {
+                        place_public_near(&mut c, [x - 100.0, y], Public::School);
+                        place_public_near(&mut c, [x + 100.0, y], Public::Clinic);
+                        place_public_near(&mut c, [x, y - 100.0], Public::Park);
+                    }
+                }
+            }
+            if kit.contains(&Kit::College) {
+                place_public_near(&mut c, [-600.0, 0.0], Public::HighSchool);
+                place_public_near(&mut c, [600.0, 0.0], Public::HighSchool);
+                place_public_near(&mut c, [0.0, 600.0], Public::College);
+            }
+            if kit.contains(&Kit::Trams) {
+                for (i, &y) in [-800.0f32, 0.0, 800.0].iter().enumerate() {
+                    let map = c.street_map.as_ref().unwrap();
+                    let stops: Vec<u32> = (0..=6)
+                        .map(|k| {
+                            map.nearest_node([-1_200.0 + k as f32 * 400.0, y], 1.0)
+                                .unwrap()
+                        })
+                        .collect();
+                    assert!(c.place_station(stops[0], Vehicle::Tram).is_some());
+                    assert!(c.add_line(crate::LineSpec {
+                        name: format!("Tram {i}"),
+                        vehicle: Vehicle::Tram,
+                        stops,
+                        headway_min: 10,
+                    }));
+                }
+            }
+        }
+        c.grow_day(0.1);
+        people.push(c.population.person_count() as f64);
+    }
+    // Homes in blocks of three floors or more, and the tallest block.
+    // Mean floors per home is no measure here: a bigger town spreads
+    // outward, and its families live in houses at the edge, so the
+    // average home stands lower even as more and taller blocks go up.
+    let (mut walk_ups, mut tallest) = (0f64, 0u8);
+    for b in c.land.buildings.iter().filter(|b| b.public.is_none()) {
+        if b.floors >= 3 {
+            walk_ups += b.units(Use::Housing) as f64;
+        }
+        if b.units(Use::Housing) > 0.0 {
+            tallest = tallest.max(b.floors);
+        }
+    }
+    (
+        people,
+        walk_ups,
+        tallest as f64,
+        c.treasury,
+        c.college_share() as f64,
+    )
+}
+
+fn growth_follows_the_target_curve() -> Scenario {
+    Scenario {
+        name: "growth_follows_the_target_curve",
+        description: "The target curve of the growth plan, end to end: the small town on a 2.4 km grid of local streets, grown 20 days, then given nothing, one school, a full civic district (a school, a clinic and a park in each quarter), three tram lines, or trams with the civic district, two high schools and a college, and grown to day 150. Left alone it peaks at 3,000 to 5,000 people, reaching nine tenths of that between day 15 and day 30, and then declines. One school is a nudge: 5% to 15% over the bare peak. The civic district takes it to 1.25 to 1.8 times the bare peak, the trams to 2 to 3 times, and trams with the civic district and a college to at least 1.4 times the tram town (and under 25,000 people). Each lift builds denser: more homes stand in walk-ups of three floors or more in the civic town than the bare one, more again with trams and more again in the full town, whose tallest blocks of homes rise above the bare town's. The full town with no local taxes runs into debt by day 150.",
+        seed: 91,
+        seeds: GROWTH_SEEDS,
+        days: 0,
+        build: |seed| City::blank(seed, 0),
+        measure: |city| {
+            let mut m = Metrics::default();
+            let towns: [(&str, &[Kit]); 6] = [
+                ("bare", &[]),
+                ("school", &[Kit::School]),
+                ("civic", &[Kit::Civic]),
+                ("trams", &[Kit::Trams]),
+                ("full", &[Kit::Trams, Kit::Civic, Kit::College]),
+                ("untaxed", &[Kit::Trams, Kit::Civic, Kit::College, Kit::NoTax]),
+            ];
+            for (label, kit) in towns {
+                let (people, walk_ups, tallest, treasury, college) = curve_town(city.seed, kit);
+                let (peak_day, peak) = people
+                    .iter()
+                    .enumerate()
+                    .fold((0, 0.0f64), |best, (i, &p)| if p > best.1 { (i + 1, p) } else { best });
+                m.set(&format!("{label}_peak"), peak);
+                m.set(&format!("{label}_peak_day"), peak_day as f64);
+                // A town's peak is a long, flat top, so the day of the very
+                // highest count says little: the day it first reaches nine
+                // tenths of it says when it filled.
+                let filled = people.iter().position(|&p| p >= 0.9 * peak).unwrap_or(0) + 1;
+                m.set(&format!("{label}_day_at_nine_tenths_of_peak"), filled as f64);
+                m.set(&format!("{label}_people_day_150"), people[149]);
+                m.set(&format!("{label}_walk_up_homes_day_150"), walk_ups);
+                m.set(&format!("{label}_tallest_day_150"), tallest);
+                m.set(&format!("{label}_treasury_day_150"), treasury);
+                m.set(&format!("{label}_college_share_day_150"), college);
+            }
+            m
+        },
+        check: |m| {
+            let g = |k: &str| m.get(k).unwrap();
+            let bare = g("bare_peak");
+            let filled = g("bare_day_at_nine_tenths_of_peak");
+            if !(3_000.0..=5_000.0).contains(&bare) || !(15.0..=30.0).contains(&filled) {
+                return Err(format!(
+                    "the bare town peaks at {bare:.0} people and reaches nine tenths of that on day {filled:.0}"
+                ));
+            }
+            if g("bare_people_day_150") >= bare {
+                return Err("the bare town does not decline".into());
+            }
+            let ratio = |label: &str| g(&format!("{label}_people_day_150")) / bare;
+            for (label, lo, hi) in [
+                ("school", 1.05, 1.15),
+                ("civic", 1.25, 1.8),
+                ("trams", 2.0, 3.0),
+            ] {
+                let r = ratio(label);
+                if !(lo..=hi).contains(&r) {
+                    return Err(format!("the {label} town ends at {r:.2} times the bare peak"));
+                }
+            }
+            // The full town stacks every lift: at least 1.4 times the tram
+            // town (the plan's 15,000 people is a longer-run goal).
+            let (full, trams) = (g("full_people_day_150"), g("trams_people_day_150"));
+            if full < 1.4 * trams || full > 25_000.0 {
+                return Err(format!(
+                    "trams, the civic district and a college take the town to {full:.0} people, against {trams:.0} with trams alone"
+                ));
+            }
+            let walk_ups = |label: &str| g(&format!("{label}_walk_up_homes_day_150"));
+            for pair in ["bare", "civic", "trams", "full"].windows(2) {
+                if walk_ups(pair[1]) <= walk_ups(pair[0]) {
+                    return Err(format!(
+                        "the {} town has no more homes in walk-ups than the {} town: {:.0} against {:.0}",
+                        pair[1],
+                        pair[0],
+                        walk_ups(pair[1]),
+                        walk_ups(pair[0])
+                    ));
+                }
+            }
+            if g("full_tallest_day_150") <= g("bare_tallest_day_150") {
+                return Err(format!(
+                    "the full town builds no taller than the bare one: {:.1} floors against {:.1}",
+                    g("full_tallest_day_150"),
+                    g("bare_tallest_day_150")
+                ));
+            }
+            if g("untaxed_treasury_day_150") >= 0.0 {
+                return Err("the full town with no taxes stays out of debt".into());
             }
             Ok(())
         },
